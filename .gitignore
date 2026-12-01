@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.cache/
+frontend/dist/
+cdk.out/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+# The platform checkout CI installs this repository into.
+.platform/

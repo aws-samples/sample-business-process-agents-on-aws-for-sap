@@ -1,0 +1,98 @@
+# This repository is a use case of the Agentic Business Platform Accelerator for SAP on AWS.
+# It runs only inside a platform checkout, so every job installs it there first, the way an
+# operator does (`deploy.sh usecase add`), and runs its checks from the platform's root.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # The platform release this use case is tested against. Bump it with the docs links
+  # (tests/test_platform_links.py keeps them on the same ref).
+  PLATFORM_REPO: aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap
+  PLATFORM_REF: v0.2.0
+  UC: use-cases/business-operations
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ env.PLATFORM_REF }}
+          path: platform
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: uc
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install the platform's dependencies
+        working-directory: platform
+        run: |
+          npm install -g aws-cdk >/dev/null
+          python -m venv .venv && .venv/bin/pip install -q -r requirements.txt
+      # A platform release that still carries its own copy of this use case would test that
+      # copy; delete it so CI tests this repository's.
+      - name: Install this use case into the platform
+        working-directory: platform
+        run: |
+          rm -rf "$UC"
+          .venv/bin/python scripts/usecase.py add "$GITHUB_WORKSPACE/uc"
+      - name: Use case tests
+        working-directory: platform
+        run: .venv/bin/python -m pytest -q -n auto "$UC/tests" tests/test_use_case_examples.py tests/test_use_case_index.py
+      - name: Synth parity with its contract fixtures
+        working-directory: platform
+        run: PY=.venv/bin/python3 bash scripts/check-contract.sh
+      - name: Docs and structure
+        working-directory: platform
+        run: |
+          .venv/bin/python scripts/check_docs.py
+          .venv/bin/python scripts/check_repository_structure.py
+
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      # Some agent tests read the SAP layer's constants, so they too run in a platform checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ env.PLATFORM_REF }}
+          path: platform
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: platform/use-cases/business-operations
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # The agent's tests need the image's dependencies (Strands, AG-UI, the AgentCore SDK),
+      # which the platform's requirements do not carry.
+      - working-directory: platform
+        run: |
+          pip install -q -r "$UC/agent/requirements.txt" pytest
+          python -m pytest -q "$UC/agent/tests"
+
+  console:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: npm ci --no-audit --no-fund
+      - run: npx vitest --run
+      # `npm run build` is `tsc && vite build`: the typecheck and the 500 kB chunk budget.
+      - run: npm run build
