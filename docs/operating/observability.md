@@ -40,8 +40,10 @@ case has alarms on:
   `layers.sap.access.business-operations.ingest` and packs that set `source.push`, after two
   polls in a row;
 - errors or throttles in the pipeline functions;
-- the run checks refusing this use case's Gateway calls: more than four in 15 minutes. They are
-  counted from the shared interceptor's log lines that name `business_operations_check`.
+- the run checks refusing the agent's Gateway calls: more than four in 15 minutes. They are
+  counted from the `run-check-refused-by-agent` lines `business_operations_check` logs. A
+  refusal of another client, such as the `reader` that `verify` probes with, is logged as
+  `run-check-refused-by-other` and not counted, so `verify` does not set off containment.
 
 The audit-change alerts are in [Security](../security.md#audit-change-alerts).
 

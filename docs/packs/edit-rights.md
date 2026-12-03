@@ -15,7 +15,9 @@ called a procedure below.
   `business-operations-authors` and, when the pack sets `author_groups`, one of those groups. A
   pack with no `author_groups` (`finance_ops` sets none) lets any author who can see it edit it.
 - **A declared constant's value is content too**, and needs the pack's
-  `entitlement.constant_groups` as well.
+  `entitlement.constant_groups` as well. The exception is a tolerance that one of the pack's
+  `write_guards` reads: it decides what the agent may post without an approval, so its value
+  is structure.
 - **Every other key is structure**, and needs `business-operations-pack-admins`. That includes
   constants, when the patch declares a name that the pack does not have. Procedures cite constants
   by name, and every procedure write path refuses a procedure that cites an undeclared symbol.
@@ -71,9 +73,12 @@ and procedure write over HTTP (`pack_tiers.edit_refusal`).
 `GET /deployment/settings` says, in `access`, whether the caller may:
 
 - create a pack (`may_create_pack`: the authors group, in development);
-- edit the contacts (`may_edit_contacts`: the authors group, in any stack).
+- edit the deployment's contacts (`may_edit_contacts`: `business-operations-admins`, in any
+  stack).
 
-It uses the same rules that those routes decide with.
+It uses the same rules that those routes decide with. `GET /packs/{pack_id}/contacts` says, in
+`may_edit`, whether the caller may set that pack's own contacts: the authors group and the pack's
+`author_groups`, in any stack.
 
 `POST /packs` creates a pack in development only, and a created pack starts **incomplete**. It is
 published, and authors can edit and rehearse it. But no `process_type` routes to it, and the poller

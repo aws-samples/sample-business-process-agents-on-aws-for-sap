@@ -270,10 +270,6 @@ class BusinessOperationsConfig(BaseModel):
     knowledge: KnowledgeConfig = KnowledgeConfig()
     api: ApiConfig = Field(default_factory=ApiConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
-    # Default contacts the SOPs cite as {{CONTACT_<NAME>}}; operators override them
-    # through PUT /deployment/settings. Keys are lower snake-case (`ap_team`), the form every
-    # check and PUT /deployment/settings compare; an upper-case key is lowered here.
-    contacts: dict[str, str] = Field(default_factory=dict)
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
     # Not from this block: the SAP layer's systems this use case may read, set by
     # load() from `layers.sap` (stack.py). Refused here, with where it moved.
@@ -308,16 +304,6 @@ class BusinessOperationsConfig(BaseModel):
         no_sender = not n.ses_sender_email
         return "tickets" if no_sender and self.api.sample_ticketing else "ses"
 
-    @field_validator("contacts")
-    @classmethod
-    def _lower_contact_keys(cls, contacts: dict[str, str]) -> dict[str, str]:
-        lowered = {k.lower(): v for k, v in contacts.items()}
-        if len(lowered) < len(contacts):
-            raise ValueError(
-                "contacts names one key in two cases; keep the lower-case one"
-            )
-        return lowered
-
     @field_validator("people_tools")
     @classmethod
     def _tiers_once(cls, tiers: list[str]) -> list[str]:
@@ -343,6 +329,16 @@ def load(raw: dict | None, sap: SapConfig | None = None) -> BusinessOperationsCo
             'layers.sap.access.business-operations: {read: "*", write: {<system>: '
             "[function_import]}, bypass_gateway: [<each poller and test-data system>]} "
             "(layers/sap/walkthrough.md)"
+        )
+    if "contacts" in (raw or {}):
+        pairs = " ".join(
+            f"{str(k).lower()}={v}" for k, v in (raw["contacts"] or {}).items() if v
+        )
+        raise ValueError(
+            "platform.yaml use_cases.business-operations.contacts moved to the stack's "
+            "config table, where the console sets them (Deployment settings, and each "
+            "pack's Overview). Carry these over, then delete the block: "
+            f"./scripts/deploy.sh usecase run business-operations contacts set {pairs}"
         )
     try:
         cfg = BusinessOperationsConfig.model_validate(raw or {})

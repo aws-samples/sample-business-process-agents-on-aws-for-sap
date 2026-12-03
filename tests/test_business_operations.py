@@ -418,8 +418,7 @@ def test_the_example_config_merges_into_a_preset_and_loads():
     )
     platform = PlatformConfig.model_validate(raw)
     cfg = uc_config.load(platform.use_cases[names.NAME])
-    # Every contact the shipped SOPs cite is in it, so a merge leaves no synth warning.
-    assert packs.unconfigured_contacts(cfg) == []
+    assert cfg.test_data.enabled is False
     assert set(raw["layers"]["sap"]["systems"]) >= set(packs._named_systems())
     # Only the SOP tools' responses skip the egress scan, named as the Gateway names them.
     assert platform.security.egress_unscanned_responses == [
@@ -477,7 +476,6 @@ def test_the_quickstart_scripted_snippet_writes_a_valid_platform_yaml(tmp_path):
         "SAP_BASE_URL": "https://sap.example.org/sap/opu/odata/sap/",
         "SAP_CLIENT": "100",
         "SAP_SECRET_NAME": "lab/sap/s4",
-        "CONTACT_EMAIL": "lab@example.org",
     }
     subprocess.run(  # nosec B603 — fixed argv
         [sys.executable, "-c", textwrap.dedent(code)], cwd=tmp_path, env=env, check=True

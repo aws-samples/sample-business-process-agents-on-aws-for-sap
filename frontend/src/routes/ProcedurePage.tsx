@@ -40,11 +40,14 @@ import { useApi } from "@/hooks/useApi"
 import { useRegistry } from "@/hooks/useRegistry"
 import {
   PROMOTION_ONLY_REASON,
-  useDeploymentSettings,
+  usePackContacts,
   usePackEvaluations,
   usePackRules,
+  usePromotionOnly,
 } from "@/hooks/usePack"
 import { PromotionOnlyBanner } from "@/components/packs/PromotionOnlyBanner"
+import { Badge } from "@/components/ui/badge"
+import { contactKey } from "@/services/deploymentService"
 import { fetchBasePrompt, patchPack } from "@/services/packsService"
 import { checkSop, fetchSop, saveSop } from "@/services/sopsService"
 import { citedSymbols, formatRule, ruleLabel, sopKindSentence } from "@/lib/packParts"
@@ -116,7 +119,8 @@ function Procedure({ pack, sop }: { pack: UseCasePack; sop: PackSop | null }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const rules = usePackRules(pack.id)
-  const settings = useDeploymentSettings()
+  const contacts = usePackContacts(pack.id)
+  const promotionOnly = usePromotionOnly()
   const evals = usePackEvaluations(pack.id)
   const key = ["pack", pack.id, "sop", sop?.process_type ?? "_instructions"]
   const query = useQuery({
@@ -160,7 +164,7 @@ function Procedure({ pack, sop }: { pack: UseCasePack; sop: PackSop | null }) {
   // What a `{{SYMBOL}}` reads as in this deployment.
   const resolve: Resolve = useMemo(() => {
     const ruleValues = rules.data?.rules ?? {}
-    const contacts = settings.data?.contacts.effective ?? {}
+    const packContacts = contacts.data?.contacts ?? {}
     return symbol => {
       const r = ruleValues[symbol]
       if (r)
@@ -168,11 +172,22 @@ function Procedure({ pack, sop }: { pack: UseCasePack; sop: PackSop | null }) {
           value: formatRule(symbol, r.value),
           note: r.guarded_by.length ? "a rule, also checked before every write" : "a rule",
         }
-      const c = contacts[symbol]?.value
-      if (c) return { value: c, note: "a contact, set per deployment" }
+      const c = packContacts[symbol]
+      if (c?.value)
+        return {
+          value: c.value,
+          note:
+            c.source === "pack" ? "a contact, set for this pack" : "a contact, the deployment's",
+        }
+      if (c)
+        return {
+          value: `${humanise(contactKey(symbol))} (unset)`,
+          note: "a contact nobody set: its cases wait for a person",
+          unset: true,
+        }
       return null
     }
-  }, [rules.data, settings.data])
+  }, [rules.data, contacts.data])
 
   const symbols = useMemo(
     () => [
@@ -180,12 +195,12 @@ function Procedure({ pack, sop }: { pack: UseCasePack; sop: PackSop | null }) {
         name: k,
         detail: formatRule(k, r.value),
       })),
-      ...Object.entries(settings.data?.contacts.effective ?? {}).map(([k, c]) => ({
+      ...Object.entries(contacts.data?.contacts ?? {}).map(([k, c]) => ({
         name: k,
-        detail: c.value ?? "contact",
+        detail: c.value ?? "unset contact",
       })),
     ],
-    [rules.data, settings.data]
+    [rules.data, contacts.data]
   )
 
   const title = sop ? humanise(sop.process_type) : "General instructions"
@@ -239,7 +254,7 @@ function Procedure({ pack, sop }: { pack: UseCasePack; sop: PackSop | null }) {
   const editing = draft != null
   const blocked =
     editing && (check.pending || (check.findings?.length ?? 0) > 0 || check.error != null)
-  const editReason = settings.data?.deployment.promotion_only
+  const editReason = promotionOnly
     ? PROMOTION_ONLY_REASON
     : doc.canAuthor
       ? null
@@ -567,14 +582,22 @@ function CitesCard({
           </CardHeader>
           <CardContent>
             <dl className="flex flex-col gap-2 text-sm">
-              {contacts.map(s => (
-                <div key={s} className="flex flex-col">
-                  <dt>{humanise(s.replace(/^CONTACT_/, "").toLowerCase())}</dt>
-                  <dd className="truncate text-muted-foreground">
-                    {resolve(s)?.value ?? "No address set"}
-                  </dd>
-                </div>
-              ))}
+              {contacts.map(s => {
+                const hit = resolve(s)
+                return (
+                  <div key={s} className="flex flex-col">
+                    <dt className="flex items-center gap-2">
+                      {humanise(contactKey(s))}
+                      {(!hit || hit.unset) && <Badge variant="destructive">Unset</Badge>}
+                    </dt>
+                    <dd className="truncate text-muted-foreground">
+                      {!hit || hit.unset
+                        ? "Its cases wait for a person until it is set."
+                        : hit.value}
+                    </dd>
+                  </div>
+                )
+              })}
             </dl>
           </CardContent>
         </Card>

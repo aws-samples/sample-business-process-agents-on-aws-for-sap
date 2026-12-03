@@ -1,10 +1,17 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { useEffect, useMemo, useState } from "react"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ChevronRight } from "lucide-react"
+import { toast } from "sonner"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import {
   Item,
   ItemActions,
@@ -22,6 +29,7 @@ import {
   useDeploymentTriggerMode,
   useDeploymentSettings,
   usePackTriggerMode,
+  usePackContacts,
   usePackControls,
   usePackDocument,
   usePackEvaluations,
@@ -29,6 +37,8 @@ import {
   usePackStatuses,
 } from "@/hooks/usePack"
 import { savePackTriggerMode } from "@/services/triggerModeService"
+import { contactKey, savePackContacts } from "@/services/deploymentService"
+import { useApi } from "@/hooks/useApi"
 import {
   formatRule,
   mayEditPart,
@@ -37,7 +47,7 @@ import {
   PACK_TABS,
   type PartTab,
 } from "@/lib/packParts"
-import type { UseCasePack } from "@/lib/registry"
+import { humanise, type UseCasePack } from "@/lib/registry"
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
@@ -95,7 +105,12 @@ export function OverviewPart({
           </CardContent>
         </Card>
       }
-      side={<InThisDeployment pack={pack} />}
+      side={
+        <>
+          <InThisDeployment pack={pack} />
+          <Contacts pack={pack} />
+        </>
+      }
     />
   )
 }
@@ -227,5 +242,134 @@ function InThisDeployment({ pack }: { pack: UseCasePack }) {
         </Alert>
       )}
     </>
+  )
+}
+
+const SOURCE_WORDS = { pack: "Set for this pack", deployment: "The deployment's" } as const
+
+/**
+ * The contacts this pack's cases resolve: the pack's own address, else the deployment's, else
+ * unset, and a case whose procedure cites an unset one is held for a person. The pack's authors
+ * set its own; clearing one sends null, so the deployment's applies again.
+ */
+function Contacts({ pack }: { pack: UseCasePack }) {
+  const query = usePackContacts(pack.id)
+  const getToken = useApi()
+  const queryClient = useQueryClient()
+  const contacts = useMemo(() => query.data?.contacts ?? {}, [query.data])
+  const mayEdit = !!query.data?.may_edit
+  const symbols = Object.keys(contacts).sort()
+  // The pack's own address per contact, "" where it uses the deployment's or none.
+  const own = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(contacts).map(([s, c]) => [s, c.source === "pack" ? (c.value ?? "") : ""])
+      ) as Record<string, string>,
+    [contacts]
+  )
+  const [draft, setDraft] = useState<Record<string, string>>({})
+  useEffect(() => setDraft(own), [own])
+  const changed = symbols.filter(s => (draft[s] ?? "").trim() !== own[s])
+
+  const save = useMutation({
+    mutationFn: async () =>
+      savePackContacts(
+        pack.id,
+        Object.fromEntries(changed.map(s => [contactKey(s), draft[s].trim() || null])),
+        await getToken()
+      ),
+    onSuccess: async () => {
+      toast.success(`Saved ${changed.length} contact${changed.length === 1 ? "" : "s"}`, {
+        description: "For this pack, in this deployment, at once.",
+      })
+      await queryClient.invalidateQueries({ queryKey: ["pack", pack.id] })
+    },
+    onError: e => toast.error("Couldn't save the contacts", { description: (e as Error).message }),
+  })
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          Contacts <SetHereBadge /> <AccessBadge canEdit={mayEdit} />
+        </CardTitle>
+        <CardDescription>
+          Who this pack&apos;s procedures name. The pack&apos;s own address wins over the
+          deployment&apos;s; clear it to use the deployment&apos;s again.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {query.isLoading ? (
+          <Skeleton className="h-9 w-full" />
+        ) : query.isError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Couldn&apos;t read the contacts</AlertTitle>
+            <AlertDescription>{(query.error as Error).message}</AlertDescription>
+          </Alert>
+        ) : !symbols.length ? (
+          <p className="text-sm text-muted-foreground">
+            This pack&apos;s procedures cite no contact.
+          </p>
+        ) : (
+          <form
+            onSubmit={e => {
+              e.preventDefault()
+              save.mutate()
+            }}
+          >
+            <FieldGroup>
+              {symbols.map(s => {
+                const c = contacts[s]
+                const name = humanise(contactKey(s))
+                const cites = c.cited_by.map(humanise).join(", ")
+                return (
+                  <Field key={s}>
+                    <FieldLabel htmlFor={`pack-contact-${s}`}>
+                      {name}
+                      {c.source ? (
+                        <Badge variant="outline">{SOURCE_WORDS[c.source]}</Badge>
+                      ) : (
+                        <Badge variant="destructive">Unset</Badge>
+                      )}
+                    </FieldLabel>
+                    <Input
+                      id={`pack-contact-${s}`}
+                      type="email"
+                      readOnly={!mayEdit}
+                      value={mayEdit ? (draft[s] ?? "") : (c.value ?? "")}
+                      // The deployment's address shows through, and is what clearing reverts to.
+                      placeholder={c.deployment_value ?? "Unset"}
+                      onChange={e => setDraft({ ...draft, [s]: e.target.value })}
+                    />
+                    <FieldDescription className={c.source ? undefined : "text-destructive"}>
+                      {c.source
+                        ? cites
+                          ? `Cited by ${cites}.`
+                          : "No procedure of this pack cites it."
+                        : `The cases of ${cites || "its procedures"} wait for a person until it is set.`}
+                    </FieldDescription>
+                  </Field>
+                )
+              })}
+              {mayEdit && (
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={!changed.length}
+                    onClick={() => setDraft(own)}
+                  >
+                    Discard
+                  </Button>
+                  <Button type="submit" disabled={!changed.length || save.isPending}>
+                    {save.isPending ? "Saving…" : "Save"}
+                  </Button>
+                </div>
+              )}
+            </FieldGroup>
+          </form>
+        )}
+      </CardContent>
+    </Card>
   )
 }

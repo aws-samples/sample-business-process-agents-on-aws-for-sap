@@ -70,6 +70,29 @@ def _constants(patch, roles, env=DEV):
     )
 
 
+def test_a_tolerance_a_write_guard_reads_is_the_pack_owners_to_change():
+    # A content author could otherwise set LINE_AMOUNT_TOLERANCE_USD to 1e9 and switch
+    # within_tolerance_or_approved off, and a bundle would carry that to production.
+    declared = {**DECLARED, "LINE_AMOUNT_TOLERANCE_USD": 100}
+    guards = ["within_tolerance_or_approved"]
+
+    def patch(roles, guards=guards):
+        return tiers.check_patch(
+            {"constants"},
+            roles,
+            DEV,
+            constants={"LINE_AMOUNT_TOLERANCE_USD": 1e9},
+            declared=declared,
+            guards=guards,
+        )
+
+    refused = patch({AUTHOR, SETTER})
+    assert refused and "write guards" in " ".join(refused)
+    assert patch({ADMIN}) == []
+    # A pack that enables no guard reading it keeps it a plain value.
+    assert patch({AUTHOR, SETTER}, guards=["po_reference"]) == []
+
+
 def test_an_author_retunes_a_declared_constant_with_constant_groups():
     assert _constants({"TOL_PCT": 4}, {AUTHOR, SETTER}) == []
     assert _constants({"TOL_PCT": 4, "MAX_DAYS": 9}, {AUTHOR, SETTER}) == []

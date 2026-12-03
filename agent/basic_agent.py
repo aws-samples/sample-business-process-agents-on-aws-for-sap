@@ -95,7 +95,7 @@ from utils.payload import (
 )
 from utils.run_channel import run_channel_publisher
 from utils.segments import accumulate_segment
-from utils.skill_router import SopLoadError, discovery_skills
+from utils.skill_router import SopLoadError, UnsetContact, discovery_skills
 from utils.snapshot_safe import use_system_random
 from utils.stream import (
     _canonical_event,
@@ -645,19 +645,26 @@ async def agent_stream(
             # A question changes no case, so a failed one is only reported back.
             if not asking:
                 _flag_case_for_review(
-                    case_id, f"SOP failed to load: {type(error).__name__}"
+                    case_id,
+                    str(error)
+                    if isinstance(error, UnsetContact)
+                    else f"SOP failed to load: {type(error).__name__}",
                 )
-            emit_agent_metrics(
-                process_type=process_type,
-                model_tier=model_tier,
-                turns=0,
-                input_tokens=0,
-                output_tokens=0,
-                cache_read_tokens=0,
-                cache_write_tokens=0,
-                latency_ms=0,
-                success=False,
-            )
+            # A case held for an unset contact is the procedure working as written,
+            # not a failed run: counted as one, every unset contact paged the operator
+            # through AgentFailureAlarm.
+            if not isinstance(error, UnsetContact):
+                emit_agent_metrics(
+                    process_type=process_type,
+                    model_tier=model_tier,
+                    turns=0,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cache_read_tokens=0,
+                    cache_write_tokens=0,
+                    latency_ms=0,
+                    success=False,
+                )
             if not started_emitted:
                 yield emit(
                     RunStartedEvent(
@@ -672,7 +679,9 @@ async def agent_stream(
                     RunErrorEvent(
                         type=EventType.RUN_ERROR,
                         message=(
-                            "The Standard Operating Procedure could not be loaded. "
+                            str(error)
+                            if isinstance(error, UnsetContact)
+                            else "The Standard Operating Procedure could not be loaded. "
                             "The case was flagged for manual review."
                         ),
                         code="SOP_LOAD_ERROR",

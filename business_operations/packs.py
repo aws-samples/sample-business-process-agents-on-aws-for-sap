@@ -75,11 +75,9 @@ from sap_kit.functions import uc_function
 # isort: split
 # validate_packs put the layer on the path.
 from pack_tiers import (
-    CONTACT_PREFIX,
     DEVELOPMENT,
     METADATA_SUFFIX,
     PACK_ADMINS_GROUP,
-    SYMBOL_RE,
     TEXT_EXTENSIONS,
 )
 
@@ -132,22 +130,6 @@ def _named_systems(root: Path = PACKS) -> list[str]:
     return sorted(systems)
 
 
-def unconfigured_contacts(
-    cfg: BusinessOperationsConfig, root: Path = PACKS
-) -> list[str]:
-    """`contacts` keys the checkout's SOPs cite as `{{CONTACT_<KEY>}}` that this
-    deployment leaves unset. The agent reads those placeholders verbatim, and
-    `PUT /deployment/settings` can only override a key the deployment declares."""
-    cited = {
-        symbol.removeprefix(CONTACT_PREFIX).lower()
-        for sop in root.glob("[!_]*/sops/*")
-        if sop.name.endswith(TEXT_EXTENSIONS)
-        for symbol in SYMBOL_RE.findall(sop.read_text(encoding="utf-8"))
-        if symbol.startswith(CONTACT_PREFIX)
-    }
-    return sorted(k for k in cited if not (cfg.contacts.get(k) or "").strip())
-
-
 def unpolled_packs(root: Path = PACKS) -> list[str]:
     """Checkout packs with `source.poll: off`: push only, so nothing notices a
     sender that stops."""
@@ -191,14 +173,6 @@ def create(
             f"use_cases.{NAME}.sap.systems does not configure: the Gateway never lists "
             "those tools, so the pack's SAP reads and writes fail. Rename the system, "
             "or edit the pack's gateway_tools.",
-        )
-    if missing := unconfigured_contacts(cfg):
-        cdk.Annotations.of(stack).add_warning_v2(
-            f"{NAME}:sop-contacts",
-            f"The SOPs cite contact(s) {', '.join(missing)}, which "
-            f"use_cases.{NAME}.contacts does not set: the agent reads those "
-            "placeholders verbatim and cannot notify them. Set them there; PUT /deployment/settings "
-            "can then override them.",
         )
     if push_only := unpolled_packs():
         cdk.Annotations.of(stack).add_warning_v2(
@@ -247,7 +221,6 @@ def create(
                 {
                     "tools": sorted(known_tools(cfg, case_tools)),
                     "model_tiers": sorted(model_ids(ctx, cfg)),
-                    "contacts": sorted(k for k, v in cfg.contacts.items() if v.strip()),
                 },
                 separators=(",", ":"),
             ),
@@ -255,7 +228,6 @@ def create(
             "STACK_NAME": stack.stack_name,
             # `status` shows each value a SOP cites; the deploy import refuses rule overrides.
             "CONFIG_TABLE": data.config.table_name,
-            "CONTACTS_JSON": json.dumps(cfg.contacts),
             **_kb_env(own),
         },
         timeout=120,

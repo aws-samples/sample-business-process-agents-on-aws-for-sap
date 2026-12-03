@@ -3,7 +3,7 @@
 This page deploys the platform, the SAP layer and SAP exception handling into one AWS account,
 connects one SAP system, and takes one exception through the business process agent. Each
 step is one action, and each checkpoint says what you just proved. The
-[platform quickstart](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/quickstart.md) is the same path for any use case.
+[platform quickstart](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/quickstart.md) is the same path for any use case.
 
 > **Prefer to have an assistant do it?** Open the repository in an AI coding assistant that
 > reads skills (such as Claude Code or Kiro) and ask it to "deploy this and connect it to SAP".
@@ -24,7 +24,7 @@ step is one action, and each checkpoint says what you just proved. The
 | **Lambda concurrency** | An account quota of more than 100 concurrent executions in the Region (the usual default is 1,000). The stack reserves concurrency for some functions, and Lambda refuses a reservation that leaves less than 100 unreserved. A new account can start with a quota of 10, and then the deploy fails. Check with `aws lambda get-account-settings --query AccountLimit.ConcurrentExecutions`, and request an increase in Service Quotas if it is lower |
 | **Model access** | In the Amazon Bedrock console for that Region: the Anthropic Claude Sonnet and Haiku models the platform uses, and **Amazon Titan Text Embeddings V2** (search over the standard operating procedures, or SOPs) |
 | **Your machine** | Python 3.13, Node.js 20.19+, 22.12+ or 24 with npm, AWS CLI v2, bash 4 or newer (macOS ships 3.2: `brew install bash`), git |
-| **SAP** | A **sandbox** client of SAP S/4HANA, with:<br>- SAP's S/4HANA sample data (company code `1710`; without it, step 8 says what to do)<br>- the four OData (Open Data Protocol) services that the shipped pack uses, active<br>- a System service user<br>- an HTTPS endpoint that AWS can reach, with a certificate from a publicly trusted certificate authority (CA)<br>- an open posting period (an accounting period in which SAP accepts postings).<br>Your SAP team's checklist: [SAP setup prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/sap-setup.md#prerequisite-decisions) |
+| **SAP** | A **sandbox** client of SAP S/4HANA, with:<br>- SAP's S/4HANA sample data (company code `1710`; without it, step 8 says what to do)<br>- the four OData (Open Data Protocol) services that the shipped pack uses, active<br>- a System service user<br>- an HTTPS endpoint that AWS can reach, with a certificate from a publicly trusted certificate authority (CA)<br>- an open posting period (an accounting period in which SAP accepts postings).<br>Your SAP team's checklist: [SAP setup prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/sap-setup.md#prerequisite-decisions) |
 | **People** | Your email address for the first console user, and someone in your SAP team on call |
 
 Other setups work too: ECC, a service that is not published yet, SAP sending events, single
@@ -37,11 +37,11 @@ This use case installs into a checkout of the platform. Clone the platform, then
 repository to it at a release tag:
 
 ```bash
-git clone --branch v0.2.0 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
+git clone --branch v0.2.1 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
 cd sample-agentcore-enterprise-platform-on-aws-for-sap
 python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.0
+./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.1
 ```
 
 `usecase add` copies this repository to `use-cases/business-operations/` and links its skills.
@@ -64,38 +64,39 @@ one stack per account and Region.
 cp use-cases/business-operations/quickstart.platform.yaml platform.yaml
 ```
 
-![Which part owns each block of platform.yaml: the platform's settings, the SAP layer's systems and access, and the use case's own block](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.0/docs/start/platform-yaml-map.drawio.png)
+![Which part owns each block of platform.yaml: the platform's settings, the SAP layer's systems and access, and the use case's own block](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.1/docs/start/platform-yaml-map.drawio.png)
 
 Open `platform.yaml` and replace each value marked `CHANGE`:
 
 - the project name, environment and Region
 - your AWS account id
 - your SAP host and client
-- the contacts that the procedures send messages to
 
 Leave the system key `s4` as it is.
 
 ```bash
 ./scripts/deploy.sh design     # checks the file and prints the stacks it will create
-./scripts/deploy.sh doctor     # checks your tools, account, Region and model; changes nothing
 ```
 
-> **Checkpoint: the design is valid.** *You proved:* your configuration loads, and your machine
-> and account are ready. *Why it matters:* the deploy stops on the same checks, but later and
-> more slowly. *If not:* fix every `[FAIL]` that `doctor` prints, then run both again.
+> **Checkpoint: the design is valid.** *You proved:* your configuration loads. *If not:* fix what
+> `design` names, then run it again.
 
 ## 4. Store the SAP password
 
 ```bash
 ./scripts/deploy.sh layer run sap secrets s4
+./scripts/deploy.sh doctor     # checks your tools, account, Region, model and the secret; changes nothing
 ```
 
 Type the SAP user and password at the prompt. They go to AWS Secrets Manager and never into a
-file.
+file. `doctor` runs after it because it also checks that each SAP system's secret exists.
 
-> **Checkpoint: the SAP secret exists.** *You proved:* the credentials are stored where the
-> SAP layer reads them. *Why it matters:* the AWS for SAP Model Context Protocol (MCP) Server
-> checks the secret when it starts. *If not:* run the command again. It stores a new version.
+> **Checkpoint: the SAP secret exists and doctor passes.** *You proved:* the credentials are
+> stored where the SAP layer reads them, and your machine and account are ready. *Why it
+> matters:* the AWS for SAP Model Context Protocol (MCP) Server checks the secret when it
+> starts, and the deploy stops on the same checks as `doctor`, but later and more slowly. *If
+> not:* fix every `[FAIL]` that `doctor` prints, then run it again. Running the secrets command
+> again stores a new version.
 
 ## 5. Deploy
 
@@ -108,7 +109,7 @@ takes the longest. Its summary lists the outputs of each stack. Note `ConsoleUrl
 of the operator console.
 
 > **Checkpoint: the stacks are up.** *You proved:* the platform, the SAP layer and the use case
-> deployed. *If not:* [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/TROUBLESHOOTING.md) is organized by symptom.
+> deployed. *If not:* [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/TROUBLESHOOTING.md) is organized by symptom.
 
 ## 6. Verify
 
@@ -135,6 +136,15 @@ Amazon Cognito emails you a temporary password. Open the `ConsoleUrl`, sign in, 
 password. `business-operations-ap-manager` lets you approve the shipped pack's writes.
 `--case-worker` lets you start the agent on a case.
 
+Then set the contacts that the shipped procedures send messages to. They live in the deployed
+stack, not in `platform.yaml`. Until one is set, a case whose procedure cites it waits for a person
+in **Manual review**. Open **Deployment settings** and set each one, or run:
+
+```bash
+./scripts/deploy.sh usecase run business-operations contacts set \
+  ap_team=<email> finance_approvals=<email> procurement=<email> warehouse=<email>
+```
+
 > **Checkpoint: the agent answers.** On **Cases**, press **Briefing**. The agent summarizes the
 > queue in the assistant panel.
 > *You proved:* sign-in works and the console reaches the agent.
@@ -143,19 +153,25 @@ password. `business-operations-ap-manager` lets you approve the shipped pack's w
 
 ## 8. Create a case
 
+The seeder needs `use_cases.business-operations.test_data.enabled: true`, which
+`quickstart.platform.yaml` sets. If you merged into a `platform.yaml` of your own instead, set
+it (on a sandbox system only) and deploy again first.
+
 ```bash
 ./scripts/deploy.sh usecase run business-operations seed finance_ops --preset 1 --yes
 ./scripts/deploy.sh usecase run business-operations poll finance_ops
 ```
 
-The first command posts a matched purchase order, goods receipt and invoice into the sandbox,
-with the invoice blocked for payment. It prints the `SupplierInvoice` number and the `case_id`.
+The first command posts a purchase order, a goods receipt and an invoice into the sandbox. The
+invoice charges 20 units at 1.45 USD against an order price of 1.00 USD, a variance that SAP's
+tolerance check blocks for payment. It prints the `SupplierInvoice` number and the `case_id`.
 The second command asks SAP for exceptions now, instead of waiting for the schedule.
 
 The poll makes a case for **every** open exception that the pack finds in SAP, not only yours.
 In a sandbox that others have used, that can be thousands of cases. Nothing runs until someone
-starts it, so these cases cost nothing. To find yours, search **Cases** for its invoice number,
-or open `<ConsoleUrl>/cases/<case_id>`.
+starts it, so these cases cost nothing. To find yours, search the **Not started** view for its
+invoice number, or open `<ConsoleUrl>/cases/<case_id>`. Search looks in the view you are on, so
+once the agent has run, the case is under **Done**.
 
 If the seed fails with an error that names `posting_date`, the posting period is closed. Ask
 your SAP team which period is open, and add `posting_date=<YYYY-MM-DD>` to the first command.
@@ -178,9 +194,13 @@ seed. Ask your SAP team to post one supplier invoice with a payment block in the
 
 Open the case and press **Process**. The case page shows each step while the agent works,
 usually for a minute or two. The agent loads the procedure, reads the invoice, order and
-receipt from SAP, and decides. For the seeded invoice, it releases the payment block and closes
-the case as `complete`, with the disposition `released`. A change above the pack's limit would
-instead wait for an approver, who sees the exact difference. The case would then be in
+receipt from SAP, and decides. The seeded variance is 45%, but only 0.45 USD a unit and 9 USD in
+all: within the pack's limits, which hold an invoice for approval only when it is over both 2% and
+0.50 USD a unit. So the agent releases the block and closes the case as `complete`, with the
+disposition `released`. If your SAP system's tolerances do not block that invoice, there is
+nothing to release, and the agent closes the case as `already_released` instead. On a SAP
+client that other deployments also poll, one of them may release the seeded invoice first,
+with the same result. A change above the pack's limit would instead wait for an approver, who sees the exact difference. The case would then be in
 `awaiting_human_input`.
 
 ![A done case: the Activity tab lists each SAP read, the release the Gateway permitted and the procedure the run followed; on the right, the rating](screenshots/console-case-run.png)
@@ -225,9 +245,6 @@ decided.
    s4 = c["layers"]["sap"]["systems"]["s4"]
    s4.update(base_url=os.environ["SAP_BASE_URL"], client=os.environ["SAP_CLIENT"],
              secret_name=os.environ["SAP_SECRET_NAME"])
-   c["use_cases"]["business-operations"]["contacts"] = {
-       k: os.environ["CONTACT_EMAIL"]
-       for k in ("ap_team", "finance_approvals", "procurement", "warehouse")}
    yaml.safe_dump(c, open("platform.yaml", "w"), sort_keys=False)
    EOF
    ```
@@ -241,15 +258,24 @@ decided.
 3. **Deploy:** `NON_INTERACTIVE=1 ./scripts/deploy.sh deploy > deploy.log 2>&1`, then check the
    log as step 5 says. If a deploy was stopped or lost its connection, it leaves a lock, and the
    next deploy refuses to start:
-   [Another deployment holds the lock](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/TROUBLESHOOTING.md#another-deployment-holds-the-lock).
-4. **Users:** `NON_INTERACTIVE=1 ./scripts/deploy.sh usecase run business-operations add-user
+   [Another deployment holds the lock](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/TROUBLESHOOTING.md#another-deployment-holds-the-lock).
+4. **Contacts:** the shipped procedures cite four. Until one is set, a case whose procedure
+   cites it waits for a person:
+
+   ```bash
+   ./scripts/deploy.sh usecase run business-operations contacts set \
+     ap_team="$CONTACT_EMAIL" finance_approvals="$CONTACT_EMAIL" \
+     procurement="$CONTACT_EMAIL" warehouse="$CONTACT_EMAIL"
+   ```
+
+5. **Users:** `NON_INTERACTIVE=1 ./scripts/deploy.sh usecase run business-operations add-user
    <email> --create --admin --author --groups business-operations-ap-clerk` for each person.
    A user who is in none of a pack's groups cannot load the console. Use
    `business-operations-ap-manager` instead only for the people who approve the shipped pack's
    SAP writes. Under `NON_INTERACTIVE`, `--pack-admin` is granted without its usual question.
    Add it only for the people who should change the structure of every pack. Amazon Cognito
    emails each person a temporary password.
-5. **Verify:** `./scripts/deploy.sh verify` exits non-zero on any failure.
+6. **Verify:** `./scripts/deploy.sh verify` exits non-zero on any failure.
 
 For a lab on a shared sandbox, also set `use_cases.business-operations.pipeline.poll_created_since`
 to the lab's first day. Each stack's first poll then makes cases only for documents posted from
@@ -258,8 +284,9 @@ include the seeded documents of every participant, so each stack also sees the c
 others.
 
 To remove a lab, run `NON_INTERACTIVE=1 ./scripts/deploy.sh destroy`. It removes the stacks. It
-reports, but keeps, the log groups, the secrets that `deploy.sh` created itself, and any bucket
-that is not empty. `--yes` deletes those too. It never deletes the SAP secret, so a shared
+reports, but keeps, the log groups, the secrets that `deploy.sh` created itself, the SSM
+parameters left under the deployment's path (the trigger mode, which `trigger-mode set` writes)
+and any bucket that is not empty. `--yes` deletes those too. It never deletes the SAP secret, so a shared
 secret stays in place.
 
 ## Clean up
@@ -275,5 +302,5 @@ SAP side), and what to do if the destroy stops on a bucket:
 ## Next steps
 
 - [Pages by role](roles.md#pages-by-role) for this use case's roles, and
-  [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/next-steps.md) for the platform and SAP roles.
+  [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/next-steps.md) for the platform and SAP roles.
 - Every setting on this page: the [SAP exception handling walkthrough](../walkthrough.md).

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Process owner guide
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 This page is for the person who owns the process, such as an accounts payable lead or a finance
 operations manager. It is also for the process analysts who write the process's standard operating
@@ -60,7 +60,8 @@ Three things to notice:
   `pack.json`, a constant). Its value belongs to the pack. Change it once, and every procedure that
   uses it follows, in every deployment that the pack's next version reaches.
 - **People are named by role.** `{{CONTACT_PROCUREMENT}}` is a **contact**. Each deployment sets it
-  to a real address. The procedure never contains an email address.
+  to a real address, and a pack can set its own. The procedure never contains an email address.
+  A case whose procedure cites a contact that nobody set waits for a person until it is set.
 
 ## Change permissions
 
@@ -69,7 +70,7 @@ Changes are of three kinds. The kind decides who may make the change and how fas
 | Kind of change | Examples | Who | Takes effect |
 |---|---|---|---|
 | **Content** | The wording of a procedure, the agent's instructions, a pack's description, a tolerance's value | Process analysts and process owners (`business-operations-authors`; a tolerance also needs the pack's `constant_groups`) | At once, on the pack's page in the console (Procedures), in a development deployment. Quality and production take it only as a promoted pack version |
-| **Current setting** | A contact's address; lowering the auto-write or two-approver limit | The operator: a contact needs `business-operations-authors`, a limit needs `business-operations-limit-owners` and the pack's `limit_groups` where it sets them | At once, in that deployment only. A limit can be lowered, never raised above the pack's value |
+| **Current setting** | A contact's address; lowering the auto-write or two-approver limit | The operator: the deployment's contacts need `business-operations-admins`, a limit needs `business-operations-limit-owners` and the pack's `limit_groups` where it sets them. The pack's authors set the pack's own contacts | At once, in that deployment only. A limit can be lowered, never raised above the pack's value |
 | **Structure** | Which SAP data the pack watches, which tools the agent may use, a new kind of exception, a limit's default value, who approves | A pack administrator (`business-operations-pack-admins`), usually the AI engineer, in a development deployment | Through the AI engineer and a review, then promoted to quality and production |
 
 Each stage takes a different kind of edit:

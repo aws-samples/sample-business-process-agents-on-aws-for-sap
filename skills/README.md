@@ -27,7 +27,7 @@ The skills ask before they change anything that matters:
 
 ## The skills
 
-Each name starts with the role that usually runs it, from [Roles](../docs/roles.md) and the platform's [Roles](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/roles.md):
+Each name starts with the role that usually runs it, from [Roles](../docs/roles.md) and the platform's [Roles](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/roles.md):
 
 | Prefix | Role |
 |---|---|
@@ -44,7 +44,7 @@ In the order you usually need them:
 
 | Skill | Use it to | What it changes |
 |---|---|---|
-| [`start-here`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/sap_kit/skills/start-here/SKILL.md) | Find out what this is, who does what, and which skill to run first | Nothing: it only reads |
+| [`start-here`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/sap_kit/skills/start-here/SKILL.md) | Find out what this is, who does what, and which skill to run first | Nothing: it only reads |
 | [`cloud-deploy-and-wire`](cloud-deploy-and-wire/SKILL.md) | Deploy the platform, the SAP layer and this use case, connect one SAP system, add the first user and verify it all | Deploys stacks into your account, after you confirm |
 | [`cloud-fix-deploy`](cloud-fix-deploy/SKILL.md) | Find why a deploy failed, in plain words, and fix it with one change you agree to | The one change you agree to, then deploys again |
 | [`cloud-connect-mcp-client`](cloud-connect-mcp-client/SKILL.md) | Connect AWS Quick or Copilot Studio to the people Gateway (an AgentCore Gateway) to read and author packs and procedures, each person signed in as themselves, and remove the connection again | Deploys the people Gateway with its app client, and this use case's people target and group, after you confirm |
@@ -55,7 +55,7 @@ In the order you usually need them:
 | [`dev-tune-cost`](dev-tune-cost/SKILL.md) | Lower the cost per case one setting at a time, and keep a change only if every test case still passes. Then set the cost alarm | Edits the pack; runs the billed evaluation cases |
 | [`ops-promote-pack`](ops-promote-pack/SKILL.md) | Move a pack version from development to quality or production, see the difference first, and roll back | Imports a pack version into another stack, after you confirm |
 | [`sec-production-check`](sec-production-check/SKILL.md) | Ask "what blocks go-live?" and get every gap with its fix | Nothing: it only reads |
-| [`dev-add-sap-use-case`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/sap_kit/skills/dev-add-sap-use-case/SKILL.md) | Start your own use case that reads SAP through the SAP layer | Scaffolds a new use case and deploys it, after you confirm |
+| [`dev-add-sap-use-case`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/sap_kit/skills/dev-add-sap-use-case/SKILL.md) | Start your own use case that reads SAP through the SAP layer | Scaffolds a new use case and deploys it, after you confirm |
 | [`cloud-remove`](cloud-remove/SKILL.md) | Remove the deployment, or only this use case, and say what is kept and what the SAP team removes | Destroys stacks, after you confirm each step |
 
 ## Manual use

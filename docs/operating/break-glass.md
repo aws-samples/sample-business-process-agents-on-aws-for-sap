@@ -123,9 +123,13 @@ Check: the agent's SAP calls answer `Refused by the Gateway: no use case claims 
 this client`. Undo: `./scripts/deploy.sh layer run sap rewrite`.
 
 To turn writes off at the AWS for SAP MCP Server for every caller of one system, set
-`layers.sap.systems.<system>.writes: []` and deploy the layer
-([SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/walkthrough.md#writes-by-flow)). To undo it,
-restore `writes` and deploy again.
+`layers.sap.systems.<system>.writes: []`
+([SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md#writes-by-flow)).
+Also take the system out of the `write` of every access row that names it. For this use case's
+shipped row, set `layers.sap.access.business-operations.write: {}`. An access row may not grant
+a write that its system has turned off, so the synth refuses `writes: []` alone. Its SAP access
+claim takes its writes from the row, so it follows. Then run `./scripts/deploy.sh deploy`. To
+undo it, restore both and deploy again.
 
 ## 5. The SAP side
 

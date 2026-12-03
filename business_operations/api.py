@@ -578,7 +578,6 @@ def create(
         "config",
         {
             "CONFIG_TABLE": data.config.table_name,
-            "CONTACTS_JSON": json.dumps(config.contacts),
             # What `GET /registry` and `GET /deployment/settings` say about where the agent writes:
             # every SAP system this use case reads, with its system role, and the mode.
             "SAP_SYSTEM_ROLES": json.dumps(
@@ -736,6 +735,7 @@ def create(
     pack_r = pack_resource(api)
     route(pack_r.add_resource("rules"), ["GET"], config_fn)
     route(pack_r.add_resource("controls"), ["GET", "PUT"], config_fn)
+    route(pack_r.add_resource("contacts"), ["GET", "PUT"], config_fn)
     route(pack_r.add_resource("trigger-mode"), ["GET", "PUT"], trigger_mode)
     runs_r = api.root.add_resource("runs")
     route(runs_r, ["POST"], runs)

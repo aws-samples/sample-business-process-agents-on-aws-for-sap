@@ -67,10 +67,17 @@ def may_create_pack(groups, env: str | None = None) -> bool:
     return clears_floor(groups) and not pack_tiers.edit_refusal(env or ROLE)
 
 
-def may_edit_contacts(caller: CallerEntitlement) -> bool:
-    """Whether `PUT /deployment/settings` takes this caller's contacts: the author floor,
-    closed when unset, in any stack (contacts are a current setting, not an edit)."""
-    return caller.clears_author_floor()
+def may_edit_contacts(groups) -> bool:
+    """Whether `PUT /deployment/settings` takes this caller's contacts, which every pack
+    falls back to: the admins group, closed when unset, in any stack (a contact is a
+    current setting, not an edit)."""
+    return entitlement.is_admin(groups)
+
+
+def may_edit_pack_contacts(caller: CallerEntitlement, pack_id: str) -> bool:
+    """Whether `PUT /packs/{pack_id}/contacts` takes this caller's contacts: the author
+    floor and the pack's authors, in any stack, as for a lowered limit."""
+    return caller.clears_author_floor() and caller.may_author(pack_id)
 
 
 def may_process(caller: CallerEntitlement, pack_id: str) -> bool:

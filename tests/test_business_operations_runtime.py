@@ -160,9 +160,9 @@ def _ctx(allowed=(), model_id=""):
 def test_tiers_default_and_follow_agents_model_id():
     cfg = uc_config.load({})
     assert uc_runtime.model_ids(_ctx(), cfg) == {
-        "sonnet": uc_runtime.DEFAULT_SONNET,
-        "haiku": uc_runtime.DEFAULT_HAIKU,
-        "opus": uc_runtime.DEFAULT_OPUS,
+        "sonnet": "us.anthropic.claude-sonnet-5-5",
+        "haiku": "us.anthropic.claude-haiku-5-5",
+        "opus": "us.anthropic.claude-opus-5-5",
     }
     assert uc_runtime.model_ids(_ctx(model_id="m-1"), cfg)["sonnet"] == "m-1"
     # An allowlist without Haiku or Opus: neither tier is served, so a pack naming one
@@ -171,9 +171,24 @@ def test_tiers_default_and_follow_agents_model_id():
     # Mapping the tier to an allowed model is the operator's explicit choice.
     explicit = uc_config.load({"runtime": {"haiku_model_id": "m-1"}})
     assert uc_runtime.model_ids(_ctx(["m-1"], "m-1"), explicit)["haiku"] == "m-1"
-    allowed = ["m-1", uc_runtime.DEFAULT_OPUS]
-    assert uc_runtime.model_ids(_ctx(allowed, "m-1"), cfg)["opus"] == (
-        uc_runtime.DEFAULT_OPUS
+    allowed = ["m-1", "us.anthropic.claude-opus-5-5"]
+    assert uc_runtime.model_ids(_ctx(allowed, "m-1"), cfg)["opus"] == allowed[1]
+
+
+def test_the_default_models_follow_the_regions_geography():
+    # A us. profile is invalid from eu-central-1: the first case would fail at its
+    # first model call, after design, doctor and verify all passed.
+    cfg = uc_config.load({})
+    # apac. serves no current model, and Sydney's are au.: global. outside the US and EU.
+    for region, geo in (("eu-central-1", "eu"), ("ap-southeast-2", "global")):
+        ctx = UseCaseContext("p", "dev", None, region=region)
+        assert {
+            m.split(".", 1)[0] for m in uc_runtime.model_ids(ctx, cfg).values()
+        } == {geo}
+    # A Region the platform's table does not map gets the global profile.
+    ctx = UseCaseContext("p", "dev", None, region="ca-central-1")
+    assert (
+        uc_runtime.model_ids(ctx, cfg)["haiku"] == "global.anthropic.claude-haiku-5-5"
     )
 
 

@@ -10,7 +10,6 @@ process type names a pack.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import aws_cdk as cdk
@@ -77,7 +76,6 @@ def create(
             "SOPS_BUCKET": data.sops.bucket_name,
             "REGISTRY_BUCKET": data.registry.bucket_name,
             "CONFIG_TABLE": data.config.table_name,
-            "CONTACTS_JSON": json.dumps(config.contacts),
             # As the runtime sets it, so both see the same process types.
             "SAP_MCP_ENABLED": "true" if config.sap.systems else "false",
         },

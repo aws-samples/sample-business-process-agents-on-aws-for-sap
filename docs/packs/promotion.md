@@ -44,8 +44,9 @@ Outside development, nobody edits a pack in place. A prompt fix or a procedure c
 edit in development, then an `export`, then an import into each stack with a change reference. So
 every change that a quality or production stack runs has a version and an audit record.
 
-`PUT /deployment/settings` (contacts) and `PUT /packs/{pack_id}/controls` (write limits lowered
-below the pack's value) are current settings, not edits. They work in every stack.
+`PUT /deployment/settings` and `PUT /packs/{pack_id}/contacts` (contacts) and
+`PUT /packs/{pack_id}/controls` (write limits lowered below the pack's value) are current
+settings, not edits. They work in every stack, and a bundle never carries them.
 
 ## Import order
 
@@ -75,6 +76,9 @@ An import also refuses:
 - a tool or model tier the stack does not offer;
 - a procedure that cites an undeclared constant;
 - a process type another pack owns.
+
+It warns, but does not refuse, when a contact that the pack's procedures cite is unset in the
+target stack. A case whose procedure cites it is held until someone sets it there.
 
 Bundles are not signed. The `sha256` checksum detects corruption, not a deliberate edit. An
 import does not check who reviewed the published version, and does not check a signature. Your

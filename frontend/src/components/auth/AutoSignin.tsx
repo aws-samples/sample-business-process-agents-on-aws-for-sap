@@ -4,15 +4,18 @@
 import { ReactNode, useEffect, useRef, useState, PropsWithChildren } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useAuth, useAutoSignin } from "react-oidc-context"
+import { useLocation } from "react-router"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Spinner } from "@/components/ui/spinner"
 import { useBrand } from "@/hooks/useBrand"
+import { rememberReturnPath } from "@/lib/auth"
 import { clearOperatorContext } from "@/lib/signOut"
 import { useSilentSignInOn401 } from "@/hooks/useApi"
 
 function AutoSigninContent({ children }: PropsWithChildren) {
   const auth = useAuth()
+  const location = useLocation()
   const queryClient = useQueryClient()
   const brand = useBrand()
   useSilentSignInOn401()
@@ -27,6 +30,11 @@ function AutoSigninContent({ children }: PropsWithChildren) {
   //
   // The hook latches after one attempt (`hasTriedSignin`) and skips a load that already
   // carries `?code=`, so a refused sign-in surfaces below instead of redirecting again.
+  // Before the hook's own effect, which redirects: the redirect returns to the root, so
+  // this is what brings a deep link back after sign-in (AuthProvider's onSigninCallback).
+  useEffect(() => {
+    if (!auth.isLoading && !auth.isAuthenticated) rememberReturnPath(window.location)
+  }, [auth.isLoading, auth.isAuthenticated])
   const { error } = useAutoSignin()
 
   // Drop the previous operator's cases, transcript, and focused-case URL whenever the
@@ -47,7 +55,11 @@ function AutoSigninContent({ children }: PropsWithChildren) {
 
   // Authenticated first, so a failed background token renewal — which sets the same
   // error while the session is still usable — cannot blank a workspace mid-run.
-  if (auth.isAuthenticated) {
+  // Not while the URL still carries the callback's `code`/`state`: the routes would render
+  // at `/` and its redirect to /cases would run after, and win over, the return to the
+  // deep link (AuthProvider's onSigninCallback), which moves the URL off them.
+  const inCallback = /[?&]code=/.test(location.search) && /[?&]state=/.test(location.search)
+  if (auth.isAuthenticated && !inCallback) {
     return <>{children}</>
   }
 

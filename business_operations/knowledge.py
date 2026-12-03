@@ -147,7 +147,6 @@ class KnowledgeStack(cdk.Stack):
         *,
         ctx: UseCaseContext,
         cfg: KnowledgeConfig,
-        contacts: dict[str, str | None],
         sap_enabled: bool,
         cedar_statement: Callable[[str, str, str], str],
         **kw,
@@ -254,7 +253,6 @@ class KnowledgeStack(cdk.Stack):
                     "API_DOCS_KB_ID": kb_ids.get("search_sap_api_docs", ""),
                     "REGISTRY_BUCKET": registry_bucket,
                     "CONFIG_TABLE": config_table,
-                    "CONTACTS_JSON": json.dumps(contacts),
                     # As the runtime sets it, so both see the same packs.
                     "SAP_MCP_ENABLED": "true" if sap_enabled else "false",
                 },

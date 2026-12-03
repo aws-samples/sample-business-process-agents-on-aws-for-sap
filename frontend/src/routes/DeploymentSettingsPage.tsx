@@ -25,14 +25,15 @@ import { useDeploymentSettings } from "@/hooks/usePack"
 import { useApi } from "@/hooks/useApi"
 import { useIsAdmin } from "@/hooks/useIsAdmin"
 import { fetchDeploymentTriggerMode, saveDeploymentTriggerMode } from "@/services/triggerModeService"
-import { fetchDeploymentSettings, saveContacts } from "@/services/deploymentService"
+import { CONTACT_KEY, fetchDeploymentSettings, saveContacts } from "@/services/deploymentService"
 import { humanise } from "@/lib/registry"
 import { systemRoleWords } from "@/components/SandboxMarker"
 
 /**
  * What applies to every pack in this deployment (decision 17): the deployment's
- * trigger mode with the emergency stop beside it, and the contacts the procedures name. A pack's own settings, such as its
-  * trigger mode and lowered limits, are on that pack's page.
+ * trigger mode with the emergency stop beside it, and the contacts the procedures name, which
+ * every pack falls back to. A pack's own settings, such as its trigger mode, lowered limits and
+ * own contacts, are on that pack's page.
  *
  * Everyone can read this page; changing it needs the admins group, and the API decides.
  */
@@ -160,37 +161,32 @@ function Contacts() {
     queryFn: async () => fetchDeploymentSettings(await getToken()),
     enabled: auth.isAuthenticated,
   })
-  // The API's answer (`access.may_edit_contacts`): the authors group, in any stack.
+  // The API's answer (`access.may_edit_contacts`): the admins group, in any stack.
   const mayEdit = !!query.data?.access?.may_edit_contacts
-  const effective = useMemo(() => {
-    const c = query.data
+  const values = useMemo(() => query.data?.contacts.values ?? {}, [query.data])
+  const citedBy = query.data?.contacts.cited_by ?? {}
+  // Every key set here or cited by a pack, each with its address or "".
+  const saved = useMemo(() => {
+    const c = query.data?.contacts
     if (!c) return {}
-    return Object.fromEntries(
-      Object.keys(c.contacts.defaults).map(k => [
-        k,
-        c.contacts.overrides[k] ?? c.contacts.defaults[k] ?? "",
-      ])
-    ) as Record<string, string>
+    const keys = [...new Set([...Object.keys(c.values), ...Object.keys(c.cited_by)])].sort()
+    return Object.fromEntries(keys.map(k => [k, c.values[k] ?? ""])) as Record<string, string>
   }, [query.data])
   const [draft, setDraft] = useState<Record<string, string>>({})
-  useEffect(() => setDraft(effective), [effective])
-  const changed = Object.keys(draft).filter(k => draft[k] !== effective[k])
+  useEffect(() => setDraft(saved), [saved])
+  const changed = Object.keys(draft).filter(k => draft[k].trim() !== (values[k] ?? ""))
 
   const save = useMutation({
     mutationFn: async () => {
-      const contacts = Object.fromEntries(
-        changed.map(k => [
-          k,
-          draft[k].trim() === "" || draft[k] === query.data?.contacts.defaults[k]
-            ? null
-            : draft[k].trim(),
-        ])
-      )
+      // Empty unsets the contact: the API takes null, never "".
+      const contacts = Object.fromEntries(changed.map(k => [k, draft[k].trim() || null]))
       return saveContacts(contacts, await getToken())
     },
     onSuccess: async () => {
       toast.success(`Saved ${changed.length} contact${changed.length === 1 ? "" : "s"}`)
       await queryClient.invalidateQueries({ queryKey: ["deployment-settings"] })
+      // Every pack falls back to these, so each pack's resolved contacts change too.
+      await queryClient.invalidateQueries({ queryKey: ["pack"] })
     },
     onError: e => toast.error("Couldn't save the contacts", { description: (e as Error).message }),
   })
@@ -202,8 +198,9 @@ function Contacts() {
           Contacts <AccessBadge may={mayEdit} />
         </CardTitle>
         <CardDescription>
-          Who the SOPs name when they escalate or ask a question. Empty means the deployed value
-          from the use case&apos;s config.
+          Who the procedures name when they escalate or ask a question. These are the
+          deployment&apos;s: every pack uses them unless it sets its own on its page. A case whose
+          procedure cites a contact that nobody set waits for a person. Administrators change them.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -225,31 +222,49 @@ function Contacts() {
             }}
           >
             <FieldGroup>
-              {Object.keys(draft).map(key => (
-                <Field key={key}>
-                  <FieldLabel htmlFor={`contact-${key}`}>{humanise(key)}</FieldLabel>
-                  <Input
-                    id={`contact-${key}`}
-                    type="email"
-                    value={draft[key]}
-                    readOnly={!mayEdit}
-                    placeholder={query.data?.contacts.defaults[key]}
-                    onChange={e => setDraft({ ...draft, [key]: e.target.value })}
-                  />
-                  {query.data?.contacts.overrides[key] && (
+              {Object.keys(draft).length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  No procedure cites a contact, and none is set.
+                </p>
+              )}
+              {Object.keys(draft).map(key => {
+                const packs = citedBy[key] ?? []
+                const unset = packs.length > 0 && !values[key]
+                return (
+                  <Field key={key}>
+                    <FieldLabel htmlFor={`contact-${key}`}>
+                      {humanise(key)}
+                      {unset && <Badge variant="destructive">Unset</Badge>}
+                    </FieldLabel>
+                    <Input
+                      id={`contact-${key}`}
+                      type="email"
+                      value={draft[key]}
+                      readOnly={!mayEdit}
+                      placeholder={mayEdit ? "Empty unsets it" : "Unset"}
+                      onChange={e => setDraft({ ...draft, [key]: e.target.value })}
+                    />
                     <FieldDescription>
-                      Changed here; deployed value {query.data.contacts.defaults[key] || "none"}
+                      {packs.length
+                        ? `Cited by ${packs.join(", ")}.${unset ? " Their cases that cite it wait for a person until it is set." : ""}`
+                        : "No pack's procedures cite it."}
                     </FieldDescription>
-                  )}
-                </Field>
-              ))}
+                  </Field>
+                )
+              })}
+              {mayEdit && (
+                <AddContact
+                  taken={key => key in draft}
+                  onAdd={(key, email) => setDraft({ ...draft, [key]: email })}
+                />
+              )}
               {mayEdit && (
                 <div className="flex justify-end gap-2">
                   <Button
                     type="button"
                     variant="ghost"
                     disabled={!changed.length}
-                    onClick={() => setDraft(effective)}
+                    onClick={() => setDraft(saved)}
                   >
                     Discard
                   </Button>
@@ -263,6 +278,63 @@ function Contacts() {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+/** A new contact's key and address. It joins the list above, and Save writes it. */
+function AddContact({
+  taken,
+  onAdd,
+}: {
+  taken: (key: string) => boolean
+  onAdd: (key: string, email: string) => void
+}) {
+  const [key, setKey] = useState("")
+  const [email, setEmail] = useState("")
+  const k = key.trim()
+  const problem = !k
+    ? null
+    : !CONTACT_KEY.test(k) || k.length > 64
+      ? `Lower snake-case, as tax_team for {{CONTACT_TAX_TEAM}}.`
+      : taken(k)
+        ? "That contact is already in the list."
+        : null
+  return (
+    <Field>
+      <FieldLabel>Add contact</FieldLabel>
+      <div className="flex gap-2">
+        <Input
+          aria-label="New contact key"
+          placeholder="tax_team"
+          className="font-mono"
+          value={key}
+          aria-invalid={problem ? true : undefined}
+          onChange={e => setKey(e.target.value)}
+        />
+        <Input
+          aria-label="New contact address"
+          type="email"
+          placeholder="tax@example.com"
+          value={email}
+          onChange={e => setEmail(e.target.value)}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!k || !!problem || !email.trim()}
+          onClick={() => {
+            onAdd(k, email.trim())
+            setKey("")
+            setEmail("")
+          }}
+        >
+          Add
+        </Button>
+      </div>
+      <FieldDescription className={problem ? "text-destructive" : undefined}>
+        {problem ?? "A procedure cites it as {{CONTACT_<KEY>}}. No deploy needed."}
+      </FieldDescription>
+    </Field>
   )
 }
 

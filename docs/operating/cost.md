@@ -45,7 +45,7 @@ them on a development deployment before you size production.
    `AgentEstimatedCostUSD` metric per process type and model tier: its average and its p90
    ([dev-tune-cost](../../skills/dev-tune-cost/SKILL.md) has the commands).
 2. **Idle cost.** Activate the cost allocation tags once
-   ([Track costs per component](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/PLATFORM_GUIDE.md#track-costs-per-component)),
+   ([Track costs per component](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/PLATFORM_GUIDE.md#track-costs-per-component)),
    leave the deployment idle with the trigger mode `manual` for a few days, and run `cost-report`.
    What remains is what the deployment costs with no cases.
 3. **Size it:** cases per month times the p90 cost per case, plus the idle cost. Check that

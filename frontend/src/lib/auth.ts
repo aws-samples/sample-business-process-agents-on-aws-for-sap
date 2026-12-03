@@ -78,3 +78,29 @@ export async function createCognitoAuthConfig(): Promise<CognitoAuthConfig> {
     ...sessionStores(),
   }
 }
+
+/** Where the page was when a sign-in redirect left it. Per tab, like the tokens. */
+const RETURN_KEY = "console.returnTo"
+
+/**
+ * Remembers this page's path before the sign-in redirect, whose `redirect_uri` is the
+ * console's root: without it, a deep link opened while signed out lands on `/`. A load
+ * that is itself the sign-in callback (`?code=`) is not remembered, or the callback would
+ * overwrite the page it returns to.
+ */
+export function rememberReturnPath(location: Pick<Location, "pathname" | "search" | "hash">): void {
+  const params = new URLSearchParams(location.search)
+  if (params.has("code") && params.has("state")) return
+  window.sessionStorage.setItem(RETURN_KEY, location.pathname + location.search + location.hash)
+}
+
+/**
+ * The remembered path, once. Only a path on this origin is returned (`/x`, never `//host`
+ * or `/\host`), so a value planted in storage cannot send the user elsewhere.
+ */
+export function takeReturnPath(): string | null {
+  const path = window.sessionStorage.getItem(RETURN_KEY)
+  window.sessionStorage.removeItem(RETURN_KEY)
+  if (!path || !path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) return null
+  return path
+}

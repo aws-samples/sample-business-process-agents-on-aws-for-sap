@@ -20,6 +20,8 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import PackPage from "@/routes/PackPage"
 import { toast } from "sonner"
+import { resetMockContacts } from "@/mocks/handlers"
+import { saveContacts } from "@/services/deploymentService"
 
 serveMockApi()
 
@@ -206,5 +208,56 @@ describe("A pack", () => {
     open("/packs/finance_ops?tab=procedures")
     const row = await screen.findByRole("row", { name: /PRICE_VARIANCE_PCT/ })
     await waitFor(() => expect(row).toHaveTextContent(/Price variance/))
+  })
+
+  describe("contacts", () => {
+    afterEach(() => resetMockContacts())
+    const contacts = async () =>
+      (await screen.findByText(/Who this pack's procedures name/)).closest(
+        "[data-slot=card]"
+      ) as HTMLElement
+
+    it("sets the pack's own address, and a clear sends null so the deployment's applies", async () => {
+      signInAs("analyst")
+      open("/packs/finance_ops?tab=overview")
+      const card = await contacts()
+      const input = (await within(card).findByLabelText(/^AP team/)) as HTMLInputElement
+      expect(within(card).getAllByText("The deployment's").length).toBeGreaterThan(0)
+      expect(input.value).toBe("")
+      expect(input.placeholder).toBe("ap-team@example.com")
+      expect(within(card).getAllByText(/Cited by .*Price variance/).length).toBeGreaterThan(0)
+
+      fireEvent.change(input, { target: { value: "pack-ap@example.com" } })
+      fireEvent.click(within(card).getByRole("button", { name: "Save" }))
+      expect(await within(card).findByText("Set for this pack")).toBeInTheDocument()
+      await waitFor(() => expect(input.value).toBe("pack-ap@example.com"))
+
+      // The mock refuses "" as an address: the badge going back means null went.
+      fireEvent.change(input, { target: { value: "" } })
+      fireEvent.click(within(card).getByRole("button", { name: "Save" }))
+      await waitFor(() => expect(within(card).queryByText("Set for this pack")).toBeNull())
+      expect(input.placeholder).toBe("ap-team@example.com")
+      expect(toast.error).not.toHaveBeenCalled()
+    })
+
+    it("warns that a cited contact nobody set holds its cases", async () => {
+      signInAs("operator")
+      await saveContacts({ warehouse: null }, "t")
+      open("/packs/finance_ops?tab=overview")
+      const card = await contacts()
+      expect(await within(card).findByText("Unset")).toBeInTheDocument()
+      expect(within(card).getByText(/wait for a person until it is set/)).toBeInTheDocument()
+    })
+
+    it("is read only to someone who is not the pack's author", async () => {
+      signInAs("approver")
+      open("/packs/finance_ops?tab=overview")
+      const card = await contacts()
+      const input = await within(card).findByLabelText(/^AP team/)
+      expect(input).toHaveAttribute("readonly")
+      expect(input).toHaveValue("ap-team@example.com")
+      expect(within(card).getByText("Read only")).toBeInTheDocument()
+      expect(within(card).queryByRole("button", { name: "Save" })).toBeNull()
+    })
   })
 })

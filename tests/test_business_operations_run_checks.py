@@ -83,7 +83,8 @@ def _lookups(
         process_type_pack=lambda t: pt,
         case_document_check=case_document_check,
         amount_field=lambda p: amount_field,
-        pack_system=lambda p: (systems or {})[p],
+        # None: a pack that names no system, which limits nothing.
+        pack_system=lambda p: (systems or {}).get(p),
     )
 
 
@@ -659,7 +660,10 @@ def test_check_names_the_run_it_saw_and_nothing_else(reads, caplog):
     with caplog.at_level("INFO"):
         check_module.check(body, {**headers, "X-Business-Operations-Run-Grant": NONCE})
         check_module.check(body, {"Authorization": _bearer("agent")})
-    assert [r.getMessage() for r in caplog.records] == [
+    # A refusal adds the alarm's marker, which names nothing: no run, client or tool.
+    markers = {check_module.REFUSED_BY_AGENT, check_module.REFUSED_BY_OTHER}
+    lines = [r.getMessage() for r in caplog.records]
+    assert [m for m in lines if m not in markers] == [
         'interceptor run {"run_id": "run-1"}'
     ]
 
@@ -734,13 +738,37 @@ def test_settings_cloudformation_wrote_are_trusted(history):
     assert _sap_write().startswith(run_checks.NO_RUN)
 
 
-def test_settings_written_after_cloudformation_refuse_every_gated_call(history):
-    # `sap_callers: []` would let this use case's SAP writes skip the grant.
+def test_settings_written_after_cloudformation_refuse_every_gated_call(
+    history, monkeypatch
+):
+    # `sap_callers: []` would let this use case's SAP writes skip the grant. The SAP
+    # claim still names this app, so the write is held: with no run, to NO_RUN; with
+    # one, the settings it then needs raise.
     history.versions.append(
         ("arn:aws:sts::111111111111:assumed-role/Admin/someone", {"sap_callers": []})
     )
+    monkeypatch.setattr(check_module, "_claim_callers", lambda: frozenset({"agent"}))
+    assert _sap_write().startswith(run_checks.NO_RUN)
+    body = {"params": {"name": f"{SAP}___odata_update", "arguments": {}}}
+    headers = {"Authorization": _bearer("agent"), check_module.RUN_ID_HEADER: "run-1"}
     with pytest.raises(check_module.trusted.Untrusted, match="last written by"):
-        _sap_write()
+        check_module.check(body, headers)
+
+
+def test_untrusted_settings_refuse_only_this_use_cases_apps(history, monkeypatch):
+    # Tenancy rule 3: this check also runs for other use cases' sap- calls, so tampered
+    # settings must not stop theirs. Which apps are ours comes from the SAP claim.
+    history.versions.append(
+        ("arn:aws:sts::111111111111:assumed-role/Admin/someone", {"sap_callers": []})
+    )
+    monkeypatch.setattr(check_module, "_claim_callers", lambda: frozenset({"agent"}))
+    body = {"params": {"name": f"{SAP}___odata_create", "arguments": {}}}
+    assert check_module.check(body, {"Authorization": _bearer("other-app")}) is None
+    with pytest.raises(check_module.trusted.Untrusted):
+        check_module.check(
+            body,
+            {"Authorization": _bearer("agent"), check_module.RUN_ID_HEADER: "run-1"},
+        )
 
 
 def test_unreadable_settings_history_refuses(history):
@@ -1357,6 +1385,18 @@ def test_a_grant_with_packs_reads_only_their_sap_system():
     assert _read(packs=frozenset({"ap"}), systems={"ap": None}) is None
     two = {"ap": "ecc", "ar": "s4"}
     assert _read(packs=frozenset({"ap", "ar"}), systems=two) is None
+
+
+def test_a_grant_with_packs_writes_only_their_sap_system():
+    # The agent's tool filter routes by the pack's system; the run checks hold it too, so a
+    # live grant on one pack cannot post to another system.
+    grant = _grant(packs=frozenset({"ap"}))
+    refused = _write(lookups=_lookups(grant, limit=Decimal(100), systems={"ap": "ecc"}))
+    assert refused == "this run's packs do not use the SAP system 's4'"
+    assert (
+        _write(lookups=_lookups(grant, limit=Decimal(100), systems={"ap": "s4"}))
+        is None
+    )
 
 
 def test_a_discovery_grant_reads_any_system_with_the_live_grant():

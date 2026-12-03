@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 A tool here is a Lambda function behind a `business-operations-*` target on the shared
 AgentCore Gateway. The platform's own targets are added a different way:
-[docs/GATEWAY_TARGETS.md](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/GATEWAY_TARGETS.md).
+[docs/GATEWAY_TARGETS.md](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/GATEWAY_TARGETS.md).
 
 ## Required changes
 

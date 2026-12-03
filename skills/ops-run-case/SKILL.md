@@ -43,9 +43,12 @@ ops seed finance_ops --preset 7 posting_date=2026-08-31 --yes        # over the 
   - Ask whoever runs the SAP client which Materials Management (MM) period (MMPV) and Financial
     Accounting (FI) period (OB52) are open for company code 1710. Pass a date inside both.
   - Opening a period is an SAP change. Never do it from here.
-- Choose the preset for the path you want. An exact match under `AUTO_WRITE_LIMIT_USD` is
-  released with no person. Preset 7 (exact match, over the limit) and the variance presets stop
-  and wait for an approval.
+- Choose the preset for the path you want. Preset 1 is a price variance that SAP blocks but the
+  pack's limits allow, so the agent releases it with no person (`released`). Preset 8 is an exact
+  match, which SAP does not block, so the agent finds nothing to release (`already_released`).
+  Preset 7 (exact match, over the limit) and the variance presets 2 and 3 stop and wait for an
+  approval. Whether SAP blocks an invoice depends on its tolerance settings, so another SAP
+  system may end a preset differently.
 - Keep the printed `case.case_id`. It is the id that the poller gives the exception, derived
   from `case.key` (for `finance_ops`, `SupplierInvoice` and `FiscalYear`).
 

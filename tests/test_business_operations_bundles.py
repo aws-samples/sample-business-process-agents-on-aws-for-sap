@@ -904,8 +904,9 @@ def test_a_content_edit_mints_a_version_its_author_and_rollback_undo(monkeypatch
 
 
 def test_a_constant_value_is_an_authors_version_and_a_limit_is_not(monkeypatch, tree):
-    """Retuning a tolerance is the author's everyday change, so in development it mints
-    a version like any other content edit — and the two write limits do not."""
+    """Retuning a rule is the author's everyday change, so in development it mints a
+    version like any other content edit — and the two write limits, and a tolerance a
+    write guard reads, do not."""
     s3 = FakeS3()
     mod = _composer(monkeypatch, s3)
     tp._seed(mod, s3, tree)
@@ -915,11 +916,11 @@ def test_a_constant_value_is_an_authors_version_and_a_limit_is_not(monkeypatch, 
         mod,
         pack_id="finance_ops",
         roles=setter,
-        pack={"constants": {"PRICE_VARIANCE_PCT": 3}},
+        pack={"constants": {"MISSING_GR_ESCALATION_DAYS": 4}},
     )
     assert tuned["version"] == 2, tuned
     constants = _registry(s3)["packs"]["finance_ops"]["pack"]["constants"]
-    assert constants["PRICE_VARIANCE_PCT"] == 3
+    assert constants["MISSING_GR_ESCALATION_DAYS"] == 4
     assert constants["QTY_VARIANCE_PCT"] == 5, "the merge keeps what it did not name"
     history = _verb(mod, "versions", pack_id="finance_ops")
     assert history["versions"][-1]["edited_by"] == "author@example.com"
@@ -927,6 +928,7 @@ def test_a_constant_value_is_an_authors_version_and_a_limit_is_not(monkeypatch, 
     for symbol, value in (
         ("AUTO_WRITE_LIMIT_USD", 90000),
         ("DUAL_APPROVAL_LIMIT_USD", 300000),
+        ("PRICE_VARIANCE_PCT", 3),  # within_tolerance_or_approved reads it
     ):
         refused = _edit(
             mod,
@@ -1208,13 +1210,16 @@ def test_the_upgrade_in_development_adopts_an_edit_in_place_as_a_version(
 # ── the upgrade from a release that let a stack override a rule constant ──
 
 
-def _overrides(monkeypatch, mod, rows: dict):
-    """`{pack_id: {SYMBOL: value}}` as the Config table's override rows, for `status`."""
+def _overrides(monkeypatch, mod, rows: dict, contacts: dict | None = None):
+    """`{pack_id: {SYMBOL: value}}` as the Config table's override rows, and `contacts`
+    as its contact rows by namespace, for `status`."""
     monkeypatch.setattr(
         mod.config_overrides,
         "_query",
-        lambda ns: (
-            rows.get(ns.removeprefix("constant#"), {}) if ns != "contact" else {}
+        lambda ns, strict=False: (
+            (contacts or {}).get(ns, {})
+            if ns.startswith("contact")
+            else rows.get(ns.removeprefix("constant#"), {})
         ),
     )
 
@@ -1290,7 +1295,6 @@ def test_status_shows_each_values_effective_value_and_source(monkeypatch, tree):
     tp._seed(mod, s3, tree)
     declared = _registry(s3)["packs"]["finance_ops"]["pack"]["constants"]
     ceiling = declared["AUTO_WRITE_LIMIT_USD"]
-    monkeypatch.setenv("CONTACTS_JSON", json.dumps({"ap_team": "ap@example.com"}))
     _overrides(
         monkeypatch,
         mod,
@@ -1300,6 +1304,10 @@ def test_status_shows_each_values_effective_value_and_source(monkeypatch, tree):
                 "AUTO_WRITE_LIMIT_USD": ceiling - 1,
                 "PRICE_VARIANCE_PCT": 99,
             }
+        },
+        {
+            "contact": {"ap_team": "ap@example.com"},
+            "contact#finance_ops": {"procurement": "buy@example.com"},
         },
     )
     values = _verb(mod, "status", pack_id="finance_ops")["values"]
@@ -1319,6 +1327,13 @@ def test_status_shows_each_values_effective_value_and_source(monkeypatch, tree):
     assert values["CONTACT_AP_TEAM"] == {
         "value": "ap@example.com",
         "kind": "contact",
-        "source": "platform.yaml",
+        "source": "deployment",
+    }
+    assert values["CONTACT_PROCUREMENT"]["source"] == "pack"
+    # The shipped SOPs cite the warehouse, which nobody set: its cases are held.
+    assert values["CONTACT_WAREHOUSE"] == {
+        "value": None,
+        "kind": "contact",
+        "source": None,
     }
     json.dumps(values)  # the verb's reply crosses a Lambda invoke

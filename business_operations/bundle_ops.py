@@ -305,11 +305,11 @@ def status_facts(row: dict) -> list[str]:
 
 def value_lines(row: dict) -> list[str]:
     """Each `{{SYMBOL}}` the pack's SOPs can cite, with the value a case resolves it to
-    here and where that comes from: `pack v7`, `stack override (lowered from …)`,
-    `platform.yaml` or `stack contact override`, and the enabled write guards that read
+    here and where that comes from: `pack v7`, `stack override (lowered from …)`, or a
+    contact's `pack`, `deployment` or `unset`, and the enabled write guards that read
     it."""
     return [
-        f"{symbol} = {v.get('value')} ({v.get('kind')}, {v.get('source')}"
+        f"{symbol} = {v.get('value')} ({v.get('kind')}, {v.get('source') or 'unset'}"
         + (f", guarded by {', '.join(v['guarded_by'])}" if v.get("guarded_by") else "")
         + ")"
         for symbol, v in sorted((row.get("values") or {}).items())

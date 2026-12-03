@@ -10,3 +10,4 @@ cdk.out/
 .DS_Store
 # The platform checkout CI installs this repository into.
 .platform/
+*.tsbuildinfo

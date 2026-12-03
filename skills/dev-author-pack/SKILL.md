@@ -28,7 +28,7 @@ ops() { ./scripts/deploy.sh usecase run business-operations "$@"; }
 | **Content** | `display_name`, `description`, `base_prompt.txt`, the text of a mapped procedure | The pack's authors (`business-operations-authors`, narrowed by `entitlement.author_groups`) | A development stack: console `/packs`, the authoring Model Context Protocol (MCP) server's `publish_pack_content`, or `PATCH /packs/{pack_id}`. Active at once. In other stacks, only by importing a bundle (`ops-promote-pack`) |
 | **Content, with `constant_groups`** | The **value** of a rule constant the pack already declares (every constant except the two write limits) | The pack's authors, narrowed by `entitlement.constant_groups` | `constants` on `publish_pack_content`, `PATCH /packs/{pack_id}` or **Edit values** on the pack's **Procedures** tab in the console, in a development stack. This is the only place to set it: no stack overrides a rule value, and the pack includes it in every stack it is imported into |
 | **Structure** | Every other `pack.json` key, declaring or removing a constant **name**, the value of `AUTO_WRITE_LIMIT_USD` or `DUAL_APPROVAL_LIMIT_USD`, and which procedure files exist | `business-operations-pack-admins`, in a `promotion.role: development` stack only | The checkout, then `ops bundle import packs/<pack_id>` (dry run, then `--apply`), or a deploy of the development stack, which imports a changed checkout pack. Elsewhere only by importing a bundle exported from development (`ops-promote-pack`) |
-| **Current setting** | A contact, or a write limit **lowered** below the pack's value (never raised) | Authors for a contact; `business-operations-limit-owners` for a limit, narrowed by `entitlement.limit_groups` | `PUT /deployment/settings` for a contact, `PUT /packs/{pack_id}/controls` for a limit: in the console, or with the MCP server's `lower_pack_limits`. Never transported between stacks. `PUT /packs/{pack_id}/controls` refuses a rule value |
+| **Current setting** | A contact, or a write limit **lowered** below the pack's value (never raised) | `business-operations-admins` for the deployment's contacts, the pack's authors for its own; `business-operations-limit-owners` for a limit, narrowed by `entitlement.limit_groups` | `PUT /deployment/settings` or `PUT /packs/{pack_id}/contacts` for a contact (or `ops contacts set`), `PUT /packs/{pack_id}/controls` for a limit: in the console, or with the MCP server's `lower_pack_limits`. In any stack, and never transported between stacks. `PUT /packs/{pack_id}/controls` refuses a rule value |
 
 A constant's name is structure because procedures cite it (`{{SYMBOL}}`). Every procedure
 write path refuses a procedure that cites a symbol no pack declares. The two write limits are
@@ -103,8 +103,8 @@ pack admin:
    stops the synth with `packs/ is not publishable:` and one line per problem.
 5. Validate against the deployed stack: `ops bundle import packs/<pack_id>` (a dry run). It
    prints the checks and the diff it would apply. The checks are: tools offered, model tiers
-   served, groups and contacts present, process types that two packs both use, undeclared
-   symbols, and the version chain.
+   served, groups present, process types that two packs both use, undeclared symbols, and the
+   version chain. A cited contact the stack has not set is only a warning.
 6. Show that diff and get a yes, then run `ops bundle import packs/<pack_id> --apply`. It writes
    the procedures, then the pack, then `registry.json`, and restores everything if a write
    fails.

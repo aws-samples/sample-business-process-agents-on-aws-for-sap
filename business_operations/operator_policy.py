@@ -27,7 +27,7 @@ create evaluators, start ingestion jobs, or deploy.
 
 from __future__ import annotations
 
-from business_operations.names import NAME
+from business_operations.names import NAME, inference_profile
 from infra_utils.platform_config import allowed_model_resources
 
 
@@ -44,7 +44,8 @@ _FUNCTIONS = {
     "trigger-mode": ("stop-function",),
 }
 #: The custom judge's model (`evals/setup_evaluations.py`, which a test pins it to).
-JUDGE_MODEL = "us.anthropic.claude-sonnet-5-5"
+#: AgentCore Evaluations takes no `global.` profile, so it is the geography's.
+JUDGE_BASE = "anthropic.claude-sonnet-5-5"
 #: The stack's promotion role, which the composer also runs under (`packs.py`).
 ROLE_KEY = f"use-cases/{NAME}/promotion-role"
 #: Case attributes the evals policy may not write: approvals live in `action_log`, and
@@ -206,7 +207,9 @@ def _evals_statements(
             "Sid": "InvokeTheCustomJudgesModel",
             "Effect": "Allow",
             "Action": ["bedrock:InvokeModel"],
-            "Resource": allowed_model_resources([JUDGE_MODEL]),
+            "Resource": allowed_model_resources(
+                [inference_profile(JUDGE_BASE, region)]
+            ),
         },
         {
             "Sid": "FindTheSpansGroup",

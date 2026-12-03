@@ -32,6 +32,10 @@ from infra_utils.use_case_context import UseCaseContext
 _GT = cw.ComparisonOperator.GREATER_THAN_THRESHOLD
 
 
+#: The line business_operations_check logs for an agent's refused call (a test pins it).
+REFUSED_BY_AGENT = "run-check-refused-by-agent"
+
+
 def topic(stack: cdk.Stack, ctx: UseCaseContext) -> sns.ITopic:
     """The platform's alarm topic, imported once per stack."""
     found = stack.node.try_find_child("AlarmTopic")
@@ -164,10 +168,11 @@ def create(
             _GT,
         ),
     ]
-    # The shared interceptor logs one line per refusal, naming the check that refused
-    # (tools/egress_interceptor/handler.py); this check decides only for this use
-    # case's own apps. A refusal is a run reaching past its grant, its amount limit or
-    # its approved write. Five in a quarter hour is a run misbehaving, not one slip.
+    # This use case's check logs one line per refusal, saying whether an app that runs
+    # the agent made the call (business_operations_check, REFUSED_BY_AGENT); only those
+    # count. A refusal is a run reaching past its grant, its amount limit or its approved
+    # write. Five in a quarter hour is a run misbehaving, not one slip. The reader's own
+    # refusals, `verify`'s probes among them, are refused and logged but contain nothing.
     check = CHECK_PATH.rsplit("/", 1)[1]
     logs.MetricFilter(
         stack,
@@ -179,14 +184,14 @@ def create(
         ),
         metric_namespace=namespace,
         metric_name="RunCheckRefusal",
-        filter_pattern=logs.FilterPattern.all_terms("interceptor", check),
+        filter_pattern=logs.FilterPattern.all_terms(REFUSED_BY_AGENT),
         metric_value="1",
     )
     specs.append(
         (
             "RunCheckRefusalAlarm",
             (
-                f"the Gateway interceptor's {check} refused this use case's calls; its "
+                f"the Gateway interceptor's {check} refused the agent's calls; its "
                 f"log lines naming {check} say which tool and why."
             ),
             metric("RunCheckRefusal", "Sum", 15),

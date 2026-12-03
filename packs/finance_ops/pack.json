@@ -604,15 +604,15 @@
     ],
     "presets": [
       {
-        "label": "Exact 3-way match — PO, GR and invoice agree",
+        "label": "Price variance SAP blocks, within the pack's limits — the agent releases it",
         "values": {
-          "po_amount": 25000,
-          "invoice_amount": 25000,
+          "po_amount": 20,
+          "invoice_amount": 29,
           "payment_block": "R",
           "skip_gr": false,
-          "po_quantity": 10,
-          "invoice_quantity": 10,
-          "gr_quantity": 10
+          "po_quantity": 20,
+          "invoice_quantity": 20,
+          "gr_quantity": 20
         }
       },
       {
@@ -648,7 +648,7 @@
           "skip_gr": true,
           "po_quantity": 10,
           "invoice_quantity": 10,
-          "gr_quantity": 10
+          "gr_quantity": 0
         }
       },
       {
@@ -680,6 +680,18 @@
         "values": {
           "po_amount": 150000,
           "invoice_amount": 150000,
+          "payment_block": "R",
+          "skip_gr": false,
+          "po_quantity": 10,
+          "invoice_quantity": 10,
+          "gr_quantity": 10
+        }
+      },
+      {
+        "label": "Exact 3-way match — SAP does not block it, so it closes already_released",
+        "values": {
+          "po_amount": 25000,
+          "invoice_amount": 25000,
           "payment_block": "R",
           "skip_gr": false,
           "po_quantity": 10,

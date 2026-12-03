@@ -33,6 +33,7 @@ import json
 import math
 import re
 
+import guard_rules
 import pack_schema
 
 #: What a patch is, from its keys. A create is not a patch: it mints a DEV draft.
@@ -269,11 +270,13 @@ def classify(keys) -> str | None:
     return STRUCTURE if keys - CONTENT_KEYS - CONTENT_DOCUMENTS else CONTENT
 
 
-def constant_tier(patch, declared) -> tuple[str, str | None]:
+def constant_tier(patch, declared, guards=()) -> tuple[str, str | None]:
     """Which tier a `constants` patch is, and why it is not content.
 
-    `CONTENT` only when every symbol it names is one the pack already declares and
-    neither is a write limit. Either side missing (a pack whose document could not be
+    `CONTENT` only when every symbol it names is one the pack already declares, none is
+    a write limit, and none is a tolerance one of the pack's `write_guards` (`guards`)
+    reads: that value decides what the agent may post without an approval, so changing
+    it, as a write limit, is the pack owner's review. Either side missing (a pack whose document could not be
     read, a `constants` that is not an object) falls back to `STRUCTURE`, which is what
     this key was before a value could be content.
     """
@@ -289,17 +292,26 @@ def constant_tier(patch, declared) -> tuple[str, str | None]:
             f"{', '.join(limits)} bounds what the agent may write to SAP without a "
             "human, which the pack's owner reviewed"
         )
+    if guarded := sorted(s for s in patch if guard_rules.guarded_by(s, guards)):
+        return STRUCTURE, (
+            f"{', '.join(guarded)} is read by this pack's write guards, so it decides "
+            "what the agent may post to SAP without an approval, which the pack's "
+            "owner reviewed"
+        )
     return CONTENT, None
 
 
-def check_patch(keys, roles, env: str, constants=None, declared=None) -> list[str]:
+def check_patch(
+    keys, roles, env: str, constants=None, declared=None, guards=()
+) -> list[str]:
     """Every reason a caller holding `roles` may not write `keys` in environment `env`.
 
     `keys` are the patch's `pack.json` keys plus `base_prompt` when it carries the
     prompt. Empty means the caller may; the values are `check_values`'.
 
-    `constants` is the patch's `constants` and `declared` the live pack's, which decide
-    whether that key is this patch's content or its structure (`constant_tier`).
+    `constants` is the patch's `constants`, and `declared` and `guards` the live pack's
+    constants and `write_guards`, which decide whether that key is this patch's content
+    or its structure (`constant_tier`).
     """
     keys = set(keys) - IGNORED_KEYS
     if not keys:
@@ -313,7 +325,7 @@ def check_patch(keys, roles, env: str, constants=None, declared=None) -> list[st
     # so honouring it would let any member write every pack's content there.
     development = env == DEVELOPMENT
     if "constants" in structure:
-        tier, why_structure = constant_tier(constants, declared)
+        tier, why_structure = constant_tier(constants, declared, guards)
         if tier == CONTENT:
             structure -= {"constants"}
             content |= {"constants"}

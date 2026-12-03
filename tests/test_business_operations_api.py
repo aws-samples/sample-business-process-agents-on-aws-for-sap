@@ -917,3 +917,26 @@ def test_a_dual_limit_without_an_auto_limit_is_refused():
     errors = pack_tiers.constant_errors({"DUAL_APPROVAL_LIMIT_USD": 5000})
     assert any("needs AUTO_WRITE_LIMIT_USD" in e for e in errors)
     assert not pack_tiers.constant_errors({"AUTO_WRITE_LIMIT_USD": 1000})
+
+
+def test_add_user_warns_when_the_user_reaches_no_pack(monkeypatch, capsys):
+    # Seen live: --author --case-worker made a user who could load nothing, silently.
+    sys.path.insert(0, str(UC))
+    import ops
+    from business_operations import packs
+
+    idp, ssm = mock.MagicMock(), mock.MagicMock()
+    ssm.get_parameter.side_effect = lambda Name: {
+        "Parameter": {"Value": "cognito" if Name.endswith("/mode") else "pool-1"}
+    }
+    idp.list_users.return_value = {"Users": [{"Username": "u-1"}]}
+    idp.admin_list_groups_for_user.return_value = {"Groups": []}
+    monkeypatch.setattr(
+        "boto3.client", lambda name, **_: {"ssm": ssm, "cognito-idp": idp}[name]
+    )
+    assert ops.add_user(["a@example.com", "--author", "--case-worker"]) == 0
+    assert "WARN: u-1 is in no pack's group" in capsys.readouterr().out
+    group = packs.checkout_groups()[0]
+    idp.admin_list_groups_for_user.return_value = {"Groups": [{"GroupName": group}]}
+    assert ops.add_user(["a@example.com", "--author"]) == 0
+    assert "WARN" not in capsys.readouterr().out

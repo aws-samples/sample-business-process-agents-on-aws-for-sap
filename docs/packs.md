@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Packs and SOPs
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 A pack contains everything for one SAP process. For each kind of exception in it, the business
 process agent follows a written standard operating procedure (SOP), not a prompt alone. After
@@ -89,7 +89,11 @@ A procedure cites three kinds of value by name ([SOP-cited values](packs/sop-val
   [Guarded rules](packs/sop-values.md#guarded-rules)).
 - **Limits**, `AUTO_WRITE_LIMIT_USD` and `DUAL_APPROVAL_LIMIT_USD`, belong to Controls. The pack
   sets the upper limit. A deployment may set a lower value.
-- **Contacts**, such as `{{CONTACT_AP_TEAM}}`, name a role. Each deployment sets the address.
+- **Contacts**, such as `{{CONTACT_AP_TEAM}}`, name a role. Each deployment sets the address,
+  for all its packs or for one pack, and a pack's own value wins. Contacts are optional: a
+  procedure that cites none needs none. A case is held only for the contacts its own procedure
+  cites. If one is unset, the case moves to `manual_review_required` before the agent runs
+  ([Configuration](configuration.md#api-contacts-test-data-alarms)).
 
 ### Deployment settings
 
@@ -97,7 +101,8 @@ These are set per deployment, take effect at once, and are not versioned with th
 
 | Setting | Where | Owner |
 |---|---|---|
-| Contact addresses | `use_cases.business-operations.contacts` in `platform.yaml`, then `PUT /deployment/settings` | Operator |
+| The deployment's contact addresses | Deployment settings in the console (`PUT /deployment/settings`), or `ops.py contacts set` | Operator (`business-operations-admins`) |
+| A pack's own contact addresses, which win over the deployment's | The Contacts card on the pack's Overview (`PUT /packs/{pack_id}/contacts`), or `ops.py contacts set --pack <pack_id>` | The pack's authors |
 | A limit lowered below the pack's | `PUT /packs/{pack_id}/controls` | Operator |
 | Trigger mode, one for the deployment and one for each pack. A case is queued without a person starting it only when both are `auto`. A pack with no trigger mode set is `manual` | `PUT /deployment/trigger-mode`, `PUT /packs/{pack_id}/trigger-mode` for a pack, or `ops.py trigger-mode set [--pack <pack_id>]` | Operator |
 | The active pack version | `ops bundle import`, with a change reference outside development | Operator |
@@ -109,7 +114,7 @@ stays `manual`.
 
 ## Pack files
 
-![Concept nesting: the platform holds the use cases and the SAP layer; the SAP exception handling use case holds its packs; the finance_ops pack holds its general instructions and its process types, each mapped to one procedure](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.0/docs/start/concept-nesting.drawio.png)
+![Concept nesting: the platform holds the use cases and the SAP layer; the SAP exception handling use case holds its packs; the finance_ops pack holds its general instructions and its process types, each mapped to one procedure](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.1/docs/start/concept-nesting.drawio.png)
 
 What each file contains, and who may change it in development. Content needs the pack's
 `entitlement.author_groups`; structure needs `business-operations-pack-admins`
@@ -135,8 +140,8 @@ packs/finance_ops/
 ```
 
 Deployment settings are not in these files. The operator sets contact addresses, a lowered
-limit, the trigger mode and the active version per deployment
-([Deployment settings](#deployment-settings)).
+limit, the trigger mode and the active version per deployment, and a pack's authors set its own
+contacts ([Deployment settings](#deployment-settings)).
 
 A pack lives in `packs/<pack_id>/`:
 
@@ -164,7 +169,10 @@ write over HTTP.
 - **Content** (the prompt, procedure text, display name, description, and a declared constant's value)
   needs `business-operations-authors`, plus the pack's `author_groups` when it sets any. A
   constant's value also needs the pack's `entitlement.constant_groups`.
-- **Structure** (every other key, and the write limits) needs `business-operations-pack-admins`.
+- **Structure** (every other key, the write limits, and a tolerance that one of the pack's
+  `write_guards` reads, such as `LINE_AMOUNT_TOLERANCE_USD`) needs
+  `business-operations-pack-admins`. Those tolerances decide what the agent may post to SAP
+  without an approval, as the write limits do.
 - **Every edit is a version**, with its author recorded. `ops bundle versions` lists them, and
   `ops bundle rollback` returns to any of them.
 - **A saved procedure takes effect at once.** The next run reads it, and procedure search indexes
@@ -229,7 +237,7 @@ Outside development, nobody edits a pack in place. A fix is an edit in developme
 `export`, then an import into each stack with a change reference. Two routes are current
 settings, not edits, and work in every stack:
 
-- `PUT /deployment/settings` (contacts);
+- `PUT /deployment/settings` and `PUT /packs/{pack_id}/contacts` (contacts);
 - `PUT /packs/{pack_id}/controls` (write limits lowered below the pack's value).
 
 ```bash

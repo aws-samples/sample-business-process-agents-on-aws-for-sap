@@ -16,7 +16,11 @@ What it reads, all from the use case's own stack:
   run the agent (`agent_callers`, whose SAP reads need a run grant too). It is read with
   GetParameterHistory and trusted only when CloudFormation wrote its latest version
   (`trusted.py`, the SAP layer's own reader, linked here), so a hand-written version
-  refuses every gated call rather than dropping `sap_callers` or naming another table.
+  refuses this use case's gated calls rather than dropping `sap_callers` or naming
+  another table.
+- `<SSM_PREFIX>/layers/sap/claims/business-operations`, only while those settings are not
+  trusted: its `callers` say which apps are this use case's, so another use case's call
+  on a `sap-` target is not refused with them.
 - The run grant (`run_id`, `client_id`, `secret_sha256`, `case_id`, `packs`,
   `approved`, `approved_write`, `rehearsal`, `ask`, `expires_at`), written by the
   invoker before it starts a run.
@@ -46,6 +50,8 @@ RUN_ID_HEADER = "x-audit-correlation-id"
 #: The grant's secret, from the agent (agent/utils/mcp_topology.py GATEWAY_GRANT_HEADER).
 GRANT_HEADER = "x-business-operations-run-grant"
 PARAMETER = "/use-cases/business-operations/run-checks"
+#: This use case's SAP access claim, which the SAP layer's check trusts the same way.
+CLAIM_PARAMETER = "/layers/sap/claims/business-operations"
 _REGISTRY_KEY = "registry.json"
 _CONSTANT_NS_PREFIX = "constant#"
 
@@ -83,6 +89,29 @@ def _config() -> dict:
         _settings = json.loads(trusted.cloudformation_wrote(_client("ssm"), name))
         _settings_at = now
     return _settings
+
+
+def _claim_callers() -> frozenset[str]:
+    """The apps this use case's SAP claim names, read only when the settings are not
+    trusted: a separate parameter, written by CloudFormation too."""
+    name = os.environ["SSM_PREFIX"] + CLAIM_PARAMETER
+    return frozenset(
+        json.loads(trusted.cloudformation_wrote(_client("ssm"), name))["callers"]
+    )
+
+
+def _sap_callers() -> frozenset[str]:
+    """The apps this use case answers for on the SAP targets.
+
+    From the settings, or, when they are not trusted, from the SAP claim. The check runs
+    for every `sap-` target, other use cases' included, and refusing on untrusted settings
+    alone would stop their SAP calls too (tenancy rule 3). An app the claim names goes on
+    to read the settings, which raises, so this use case's own calls are still refused.
+    """
+    try:
+        return frozenset(_config()["sap_callers"])
+    except trusted.Untrusted:
+        return _claim_callers()
 
 
 def _client_id(headers: dict | None) -> str:
@@ -314,11 +343,28 @@ def check(body: dict, headers: dict | None) -> str | None:
         run_id=run_id,
         grant_secret=run_grant.header(headers, GRANT_HEADER),
         app_id=lambda: _app_id(headers),
-        sap_callers=lambda: frozenset(_config()["sap_callers"]),
+        sap_callers=_sap_callers,
         agent_callers=lambda: frozenset(_config()["agent_callers"]),
         now=int(time.time()),
         lookups=_LOOKUPS,
     )
     if reason is None:
         return None
+    logger.warning(REFUSED_BY_AGENT if _by_agent(headers) else REFUSED_BY_OTHER)
     return f"{reason}. This is an authorization decision; retrying will not change it."
+
+
+#: One line per refusal. The RunCheckRefusal alarm, a containment trigger, counts only
+#: the agent's (business_operations/alarms.py): `verify` proves the run checks by being
+#: refused as the reader, and counting that switched every deployment to manual.
+REFUSED_BY_AGENT = "run-check-refused-by-agent"
+REFUSED_BY_OTHER = "run-check-refused-by-other"
+
+
+def _by_agent(headers: dict | None) -> bool:
+    """Whether an app that runs the agent made the call. Unreadable counts as yes, so a
+    malformed token or untrusted settings still reach containment."""
+    try:
+        return _app_id(headers) in frozenset(_config()["agent_callers"])
+    except Exception:  # noqa: BLE001 - erring toward containment is the point
+        return True

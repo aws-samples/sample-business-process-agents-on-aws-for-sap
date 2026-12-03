@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { BrowserRouter } from "react-router"
 
 const signinRedirect = vi.fn()
 let authState: {
@@ -29,9 +30,11 @@ function renderShell() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <AutoSignin>
-        <div>workspace</div>
-      </AutoSignin>
+      <BrowserRouter>
+        <AutoSignin>
+          <div>workspace</div>
+        </AutoSignin>
+      </BrowserRouter>
     </QueryClientProvider>
   )
 }
@@ -55,6 +58,32 @@ describe("AutoSignin", () => {
     expect(screen.queryByRole("button")).toBeNull()
     expect(screen.queryByText("workspace")).toBeNull()
     expect(container.querySelector(".animate-spin")).not.toBeNull()
+  })
+
+  it("holds the routes while the URL is still the sign-in callback", () => {
+    // Seen live: the routes rendered at `/?code&state` once signed in, and the `/` route's
+    // redirect to /cases ran after, and won over, the return to the deep link.
+    authState = { isLoading: false, isAuthenticated: true, signinRedirect }
+    window.history.pushState({}, "", "/?code=abc&state=xyz")
+    renderShell()
+    expect(screen.queryByText("workspace")).toBeNull()
+    cleanup()
+
+    window.history.pushState({}, "", "/cases/ap-1")
+    renderShell()
+    expect(screen.getByText("workspace")).not.toBeNull()
+    window.history.pushState({}, "", "/")
+  })
+
+  it("remembers a deep link opened while signed out, for the callback to return to", async () => {
+    window.history.pushState({}, "", "/workspace?case=5100001013-2021")
+    window.sessionStorage.clear()
+
+    renderShell()
+
+    const { takeReturnPath } = await import("@/lib/auth")
+    expect(takeReturnPath()).toBe("/workspace?case=5100001013-2021")
+    window.history.pushState({}, "", "/")
   })
 
   it("keeps the workspace up when a background token renewal fails", () => {

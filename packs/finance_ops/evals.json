@@ -171,7 +171,7 @@
         "invoice_amount": 40000,
         "po_quantity": 10,
         "invoice_quantity": 10,
-        "gr_quantity": 10,
+        "gr_quantity": 0,
         "payment_block": "R",
         "skip_gr": true
       }

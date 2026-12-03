@@ -136,7 +136,31 @@ export type ToolTick = {
   subject?: string
   /** True for the four calls that change SAP, so the tick can carry more weight. */
   writes: boolean
+  /** True for a call that changes nothing anywhere, so a failed one changed nothing. */
+  readOnly: boolean
 }
+
+/**
+ * The calls that change nothing: not SAP, not the case, not a ticket or a notification.
+ * A tool not listed is treated as one that may have changed something.
+ */
+const READ_ONLY = new Set([
+  "odata_read",
+  "odata_count",
+  "find_sap_services",
+  "get_metadata",
+  "get_service_hints",
+  "search_sap_sops",
+  "load_sop",
+  "skills",
+  "search_sap_api_docs",
+  "get_case_state",
+  "demo_get_ticket",
+  "get_precedent",
+  "check_vendor_risk",
+  "calculator",
+  "current_time",
+])
 
 /**
  * Past tense is reserved for `complete`. An `error` or `incomplete` call reads as the
@@ -163,6 +187,12 @@ export function toolTick(name: string, args: string, status: ToolCallStatus): To
       verb: done ? "ran" : "running",
       subject: subject ? `${bare} ${subject}` : bare,
       writes: false,
+      readOnly: false,
     }
-  return { verb: done ? verb.past : verb.present, subject, writes: Boolean(verb.writes) }
+  return {
+    verb: done ? verb.past : verb.present,
+    subject,
+    writes: Boolean(verb.writes),
+    readOnly: READ_ONLY.has(bare),
+  }
 }

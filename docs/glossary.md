@@ -2,11 +2,11 @@
 
 The terms of SAP exception handling, in the order you meet them. The platform's terms, the
 SAP layer's terms, the SAP terms and the acronyms are in
-[Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md). Each entry links to the page that covers it in
+[Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md). Each entry links to the page that covers it in
 depth. The last column gives the name that you see in configuration, commands or code, where
 that name is different.
 
-![Concept nesting: the platform contains the use cases and the SAP layer; the SAP exception handling use case contains its packs; the finance_ops pack contains its general instructions and its process types, each mapped to one procedure: invoice_matching to the triage procedure, six exception types to one exception procedure each, and short_pay to a shared procedure. hello-sap has no packs](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.0/docs/start/concept-nesting.drawio.png)
+![Concept nesting: the platform contains the use cases and the SAP layer; the SAP exception handling use case contains its packs; the finance_ops pack contains its general instructions and its process types, each mapped to one procedure: invoice_matching to the triage procedure, six exception types to one exception procedure each, and short_pay to a shared procedure. hello-sap has no packs](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.1/docs/start/concept-nesting.drawio.png)
 
 ## Use case
 
@@ -41,7 +41,7 @@ that name is different.
 | **Pack** | Everything for one SAP process, in five parts: intake (which SAP data to watch), procedures (the procedures and the rules they cite), controls (limits, approvers, write checks), agent configuration and evaluations. `finance_ops` ships with this use case. [Pack parts](packs.md#pack-parts) | `pack.json` |
 | **Incomplete pack** | A new pack whose SAP details are still placeholders waiting for a system survey. The poller ignores it until a pack admin completes it with real SAP values. | `<AWAITING_SURVEY>`, `incomplete` |
 | **Rule** | A named value a procedure cites, such as `{{PRICE_VARIANCE_PCT}}`. It is versioned with the pack and is the same in every deployment. Some rules are also checked in code before a write. | `constants` |
-| **Contact** | A role a procedure names, such as `{{CONTACT_AP_TEAM}}`. Each deployment sets its address. | |
+| **Contact** | A role a procedure names, such as `{{CONTACT_AP_TEAM}}`. Each deployment sets its address, for every pack or for one pack, whose own value wins. A case whose procedure cites an unset contact is held for a person. | |
 | **Deployment setting** | A value set per deployment and not versioned with the pack: contact addresses, a lowered limit, the trigger mode, the active pack version. | |
 | **Version** | Every edit to a pack in development creates a new version of it. | |
 | **Stage of a pack** | A pack is edited only in development, and reaches quality and production as a published version. Each stage is its own deployment with its own SAP system. [Pack promotion](packs/promotion.md) | `promotion.role` |

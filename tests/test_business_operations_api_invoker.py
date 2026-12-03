@@ -230,6 +230,8 @@ def _record(body, receive_count=1):
         "Records": [
             {
                 "messageId": "m1",
+                "receiptHandle": "rh-1",
+                "eventSourceARN": "arn:aws:sqs:us-east-1:111111111111:agent.fifo",
                 "body": json.dumps(body),
                 "attributes": {"ApproximateReceiveCount": str(receive_count)},
             }
@@ -871,6 +873,19 @@ def test_two_approvals_of_one_write_name_both_approvers_and_are_both_used(invoke
     assert "SET action_log[1].consumed_by_run = :run" in used
 
 
+def test_a_stale_first_approval_does_not_count_beside_a_fresh_second(invoker):
+    # Weeks old: it must not make up the second approver of a write above the dual limit.
+    stale = _approval(actor="sub-2", timestamp="2026-10-01T08:58:22+00:00")
+    _case(invoker, [{"action": "awaiting_human_input"}, stale, _approval()])
+    item = invoker._grant_item(CLAIM, "run-1", attended=False, now=NOW)
+    assert item["approved"] is True and item["approvers"] == ["sub-1"]
+    used = [
+        c.kwargs["UpdateExpression"]
+        for c in invoker.dynamodb.Table.return_value.update_item.call_args_list
+    ]
+    assert "SET action_log[1].consumed_by_run = :run" not in used
+
+
 def test_a_denial_between_two_approvals_leaves_only_the_latest(invoker):
     _case(
         invoker,
@@ -890,3 +905,59 @@ def test_a_grant_the_invoker_writes_is_live_for_its_run(invoker):
     assert grant.run_id == "run-1"
     assert run_grant.live(grant, "app", secret, 1_000)
     assert not run_grant.live(grant, "app", secret, item["expires_at"])
+
+
+@pytest.mark.parametrize("receive_count", [1, 2])
+def test_a_failed_attempt_is_retried_in_minutes_not_after_the_queue_timeout(
+    invoker, monkeypatch, receive_count
+):
+    # Seen live: a run that failed at once waited the queue's 16-minute visibility timeout
+    # before each retry, so its case sat in `processing` most of an hour, with no reason,
+    # before the third failure parked it.
+    invoker.sqs.change_message_visibility.reset_mock()
+    response, _, _, _ = _queued(
+        invoker, monkeypatch, ["detected"], chunks=FAILED, receive_count=receive_count
+    )
+    assert response == FAIL
+    invoker.sqs.change_message_visibility.assert_called_once()
+    kwargs = invoker.sqs.change_message_visibility.call_args.kwargs
+    assert kwargs["ReceiptHandle"] == "rh-1"
+    assert kwargs["QueueUrl"].endswith("/111111111111/agent.fifo")
+    assert kwargs["VisibilityTimeout"] == invoker.RETRY_BACKOFF_SECONDS * receive_count
+
+
+def test_the_last_failed_attempt_parks_the_case_instead_of_retrying(
+    invoker, monkeypatch
+):
+    invoker.sqs.change_message_visibility.reset_mock()
+    response, table, _, _ = _queued(
+        invoker, monkeypatch, ["detected"], chunks=FAILED, receive_count=3
+    )
+    assert response == FAIL
+    assert "manual_review_required" in [s for s, _ in _statuses_written(table)]
+    invoker.sqs.change_message_visibility.assert_not_called()
+
+
+SOP_HELD = [b'data: {"type":"RUN_ERROR","code":"SOP_LOAD_ERROR"}\n\n']
+
+
+def test_a_case_the_agent_parked_for_a_person_is_acked_not_retried(
+    invoker, monkeypatch
+):
+    # Seen live: a contact hold parks the case, then ends the run with RUN_ERROR; the
+    # invoker took it for a failure, kept the message and blocked the case's FIFO group.
+    invoker.sqs.change_message_visibility.reset_mock()
+    response, table, _, _ = _queued(
+        invoker, monkeypatch, ["detected", "manual_review_required"], chunks=SOP_HELD
+    )
+    assert response == {}
+    invoker.sqs.change_message_visibility.assert_not_called()
+    # It does not overwrite the reason the agent parked the case with.
+    assert _statuses_written(table) == [("processing", None)]
+
+
+def test_a_sop_load_error_that_parked_nothing_is_still_a_failure(invoker, monkeypatch):
+    response, _, _, _ = _queued(
+        invoker, monkeypatch, ["detected", "processing"], chunks=SOP_HELD
+    )
+    assert response == FAIL

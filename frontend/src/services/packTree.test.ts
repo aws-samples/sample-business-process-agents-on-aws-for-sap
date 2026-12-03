@@ -12,7 +12,12 @@ import {
   saveDeploymentTriggerMode,
   savePackTriggerMode,
 } from "@/services/triggerModeService"
-import { fetchDeploymentSettings, saveContacts } from "@/services/deploymentService"
+import {
+  fetchDeploymentSettings,
+  fetchPackContacts,
+  saveContacts,
+  savePackContacts,
+} from "@/services/deploymentService"
 import { fetchEvaluations, saveExampleCase } from "@/services/evaluationsService"
 
 /**
@@ -48,6 +53,7 @@ describe("the pack resource tree", () => {
     ["controls", () => fetchControls("p_1", "t"), "GET", "/packs/p_1/controls"],
     ["pack trigger mode", () => fetchPackTriggerMode("p_1", "t"), "GET", "/packs/p_1/trigger-mode"],
     ["evaluations", () => fetchEvaluations("p_1", "t"), "GET", "/packs/p_1/evaluations"],
+    ["pack contacts", () => fetchPackContacts("p_1", "t"), "GET", "/packs/p_1/contacts"],
     ["deployment trigger mode", () => fetchDeploymentTriggerMode("t"), "GET", "/deployment/trigger-mode"],
     ["deployment settings", () => fetchDeploymentSettings("t"), "GET", "/deployment/settings"],
   ])("reads %s", async (_, run, method, path) => {
@@ -100,6 +106,11 @@ describe("the pack resource tree", () => {
   it("saves contacts on the deployment, and an example case on the pack", async () => {
     await saveContacts({ ap_team: null }, "t")
     expect(call()).toMatchObject({ url: "https://api.test/deployment/settings", method: "PUT" })
+    expect(call().body).toEqual({ contacts: { ap_team: null } })
+    fetchMock.mockClear()
+    await savePackContacts("p_1", { ap_team: null }, "t")
+    expect(call()).toMatchObject({ url: "https://api.test/packs/p_1/contacts", method: "PUT" })
+    expect(call().body).toEqual({ contacts: { ap_team: null } })
     fetchMock.mockClear()
     await saveExampleCase(
       "p_1",

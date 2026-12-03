@@ -15,7 +15,7 @@ env:
   # The platform release this use case is tested against. Bump it with the docs links
   # (tests/test_platform_links.py keeps them on the same ref).
   PLATFORM_REPO: aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap
-  PLATFORM_REF: v0.2.0
+  PLATFORM_REF: v0.2.1
   UC: use-cases/business-operations
 
 jobs:

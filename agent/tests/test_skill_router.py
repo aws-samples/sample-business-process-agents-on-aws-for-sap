@@ -54,7 +54,7 @@ def corpus(tmp_path, monkeypatch):
     (tmp_path / "_platform_prompt.txt").write_text("Shared mechanics.")
     sr._skills_index = None
     sr.registry.reset()
-    monkeypatch.setattr(sr.config_overrides, "_contacts", {})
+    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
     monkeypatch.delenv("REGISTRY_BUCKET", raising=False)
     monkeypatch.setenv("PACKS_DIR", str(tmp_path))
     monkeypatch.setenv("AGENT_KNOWLEDGE_ENABLED", "true")
@@ -82,6 +82,45 @@ def test_a_mapped_sop_that_cannot_be_loaded_fails_the_case(corpus, monkeypatch, 
     _s3(monkeypatch, mode)
     with pytest.raises(sr.SopLoadError, match="price_variance|access denied"):
         sr.resolve_skill("price_variance", sop_bucket="b")
+
+
+def test_a_procedure_citing_an_unset_contact_holds_the_case(corpus, monkeypatch):
+    # The model would skip the notification or invent an address, so the case waits
+    # for a person, with a reason that says which contact and where to set it.
+    _s3(monkeypatch, "Version 1.0\nTell {{CONTACT_AP_TEAM}} and {{CONTACT_WAREHOUSE}}.")
+    asked = []
+    monkeypatch.setattr(
+        sr.config_overrides,
+        "contacts",
+        lambda pack_id="": (
+            asked.append(pack_id) or {"CONTACT_AP_TEAM": "ap@example.com"}
+        ),
+    )
+    with pytest.raises(sr.UnsetContact) as held:
+        sr.resolve_skill("price_variance", sop_bucket="b")
+    assert isinstance(held.value, sr.SopLoadError)
+    assert str(held.value).startswith(
+        "Contact warehouse is not set for pack demo_pack."
+    )
+    # The pack's own contacts, which win over the deployment's.
+    assert asked == ["demo_pack"]
+    assert sr.discovery_skills(sop_bucket="b") == []
+
+
+def test_a_procedure_whose_contacts_are_set_or_that_cites_none_runs(
+    corpus, monkeypatch
+):
+    _s3(monkeypatch, "Version 1.0\nTell {{CONTACT_AP_TEAM}}.")
+    monkeypatch.setattr(
+        sr.config_overrides, "contacts", lambda _p="": {"CONTACT_AP_TEAM": "ap@x.com"}
+    )
+    assert (
+        "Tell ap@x.com."
+        in sr.resolve_skill("price_variance", sop_bucket="b")["system_prompt"]
+    )
+    _s3(monkeypatch, "Version 1.0\nNo one to tell.")
+    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
+    assert sr.resolve_skill("price_variance", sop_bucket="b")
 
 
 def test_an_absent_sop_is_never_offered_as_a_discovery_skill(corpus, monkeypatch):
@@ -175,7 +214,7 @@ def test_a_checkout_pack_has_no_bundle_version(corpus, monkeypatch):
 
 
 def test_substitute_replaces_declared_symbols_and_leaves_unknown_ones(monkeypatch):
-    monkeypatch.setattr(sr.config_overrides, "_contacts", {})
+    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
     config = {"constants": {"TIER_1_DOLLAR": 50000}}
     text = "At {{TIER_1_DOLLAR}}, not {{UNKNOWN}}."
     assert sr._substitute(text, config) == "At 50000, not {{UNKNOWN}}."
@@ -185,7 +224,9 @@ def test_substitute_replaces_declared_symbols_and_leaves_unknown_ones(monkeypatc
 def test_a_constants_block_cannot_redefine_a_contact(monkeypatch):
     # Otherwise a pack could reroute a notification to an address of its choosing.
     monkeypatch.setattr(
-        sr.config_overrides, "_contacts", {"CONTACT_AR_ANALYST": "real@example.com"}
+        sr.config_overrides,
+        "contacts",
+        lambda _p="": {"CONTACT_AR_ANALYST": "real@example.com"},
     )
     config = {"constants": {"CONTACT_AR_ANALYST": "should-not-win@example.com"}}
     assert sr._substitute("Notify {{CONTACT_AR_ANALYST}}.", config) == (

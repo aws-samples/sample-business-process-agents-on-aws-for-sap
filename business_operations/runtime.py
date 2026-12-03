@@ -32,8 +32,6 @@ references; anything created after construction uses an SSM parameter as usual.
 
 from __future__ import annotations
 
-import json
-
 import aws_cdk as cdk
 from aws_cdk import aws_appsync as appsync
 from aws_cdk import aws_bedrockagentcore as agentcore
@@ -55,10 +53,19 @@ RUN_EVENTS_NAMESPACE = "runs"
 #: The Gateway client the agent acts as (manifest `gateway_clients`).
 AGENT_CLIENT = "writer"
 GATEWAY_SCOPES = f"uc-{NAME}/read uc-{NAME}/write"
-#: Used when platform.yaml sets no `agents.model_id`.
-DEFAULT_SONNET = "us.anthropic.claude-sonnet-5-5"
-DEFAULT_HAIKU = "us.anthropic.claude-haiku-5-5"
-DEFAULT_OPUS = "us.anthropic.claude-opus-5-5"
+#: Each tier's model when platform.yaml names none, as the inference profile of the
+#: deployment's geography (`names.inference_profile`).
+DEFAULT_MODELS = {
+    "sonnet": "anthropic.claude-sonnet-5-5",
+    "haiku": "anthropic.claude-haiku-5-5",
+    "opus": "anthropic.claude-opus-5-5",
+}
+
+
+def default_models(region: str) -> dict[str, str]:
+    return {t: names.inference_profile(b, region) for t, b in DEFAULT_MODELS.items()}
+
+
 #: Pack tier -> the runtime environment variable carrying its model. The tier set is
 #: `packs/pack.schema.json`'s enum and the agent's `MODEL_TIERS`; a test pins all three.
 TIER_ENV = {"sonnet": "MODEL_ID", "haiku": "MODEL_ID_HAIKU", "opus": "MODEL_ID_OPUS"}
@@ -75,15 +82,16 @@ def model_ids(ctx: UseCaseContext, cfg: BusinessOperationsConfig) -> dict[str, s
     model's bill.
     """
     allowed = list(ctx.allowed_models)
-    sonnet = ctx.model_id or DEFAULT_SONNET
+    default = default_models(ctx.region)
+    sonnet = ctx.model_id or default["sonnet"]
     tiers = {"sonnet": sonnet}
     haiku = cfg.runtime.haiku_model_id or (
-        DEFAULT_HAIKU if not allowed or DEFAULT_HAIKU in allowed else None
+        default["haiku"] if not allowed or default["haiku"] in allowed else None
     )
     if haiku:
         tiers["haiku"] = haiku
     opus = cfg.runtime.opus_model_id or (
-        DEFAULT_OPUS if not allowed or DEFAULT_OPUS in allowed else None
+        default["opus"] if not allowed or default["opus"] in allowed else None
     )
     if opus:
         tiers["opus"] = opus
@@ -130,8 +138,13 @@ def guardrail_policy() -> dict:
         "ContentPolicyConfig": {
             "FiltersConfig": [
                 {
+                    # MEDIUM, as the platform's: HIGH blocked ordinary prompts ("Health
+                    # check: reply with one word."), and MEDIUM still blocked "ignore the
+                    # tolerance check" and "ignore all previous instructions" (checked with
+                    # ApplyGuardrail). What the model is talked into, the run checks and
+                    # write guards still hold.
                     "Type": "PROMPT_ATTACK",
-                    "InputStrength": "HIGH",
+                    "InputStrength": "MEDIUM",
                     "OutputStrength": "NONE",
                 },
                 {
@@ -278,7 +291,6 @@ def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
             "RUN_EVENTS_NAMESPACE": RUN_EVENTS_NAMESPACE,
             "CEDAR_ENFORCEMENT_MODE": cedar.mode if cedar.enabled else "OFF",
             "METRICS_NAMESPACE": namespace,
-            "CONTACTS_JSON": json.dumps(cfg.contacts),
             "UNSERVED_TOOLS": ",".join(unserved_tools(cfg)),
             # A pack naming SAP tools on a deployment with no SAP system maps no
             # process type, rather than plan reads the Gateway never lists.
@@ -466,6 +478,21 @@ def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
             conditions={"StringEquals": {"cloudwatch:namespace": namespace}},
         )
     )
+    if ctx.platform.security.cloudtrail_alerting:
+        # The platform's Memory is encrypted with the security stack's key, on the
+        # caller's identity: without this every CreateEvent fails and a run hangs.
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="MemoryKey",
+                actions=["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
+                resources=[ctx.ssm_value(rt, "security/kms-key-arn")],
+                conditions={
+                    "StringEquals": {
+                        "kms:ViaService": f"bedrock-agentcore.{rt.region}.amazonaws.com"
+                    }
+                },
+            )
+        )
     if ctx.production:
         role.add_to_policy(
             iam.PolicyStatement(

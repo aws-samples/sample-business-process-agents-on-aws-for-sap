@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # The operator console
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 The console is the web app where people work the cases. In it, people:
 
@@ -180,7 +180,10 @@ you point at it.
 
 - **Overview**: what each part contains and who owns it. Marked **Set here**, it also shows what
   this deployment sets for the pack: its trigger mode, its active version, its SAP system, and any
-  limit lowered in this deployment.
+  limit lowered in this deployment. Its **Contacts** card lists each contact that the procedures
+  cite, with its value and whether it comes from the pack or the deployment, or is unset. The
+  pack's authors set the pack's own contacts there, in any stage. A pack's contact wins over the
+  deployment's for this pack's cases, and clearing it falls back to the deployment's.
 - **Procedures**: the general instructions and the procedures, grouped as triage, exception types,
   shared and other names. It also shows:
   - the rules the procedures cite, each with the procedures that cite it (**Cited by**). A rule
@@ -245,11 +248,13 @@ decision panel names the system either way.
 This page shows what applies to every pack in the deployment:
 
 - the deployment's [trigger mode](#trigger-mode), with the **Emergency stop** beside it;
-- the notification contacts that the procedures of every pack name;
+- the deployment's contacts, which every pack uses unless it sets its own, and the packs whose
+  procedures cite each;
 - the SAP systems the deployment connects to, each with its `system_role`.
 
-Everyone can read the page. Administrators change the trigger mode, and use and clear the stop.
-Pack authors change the contacts. What the deployment sets for one pack is on that pack's Overview.
+Everyone can read the page. Administrators change the trigger mode and the deployment's contacts,
+and use and clear the stop. What the deployment sets for one pack, its own contacts included, is on
+that pack's Overview. A contact a procedure cites shows as unset until someone sets it.
 
 **Emergency stop** sets the trigger mode to `manual` for every pack. It also stops every run in
 progress, including questions and rehearsals. Its dialog says how many cases have a run in progress,

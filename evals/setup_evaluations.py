@@ -31,8 +31,8 @@ if str(UC) not in sys.path:
 
 from business_operations import names
 
-#: Judges a session; `us.` because the judge model is regional (no `global.` here).
-JUDGE_MODEL = "us.anthropic.claude-sonnet-5-5"
+#: Judges a session, as the Region's geographic profile: Evaluations takes no `global.`.
+JUDGE_BASE = "anthropic.claude-sonnet-5-5"
 CUSTOM = "SAPActionAccuracy"
 
 # The judge's thresholds come from the published pack, not from this file: each name in
@@ -200,7 +200,9 @@ def ensure_custom_evaluator(project: str, env: str, region: str) -> str:
                 # No temperature: Sonnet 5.5 refuses sampling parameters with a 400.
                 "modelConfig": {
                     "bedrockEvaluatorModelConfig": {
-                        "modelId": JUDGE_MODEL,
+                        "modelId": names.inference_profile(
+                            JUDGE_BASE, region, allow_global=False
+                        ),
                         "inferenceConfig": {"maxTokens": 1024},
                     }
                 },

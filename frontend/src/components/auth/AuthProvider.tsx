@@ -4,6 +4,7 @@
 import {
   createCognitoAuthConfig,
   stripOidcCallbackParams,
+  takeReturnPath,
   type CognitoAuthConfig,
 } from "@/lib/auth"
 import { lazy, Suspense, useEffect, useState, PropsWithChildren } from "react"
@@ -74,8 +75,10 @@ function OidcBackedAuthProvider({ children }: PropsWithChildren) {
       // focusing a case) reads its stale cached params and resurrects the consumed code/state
       // alongside whatever it's setting.
       onSigninCallback={() => {
+        // Back to the page the sign-in left (AutoSignin remembered it), else this one
+        // without the spent params.
         navigate(
-          {
+          takeReturnPath() ?? {
             pathname: window.location.pathname,
             search: stripOidcCallbackParams(window.location.search),
           },

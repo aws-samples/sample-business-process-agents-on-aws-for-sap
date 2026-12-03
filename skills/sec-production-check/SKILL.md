@@ -1,6 +1,6 @@
 ---
 name: sec-production-check
-description: Use when asked "is this ready for production", "harden this deployment", "what blocks go-live" or "before we go live" for a business-operations stack. Runs the read-only `ops.py production-check` (platform.yaml plus EventBridge) and `deploy.sh verify`, then reports every row with its fix and effort. Changes nothing.
+description: Use when asked "is this ready for production", "harden this deployment", "what blocks go-live" or "before we go live" for a business-operations stack. Runs the read-only `ops.py production-check` (platform.yaml, EventBridge and each pack's contacts) and `deploy.sh verify`, then reports every row with its fix and effort. Changes nothing.
 ---
 
 # Check a deployment against production
@@ -13,8 +13,9 @@ ops() { ./scripts/deploy.sh usecase run business-operations "$@"; }
 PLATFORM_CONFIG=<the stack's platform.yaml> ops production-check   # --offline skips AWS
 ```
 
-It reads the file that `PLATFORM_CONFIG` names (`platform.yaml` at the root when unset), and
-lists the Amazon EventBridge rules in the Region. It prints one line per row, `PASS`, `WARN` or
+It reads the file that `PLATFORM_CONFIG` names (`platform.yaml` at the root when unset), lists
+the Amazon EventBridge rules in the Region, and reads each pack's status in the deployed stack.
+`--offline` skips both AWS reads, so it has no `contacts` row. It prints one line per row, `PASS`, `WARN` or
 `FAIL`, with the fix under each row that does not pass. It exits 1 while any row fails. Ids in
 brackets are rows of the threat model (`UC/docs/reference/threat-model.md`, and the SAP layer's
 threat model for `SAP-`).
@@ -31,7 +32,7 @@ threat model for `SAP-`).
 | `api.sample_ticketing` | on | Connect a real IT service management (ITSM) system, then `false` |
 | `test_data.enabled` | on | `false`: the seeder writes SAP outside the Gateway, Cedar and the run checks |
 | `observability.log_retention_days` | under 90 (WARN under 365) | 365, or what your retention policy names |
-| `contacts` | a contact that the standard operating procedures (SOPs, or procedures) cite is unset (WARN: one points at `example.com`) | Set each under `use_cases.business-operations.contacts` |
+| `contacts` | a contact that a pack's standard operating procedures (SOPs, or procedures) cite is unset in the stack, so the cases that cite it are held (WARN: one points at `example.com`) | Set each on the pack's Overview or in Deployment settings, or with `ops contacts set <key>=<email> [--pack <pack_id>]` |
 | AWS for SAP MCP (Model Context Protocol) Server TLS | never: always a WARN | The SAP layer turns on certificate verification with `MCP_SERVER_SESSION_VERIFY`. `deploy.sh verify` fails if an SAP runtime's start banner says `Session Verify: False`. Run it after each image change |
 | audit-change alarms | never: a WARN while no EventBridge rule in the Region watches the deployment's trigger-mode parameter, so a trigger-mode change, a registry write or a procedure write goes unnoticed | Deploy this use case's main stack, which alerts the platform's ops topic on all three. The trigger-mode rule fires only while a trail logs management events in the Region |
 

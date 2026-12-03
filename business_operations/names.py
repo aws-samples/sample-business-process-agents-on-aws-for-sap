@@ -13,6 +13,7 @@ import re
 
 from sap_layer import names as sap_names
 
+from infra_utils.platform_config import REGION_GEO
 from sap_kit.names import (
     CREDENTIAL_PROVIDER_NAME,
     CREDENTIAL_PROVIDER_NAME_MAX,
@@ -210,3 +211,30 @@ def trigger_mode_parameters(ssm_prefix: str) -> dict[str, str]:
         "pack_actors": f"{prefix}/{TRIGGER_MODE_PACK_ACTORS}",
         "stop": f"{prefix}/{EMERGENCY_STOP}",
     }
+
+
+#: Geographies whose profile serves every current Claude model in each of their Regions.
+#: Elsewhere the in-geography profiles are partial (Tokyo has no `jp.` Sonnet 5.5,
+#: Singapore and Mumbai have none) or absent (`apac.` serves no current model).
+# ponytail: static; checked against list-inference-profiles in Dec 2026. Add a geography
+# when Amazon Bedrock serves it for every model the packs use.
+FULL_GEOGRAPHIES = ("us", "eu")
+
+
+def inference_profile(base: str, region: str, *, allow_global: bool = True) -> str:
+    """`base` (e.g. `anthropic.claude-haiku-5-5`) as an inference profile `region` serves:
+    `us.` in a US Region, `eu.` in an EU one, and `global.` elsewhere.
+
+    A profile of another geography is invalid in the Region, and fails only at the
+    first model call. To keep inference inside a geography `global.` would leave (`au.`
+    in Sydney, `jp.` in Tokyo), set the tier's model in platform.yaml.
+    """
+    geo = REGION_GEO.get(region)
+    if geo in FULL_GEOGRAPHIES:
+        return f"{geo}.{base}"
+    if allow_global:
+        return f"global.{base}"
+    raise ValueError(
+        f"{base} has no geographic inference profile that serves it in every Region of "
+        f"{region}'s geography, and this caller cannot use global."
+    )

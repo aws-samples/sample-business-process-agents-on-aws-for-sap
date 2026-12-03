@@ -25,6 +25,9 @@
               each pack's state, read-only: live version and where it came from,
               what routes to it, the checkout's differences, SOP search and the
               last refused write
+    contacts [get] [--pack <pack_id>] | contacts set <key>=<email>|<key>=- ... [--pack <pack_id>]
+              read or set the contacts the procedures cite: the deployment's, or with
+              --pack that pack's own, which win over them; `-` unsets one
     trigger-mode [get] | trigger-mode set auto|manual [--pack <pack_id>] [--yes]
               read or set the deployment's trigger mode and each pack's
     break-glass [--undo] [--yes]
@@ -318,9 +321,33 @@ def add_user(args: list[str]) -> int:
                     file=sys.stderr,
                 )
                 return 1
-        print(f"{user['Username']}: {', '.join(groups)}")
+        print(f"{user['Username']}: added {', '.join(groups)}")
+        _warn_without_pack(idp, pool, user["Username"], groups)
     print("Groups reach a token at its next sign-in or refresh.")
     return 0
+
+
+def _warn_without_pack(idp, pool: str, username: str, added: list[str]) -> None:
+    """Say so when the user is in no pack's group: the console then shows them no case
+    and no pack, and every call is refused, with nothing to say why."""
+    from business_operations import packs
+
+    pack_groups = set(packs.checkout_groups())
+    try:
+        member = {
+            g["GroupName"]
+            for g in idp.admin_list_groups_for_user(UserPoolId=pool, Username=username)[
+                "Groups"
+            ]
+        }
+    except Exception:  # noqa: BLE001 - the warning is advice; the grant already stands
+        member = set()
+    if pack_groups and not (member | set(added)) & pack_groups:
+        print(
+            f"WARN: {username} is in no pack's group, so the console shows them no case "
+            f"or pack. Add one with --groups {min(pack_groups)} "
+            f"(the shipped packs' groups: {', '.join(sorted(pack_groups))})."
+        )
 
 
 def seed_inputs(seed: dict, words: list[str]) -> dict:
@@ -504,6 +531,87 @@ def _caller(region: str | None) -> str:
     import boto3
 
     return boto3.client("sts", region_name=region).get_caller_identity()["Arn"]
+
+
+CONTACTS_USAGE = (
+    "usage: ops.py contacts [get] [--pack <pack_id>] | "
+    "contacts set <key>=<email>|<key>=- ... [--pack <pack_id>]"
+)
+
+
+def contacts(args: list[str]) -> int:
+    """Read or set the contacts, with the operator's own AWS credentials, straight to
+    the config table the console's routes write: a terminal has no ID token for them.
+    For scripted setup (the quickstart, a lab); a person uses the console."""
+    import boto3
+
+    table, region = _own_function("config-table")
+    if not table:
+        return 1
+    return contacts_with(
+        boto3.resource("dynamodb", region_name=region).Table(table),
+        args,
+        lambda: _caller(region),
+    )
+
+
+def contacts_with(table, args: list[str], caller) -> int:
+    """`contacts` over a given table."""
+    from datetime import datetime
+
+    from boto3.dynamodb.conditions import Key
+
+    sys.path.insert(0, str(UC / "api" / "layer" / "python"))
+    import config_overrides as co
+
+    args = list(args)
+    pack = None
+    if "--pack" in args:
+        i = args.index("--pack")
+        pack = args[i + 1] if i + 1 < len(args) else ""
+        del args[i : i + 2]
+        if not _PACK_ID.fullmatch(pack):
+            print(CONTACTS_USAGE, file=sys.stderr)
+            return 2
+    namespace = co.pack_contact_namespace(pack) if pack else "contact"
+    scope = f"pack {pack}" if pack else "the deployment"
+    if args in ([], ["get"]):
+        items = table.query(KeyConditionExpression=Key("namespace").eq(namespace))
+        rows = {i["config_key"]: i.get("value") for i in items.get("Items", [])}
+        for key in sorted(rows):
+            print(f"{key} = {rows[key]}")
+        print(f"OK: {len(rows)} contact(s) set for {scope}")
+        return 0
+    if args[:1] != ["set"] or len(args) < 2:
+        print(CONTACTS_USAGE, file=sys.stderr)
+        return 2
+    writes, errors = [], []
+    for pair in args[1:]:
+        key, sep, value = pair.partition("=")
+        value = value.strip()
+        if not sep or not co.CONTACT_KEY_RE.fullmatch(key):
+            errors.append(f"{pair!r}: the key must be lower snake-case, as ap_team")
+        elif value != "-" and not co.CONTACT_EMAIL_RE.match(value):
+            errors.append(
+                f"{pair!r}: the value must be an email address, or - to unset"
+            )
+        else:
+            writes.append((key, None if value == "-" else value))
+    if errors:
+        print("\n".join(f"FAIL: {e}" for e in errors), file=sys.stderr)
+        return 2
+    actor, now = caller(), datetime.now(UTC).isoformat()
+    for key, value in writes:
+        k = {"namespace": namespace, "config_key": key}
+        if value is None:
+            table.delete_item(Key=k)
+        else:
+            table.put_item(
+                Item={**k, "value": value, "updated_by": actor, "updated_at": now}
+            )
+        print(f"{key} = {value or '(unset)'}")
+    print(f"OK: {len(writes)} contact(s) written for {scope}")
+    return 0
 
 
 TRIGGER_MODES = ("auto", "manual")
@@ -1313,7 +1421,7 @@ def rerun(args: list[str]) -> int:
 
 def production_check(args: list[str]) -> int:
     """Read-only: platform.yaml (PLATFORM_CONFIG, as deploy.sh resolves it) and,
-    unless --offline, the EventBridge rules in this Region."""
+    unless --offline, the EventBridge rules in this Region and each pack's contacts."""
     import yaml
     from business_operations import production_check as pc
 
@@ -1328,6 +1436,12 @@ def production_check(args: list[str]) -> int:
     if "--offline" not in args:
         project, env, region = _deployment()
         rows.append(pc.audit_alarm_row(region, pc.trigger_mode_parameter(project, env)))
+        try:
+            rows.append(
+                pc.contacts_row(bundle_ops._invoke({"verb": "status"})["packs"])
+            )
+        except Exception as e:  # noqa: BLE001 - no creds, no stack: say so
+            rows.append(pc.Row(pc.WARN, "contacts", f"could not read pack status: {e}"))
     print(f"production-check: {path}")
     return pc.report(rows)
 
@@ -1387,6 +1501,7 @@ VERBS = {
     "add-user": add_user,
     "seed": seed,
     "poll": poll,
+    "contacts": contacts,
     "trigger-mode": trigger_mode,
     "break-glass": break_glass,
     "emergency-stop": emergency_stop,

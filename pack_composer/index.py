@@ -97,7 +97,7 @@ SOPS_BUCKET = os.environ["SOPS_BUCKET"]
 ROLE = os.environ.get("PROMOTION_ROLE") or DEVELOPMENT
 #: The pool a bundle's groups must exist in. Unset (direct mode): not checked here.
 USER_POOL_ID = os.environ.get("USER_POOL_ID", "")
-#: What this deployment offers a pack: `{"tools", "model_tiers", "contacts"}`, from synth.
+#: What this deployment offers a pack: `{"tools", "model_tiers"}`, from synth.
 ENVIRONMENT = json.loads(os.environ.get("PACK_ENVIRONMENT") or "{}")
 STACK = os.environ.get("STACK_NAME", "")
 
@@ -301,6 +301,7 @@ def _patch_errors(
         ROLE,
         constants=(patch or {}).get("constants") if isinstance(patch, dict) else None,
         declared=(live or {}).get("constants") if isinstance(live, dict) else None,
+        guards=(live or {}).get("write_guards") or () if isinstance(live, dict) else (),
     )
     errors += pack_tiers.check_values(patch, base_prompt)
     if isinstance(patch, dict) and patch.get("pack_id", pack_id) != pack_id:
@@ -653,8 +654,8 @@ def _group_exists(group: str) -> bool:
 def _env_errors(b: dict) -> tuple[list[str], list[str]]:
     """Import check 6: `(errors, warnings)` for what the bundle requires of this stack.
 
-    An unset contact is a warning, as it is at synth: the agent reads the placeholder
-    verbatim, but `PUT /deployment/settings` can still set it after the import.
+    An unset contact is a warning: a case that needs it is held until someone sets it,
+    and anyone may set it after the import (`PUT /packs/{pack_id}/contacts`).
     """
     needs = bundle.requires(b)
     errors, warnings = [], []
@@ -673,10 +674,15 @@ def _env_errors(b: dict) -> tuple[list[str], list[str]]:
                     f"Group {group} does not exist here; create it with "
                     f"`ops.py add-group {group}` and import again"
                 )
-    contacts = offered.get("contacts", set(needs["contacts"]))
-    if missing := sorted(set(needs["contacts"]) - contacts):
+    try:
+        deployment, pack = config_overrides.contact_rows(str(b.get("pack_id") or ""))
+    except Exception as e:  # noqa: BLE001 - a warning, so an unread table blocks nothing
+        logger.warning(f"Contacts unread for the import check: {type(e).__name__}")
+        deployment = pack = {k: None for k in needs["contacts"]}
+    if missing := sorted(set(needs["contacts"]) - {*deployment, *pack}):
         warnings.append(
-            f"Contacts {', '.join(missing)} are unset; set them in PUT /deployment/settings"
+            f"Contacts {', '.join(missing)} are unset: a case whose procedure cites one "
+            "is held until it is set on the pack's Overview or in Deployment settings"
         )
     return errors, warnings
 
@@ -1393,7 +1399,10 @@ def _pack_status(pack_id: str, search: dict | None) -> dict | None:
         # the enabled write guards that read it.
         "values": guard_rules.annotate(
             config_overrides.effective_values(
-                declared, pack_id, f"pack v{pointer['version']}"
+                declared,
+                pack_id,
+                f"pack v{pointer['version']}",
+                bundle.requires(live)["contacts"] if live else (),
             ),
             document.get("write_guards"),
         ),

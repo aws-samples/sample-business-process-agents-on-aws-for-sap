@@ -51,6 +51,25 @@ class ContestedProcessType(SopLoadError):
     the first model call, and its class name is the reason the case record shows."""
 
 
+class UnsetContact(SopLoadError):
+    """The procedure cites a contact that neither the pack nor the deployment sets.
+
+    A `SopLoadError` so the case is held the same way, for a person before the first
+    model call: a model handed `{{CONTACT_AP_TEAM}}` skips the notification or invents
+    an address. Its message is the case's reason, so it names only the keys and the
+    pack, which come from the placeholder pattern and the registry."""
+
+    def __init__(self, pack_id: str, symbols: list[str]):
+        keys = ", ".join(s.removeprefix("CONTACT_").lower() for s in symbols)
+        noun = "Contact" if len(symbols) == 1 else "Contacts"
+        verb, them = ("is", "it") if len(symbols) == 1 else ("are", "them")
+        super().__init__(
+            f"{noun} {keys} {verb} not set for pack {pack_id}. Set {them} on the pack's "
+            "Overview or in Deployment settings, then process the case again (Process on "
+            "its page, or ops rerun <case_id> --force)."
+        )
+
+
 # Cache: loaded once per Lambda cold start
 _skills_index: dict | None = None
 #: The registry object the index was built from; a refreshed corpus is a new object.
@@ -79,11 +98,12 @@ def _substitute(text: str, config: dict) -> str:
     Gateway tool applies the identical ones — the prompt and a mid-case SOP
     reload must never state different tolerances.
     """
+    pack_id = config.get("pack_id", "")
     return config_overrides.substitute(
         text,
-        config_overrides.deployed_contacts(),
+        config_overrides.contacts(pack_id),
         config.get("constants") or {},
-        config.get("pack_id", ""),
+        pack_id,
     )
 
 
@@ -455,8 +475,10 @@ def resolve_skill(process_type: str, sop_bucket: str | None = None) -> dict:
         config_overrides.constant_overrides(entry["pack_id"]),
     )
     system_prompt = config_overrides.substitute(
-        system_prompt, config_overrides.deployed_contacts(), constants
+        system_prompt, config_overrides.contacts(entry["pack_id"]), constants
     )
+    if unset := config_overrides.unset_contacts(system_prompt):
+        raise UnsetContact(entry["pack_id"], unset)
     # The SOP knowledge base is shared by every pack and filters on this argument.
     system_prompt += (
         f"\n\nThis run's pack is `{entry['pack_id']}`: pass it as `pack_id` to every "

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Operations
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 Every command here is `./scripts/deploy.sh usecase run business-operations <verb>`.
 
@@ -25,6 +25,7 @@ Every command here is `./scripts/deploy.sh usecase run business-operations <verb
 | `status` | Every stack of the use case, and the parameters it published |
 | `add-user <email> [--create] [--admin] [--author] [--limit-owner] [--case-worker] [--remote-author] [--pack-admin] [--groups …]`, `add-group <name>` | Add a pool user to the use case's groups. Create a `business-operations-` group that a bundle requires ([walkthrough](../walkthrough.md#user-access)) |
 | `trigger-mode`, `trigger-mode set auto\|manual [--pack <pack_id>] [--yes]` | Read the deployment's trigger mode and each pack's mode, or change one with your AWS credentials. The change is attributed to you, as `PUT /deployment/trigger-mode` attributes it. A case is queued unattended only when the deployment's mode and its pack's mode are both `auto`. An unset pack is `manual`. `--pack` names a pack in the checkout, or one that already has a mode. `auto` asks first |
+| `contacts [get] [--pack <pack_id>]`, `contacts set <key>=<email> … [--pack <pack_id>]` | Read or set the contacts that the procedures cite, with your AWS credentials: the deployment's, or with `--pack` that pack's own, which win over them. `<key>=-` unsets one. For scripted setup; a person uses the console ([Configuration](configuration.md#api-contacts-test-data-alarms)) |
 | `emergency-stop "<reason>" [--yes]`, `emergency-stop --clear "<reason>" [--yes]` | Start the emergency stop, or clear it, with your AWS credentials, through the stop function, as `POST /deployment/stop` and `/clear` do. Nothing starts while the stop stands ([Break glass](operating/break-glass.md#emergency-stop)) |
 | `break-glass [--undo] [--yes]` | Stop every agent run from starting. It sets the trigger mode to `manual`, pauses the agent queue's consumer, and sets the invoker's reserved concurrency to zero. `--undo` resumes the invoker and leaves the trigger mode `manual`. Asks first ([Break glass](operating/break-glass.md)) |
 | `poll [<pack>]` | Run the SAP poller now, for one pack or every pack. It creates cases exactly as the schedule does |
@@ -73,8 +74,8 @@ cost alarm. [Cost](operating/cost.md) lists what drives the bill, the levers in 
 
 ## Before production
 
-This is sample code, not a hardened product. `production-check` reads `platform.yaml` and
-EventBridge, and reports on:
+This is sample code, not a hardened product. `production-check` reads `platform.yaml`,
+EventBridge and each pack's contacts in the stack, and reports on:
 
 - the deployment mode, Cedar and the promotion role;
 - bundle signing (bundles are not signed), self sign-up, sample ticketing and test data;
@@ -82,7 +83,7 @@ EventBridge, and reports on:
 - the AWS for SAP MCP Server's TLS and the audit-change alarms.
 
 What no verb checks, the SAP side included, is in two checklists: the
-[platform and SAP layer's](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/production-checklist.md) and
+[platform and SAP layer's](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/production-checklist.md) and
 [this use case's](production-checklist.md). Neither is complete.
 
 ## Troubleshooting
@@ -141,7 +142,7 @@ What no verb checks, the SAP side included, is in two checklists: the
   - A 403 means the service user lacks SAP authorizations.
   - A 404 means the OData (Open Data Protocol) service is not activated on the system.
 
-  The SAP-side steps are in the [SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/walkthrough.md).
+  The SAP-side steps are in the [SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md).
 - **An SAP tool call answers with a connection error while `tools/list` works.** The server lists
   its tools without calling SAP. Check that SAP is up and reachable from the runtime's network.
 - **A run stops streaming but the case finishes.** A run-channel publish failed. The run and its

@@ -70,14 +70,12 @@ def local_packs(monkeypatch, tmp_path):
             )
     (tmp_path / "_platform_prompt.txt").write_text("Shared mechanics.")
     sr._skills_index = None
-    sr.config_overrides._contacts = None
     sr.registry.reset()
     monkeypatch.delenv("REGISTRY_BUCKET", raising=False)
     monkeypatch.delenv("SOP_BUCKET", raising=False)
     monkeypatch.setenv("PACKS_DIR", str(tmp_path))
     yield
     sr._skills_index = None
-    sr.config_overrides._contacts = None
     sr.registry.reset()
 
 

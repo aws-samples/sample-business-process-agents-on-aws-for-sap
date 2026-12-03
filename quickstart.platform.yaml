@@ -17,6 +17,8 @@ identity:
 
 agents:
   pattern: orchestrator
+  # model_id: eu.anthropic.claude-sonnet-4-6   # CHANGE outside the US: a profile your
+  #                                            # Region serves (eu., global.); doctor lists them
   memory:
     strategies: []                 # short-term only: a strategy would extract SAP data
 
@@ -55,17 +57,12 @@ layers:
         system_role: sandbox         # only a sandbox may receive test data
         base_url: https://sap.example.com/sap/opu/odata/sap/   # CHANGE: your SAP host
         client: "100"              # CHANGE: your SAP client
-        secret_name: business-operations/sap/s4                # quickstart step 4 creates it
+        secret_name: business-operations/sap/s4                # CHANGE if another deployment in this account and Region uses it; quickstart step 4 creates it
     access:
       business-operations: {read: "*", write: {s4: [function_import]}, bypass_gateway: [s4]}
 
 use_cases:
   business-operations:
-    contacts:                      # CHANGE: who the shipped SOPs tell
-      ap_team: ap-team@example.com
-      finance_approvals: finance-approvals@example.com
-      procurement: procurement@example.com
-      warehouse: warehouse@example.com
     test_data:
       enabled: true                # sandbox only: the seeder posts real SAP documents
     # api: {set_account_cloudwatch_role: true}   # only if quickstart step 2 says so

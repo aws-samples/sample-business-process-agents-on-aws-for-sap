@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Architecture
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 ![The whole architecture: the use case's poller reads SAP and makes one case per SAP document (SAP can also push events through the SAP layer's bus, which is optional), the agent runs on the platform, and every tool call passes the Gateway's checks on its way back to SAP](diagrams/architecture.drawio.png)
 
@@ -63,7 +63,8 @@ Its pages:
 - A **case** (`/cases/<case_id>`): what the agent read and did, and the decision it waits for.
 - **Packs** (`/packs`): every pack. `/packs/<pack_id>` shows a pack by part, a procedure to read
   and edit, and rehearsal.
-- **Deployment settings** (`/deployment`): the deployment's trigger mode and the contacts.
+- **Deployment settings** (`/deployment`): the deployment's trigger mode and its contacts. A
+  pack's own contacts are on the pack's Overview.
 - **Tickets** (`/tickets`): only while `api.sample_ticketing` is on.
 
 Every response includes a strict CSP: `script-src 'self'`, no framing, and `connect-src` limited
@@ -180,7 +181,7 @@ the pack and when it imports a bundle.
 
 ## SAP access
 
-The SAP layer owns the connection to SAP ([its walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/walkthrough.md)).
+The SAP layer owns the connection to SAP ([its walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md)).
 Each entry under `layers.sap.systems` is one AWS for SAP MCP Server and its Gateway target,
 `sap-<system>`, in the stack `<project>-<env>-layer-sap`.
 
@@ -206,7 +207,9 @@ name the use case's apps, which the access row cannot, because their client ids 
 the use case deploys.
 
 Writes are on by default on a `basic`, `m2m-sap` or `m2m-oidc` system, and off on an `obo`
-system. To make a system read-only, set `writes: []` on it, or narrow `access.write`.
+system. To make a system read-only, set `writes: []` on it and take it out of every access row's
+`write`, which may not grant a write the system has turned off. To make one use case read-only,
+narrow its `access.write`.
 `odata_delete` is never available. What else a write must pass once it is on:
 [Security](security.md). `verify.py` reads the first page of each claimed system's service
 catalog as the reader client. Under `ENFORCE`, it fails if the reader is offered an SAP write.

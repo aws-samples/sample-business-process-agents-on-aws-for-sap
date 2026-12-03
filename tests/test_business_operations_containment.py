@@ -222,9 +222,46 @@ def test_the_run_check_refusal_alarm_counts_this_use_cases_interceptor_refusals(
     assert (
         props["LogGroupName"] == "/aws/lambda/agentcore-workshop-dev-egress-interceptor"
     )
-    assert "business_operations_check" in props["FilterPattern"]
+    # Only the agent's refusals: verify's, made as the reader, switched every
+    # deployment to manual through containment.
+    import business_operations_check as boc
+    from business_operations import alarms
+
+    assert alarms.REFUSED_BY_AGENT == boc.REFUSED_BY_AGENT
+    assert alarms.REFUSED_BY_AGENT in props["FilterPattern"]
+    assert boc.REFUSED_BY_OTHER not in props["FilterPattern"]
     (t,) = props["MetricTransformations"]
     assert t["MetricName"] == "RunCheckRefusal"
+
+
+def test_a_refusal_says_whether_the_agent_made_the_call(monkeypatch, caplog):
+    import business_operations_check as boc
+
+    monkeypatch.setattr(boc.run_checks, "decide", lambda **_: "refused for the test")
+    monkeypatch.setattr(boc, "_config", lambda: {"agent_callers": ["writer-app"]})
+    for app, line in (
+        ("writer-app", boc.REFUSED_BY_AGENT),
+        ("reader-app", boc.REFUSED_BY_OTHER),
+    ):
+        monkeypatch.setattr(boc, "_app_id", lambda _h, app=app: app)
+        caplog.clear()
+        assert boc.check({"params": {"name": "t"}}, {}).startswith(
+            "refused for the test"
+        )
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if "run-check-refused" in r.getMessage()
+        ] == [line]
+
+    # A caller or settings it cannot read count as the agent's, toward containment.
+    def unreadable(_h):
+        raise KeyError("azp")
+
+    monkeypatch.setattr(boc, "_app_id", unreadable)
+    caplog.clear()
+    boc.check({"params": {"name": "t"}}, {})
+    assert boc.REFUSED_BY_AGENT in caplog.text
 
 
 # ── ops.py break-glass ──

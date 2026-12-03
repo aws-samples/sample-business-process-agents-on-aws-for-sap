@@ -74,10 +74,12 @@ business, and handle the format yourself.
    - an undeclared symbol reaches the model unchanged, as `{{SYMBOL}}`. So the synth, the
      procedure routes and `bundle import` all refuse a procedure that cites one.
 6. **People are roles, never addresses.** Write `{{CONTACT_<ROLE>}}` (`{{CONTACT_AP_TEAM}}`).
-   - Its value comes from `use_cases.business-operations.contacts.<role>` in `platform.yaml`,
-     with the key in lower case (`ap_team`). `PUT /deployment/settings` can change it at once.
-   - A new role means a new key there. The synth warns while one is unset, and an import into a
-     stack that does not have it is refused.
+   - Its value is a setting of each stack, never in the pack: the deployment's
+     (`PUT /deployment/settings`), or the pack's own, which wins (`PUT /packs/{pack_id}/contacts`).
+     The key is the role in lower case (`ap_team`).
+   - A new role needs nothing registered and no deploy: citing it names it. It shows as unset
+     until someone sets it. Until then, a case whose procedure cites it is held for a person, and
+     an import into a stack that has not set it warns.
    - Never use the `CONTACT_` prefix for a constant.
 7. **Stateless.** The business process agent remembers nothing from earlier runs. Say where
    each fact is read.

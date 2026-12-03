@@ -87,15 +87,15 @@ an optional event from SAP.
 ## Quick start
 
 You need an AWS account with Amazon Bedrock AgentCore, and a sandbox SAP S/4HANA system with a
-service user. The Accelerator's [prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/README.md#prerequisites) give the full list.
+service user. The Accelerator's [prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/README.md#prerequisites) give the full list.
 
 Clone the platform, add this use case to it, and deploy both:
 
 ```bash
-git clone --branch v0.2.0 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
+git clone --branch v0.2.1 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
 cd sample-agentcore-enterprise-platform-on-aws-for-sap
 python3.13 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.0
+./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.1
 cp use-cases/business-operations/quickstart.platform.yaml platform.yaml  # then replace each CHANGE value
 ./scripts/deploy.sh layer run sap secrets s4   # stores the SAP user and password
 ./scripts/deploy.sh doctor                     # checks everything; changes nothing
@@ -120,7 +120,7 @@ for SAP MCP Server (5). A person starts a run by hand, or approves a change abov
 
 ## Cost
 
-The platform's [cost](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/what-it-is.md#cost) applies too. For this use case:
+The platform's [cost](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/what-it-is.md#cost) applies too. For this use case:
 
 - **Cost per case:** each agent run calls an Amazon Bedrock model. This is usually the largest
   cost. A run starts only when a person starts it, or when the trigger mode is `auto`. Each pack
@@ -158,9 +158,9 @@ through the [MCP servers for desktop clients](tools/README.md). The console's so
 
 ## Other use cases
 
-The platform's [sample use cases](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/README.md#sample-use-cases)
+The platform's [sample use cases](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/README.md#sample-use-cases)
 table lists every sample tested against its release, with what each one does.
-[Install a sample use case](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/README.md#install-a-sample-use-case)
+[Install a sample use case](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/README.md#install-a-sample-use-case)
 gives the command that installs each one.
 
 ## Development
@@ -168,7 +168,7 @@ gives the command that installs each one.
 Work on this repository inside a platform checkout, so its imports, symlinks and tests resolve:
 
 ```bash
-git clone --branch v0.2.0 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git platform
+git clone --branch v0.2.1 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git platform
 cd platform
 git clone https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap.git use-cases/business-operations
 python scripts/check_repository_structure.py --fix   # links its skills into .claude/, .agents/ and .kiro/
@@ -185,10 +185,9 @@ tests and build.
 
 This is sample code, not for production use as is. Before you use it with real data, work
 through the [production checklist](docs/production-checklist.md) with your security and legal
-teams. A production deployment that starts from the platform's production preset needs one
-change for this use case. That preset leaves Claude Haiku out of `agents.allowed_models`, and
-the `finance_ops` pack runs part of its work on Haiku. The synth fails until you allow a model
-for that tier and set `runtime.haiku_model_id` to it. The checklist's model items cover this.
+teams. The platform's production preset allows the models this use case's packs run on
+(Claude Sonnet and Claude Haiku). If you narrow `agents.allowed_models`, every tier a pack
+names must stay served, or its synth fails; the checklist's model items cover this.
 
 **SAP API Policy.** Use of SAP APIs is subject to the
 [SAP API Policy](https://help.sap.com/doc/sap-api-policy/latest/en-US/API_Policy_latest.pdf)

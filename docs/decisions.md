@@ -1,6 +1,6 @@
 # Design decisions
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 Why this use case is built the way it is. Most decisions come from the earlier sample that this
 use case grew from. Where this repository changed a decision, the entry describes it as it is now.
@@ -44,7 +44,7 @@ the call.
 `odata_create`, `odata_update` and `odata_function_import` are on by default, so a use case that
 posts to SAP works on its first deploy. The exception is an `obo` system (principal propagation:
 SAP sees the signed-in person), whose `writes` defaults to `[]`. `writes: []` makes any system
-read-only.
+read-only, once no access row's `write` names that system.
 
 **Why:** a delete erases a record that an auditor may need, and no shipped procedure uses one.
 The write default follows this repository's rule: defaults that make adoption easy, with the risk
@@ -209,7 +209,7 @@ code. **Where:**
 
 The router puts the complete procedure for the case's process type into the prompt, not
 fragments found by search. Thresholds are `{{SYMBOL}}` constants from `pack.json`. Addresses are
-`{{CONTACT_<NAME>}}` values from the use case's `contacts`. Both are filled in the same way in the
+`{{CONTACT_<NAME>}}` values from the stack's contacts. Both are filled in the same way in the
 prompt and in `load_sop`. Search across procedures (`search_sap_sops`) is a knowledge base on S3
 Vectors that ingests with `NONE` chunking, so there is one vector per procedure.
 
@@ -243,7 +243,7 @@ active packs as version 0. Outside development, the whole pack, structure and co
 procedure text) alike, arrives only by import, with a change reference. Only current settings
 are changed in place there:
 
-- `PUT /deployment/settings`: contacts;
+- `PUT /deployment/settings` and `PUT /packs/{pack_id}/contacts`: contacts;
 - `PUT /packs/{pack_id}/controls`: write limits lowered below the pack's value.
 
 **Why:** a pack is instructions that move money. It is reviewed and tested once, then promoted
@@ -251,6 +251,24 @@ like an SAP transport, in the same way that SAP customizing arrives in productio
 `gateway_tools` is a real grant, because Cedar permits are scoped to actions. This replaces the
 earlier sample's command that published from a checkout. **Where:** `business_operations/bundle_ops.py`,
 `api/layer/python/bundle.py`, `api/layer/python/pack_tiers.py`, `pack_composer/index.py`.
+
+### Contacts are stack settings, and a case waits for an unset one
+
+Contacts live only in the stack's config table, never in `platform.yaml` and never in a pack.
+There are two scopes: the deployment's, which `business-operations-admins` sets, and a pack's own,
+which the pack's authors set and which wins for that pack's cases. Any lower snake-case key is
+valid. A procedure names a contact by citing it, so a new one needs no deploy. A case whose
+procedure cites a contact that neither scope sets moves to `manual_review_required` before the
+first model call. `production-check` fails on one. `verify` only reports it, because a new stack
+has none.
+
+**Why:** an address differs per stack and changes without a release. As a deploy-time value, each
+new role needed a `platform.yaml` edit and a redeploy. Every pack falls back to the deployment's
+contacts, so only admins set those, and a pack's authors may still point their own cases
+elsewhere. A model given a raw `{{CONTACT_AP_TEAM}}` skips the notification or invents an
+address, so the case waits for a person instead. **Where:** `api/config/index.py`,
+`api/layer/python/config_overrides.py`, `agent/utils/skill_router.py` (`UnsetContact`), `ops.py`
+(`contacts`).
 
 ### Creating a pack is a spec, and the pack is born incomplete
 

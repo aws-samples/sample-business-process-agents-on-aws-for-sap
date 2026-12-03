@@ -598,8 +598,11 @@ def test_seed_inputs_start_from_the_pack_then_a_preset_then_the_words():
     spec = json.loads((UC / "packs/finance_ops/pack.json").read_text())["seed"]
     defaults = ops.seed_inputs(spec, [])
     assert defaults["po_amount"] == 50000 and defaults["payment_block"] == "R"
+    # Preset 1, the Quickstart's first case: a price variance SAP blocks and the pack
+    # releases (20 units at 1.45 against 1.00). Preset 8 is the exact match.
     preset = ops.seed_inputs(spec, ["--preset", "1"])
-    assert preset["invoice_amount"] == 25000
+    assert (preset["po_amount"], preset["invoice_amount"]) == (20, 29)
+    assert ops.seed_inputs(spec, ["--preset", "8"])["invoice_amount"] == 25000
     words = ops.seed_inputs(
         spec, ["--preset", "1", "po_amount=12.5", "skip_gr=yes", "non_po=true"]
     )

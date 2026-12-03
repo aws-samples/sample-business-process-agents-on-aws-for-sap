@@ -64,6 +64,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 ssm = boto3.client("ssm")
+sqs = boto3.client("sqs")
 dynamodb = boto3.resource("dynamodb")
 
 # SSM, read per run: the runtime stack deploys after this one.
@@ -146,6 +147,10 @@ _DELIBERATE_STOP_CODES = (
     "RUN_BUDGET_EXCEEDED",
     "REPEATED_TOOL_ERRORS",
 )
+# A run that ended with one of these parked its own case for a person before its first
+# model call (a SOP that would not load, or a contact nobody set). Retrying cannot help,
+# and the redelivery guard would only drop the retry, so the delivery is acknowledged.
+_PARKED_BY_AGENT_CODES = ("SOP_LOAD_ERROR",)
 # Ceiling on `status_reason`. A sentence or two, which is what the case view renders.
 _REASON_MAX = 500
 # A normally ended agent stream is safe to acknowledge only when the case reached one
@@ -433,6 +438,15 @@ def handler(event, context):
                     f"Agent stream finished case={case_id}; "
                     "business outcome was not verified"
                 )
+        elif (
+            terminal in _PARKED_BY_AGENT_CODES
+            and table
+            and case_key
+            and _current_status(table, case_key) in PARKED_ON_PERSON_STATUSES
+        ):
+            logger.info(
+                f"Agent parked case={case_id} for a person ({terminal}); not retrying"
+            )
         elif terminal in _DELIBERATE_STOP_CODES:
             # The agent stopped at a deterministic processing limit. Retrying can
             # replay already-completed tool side effects, so send it straight to a
@@ -517,6 +531,8 @@ def handler(event, context):
                     f"Case {case_id} could NOT be parked for manual review after "
                     f"{receive_count} failures; it stays in its previous status"
                 )
+        else:
+            _retry_soon(record, receive_count)
         return {"batchItemFailures": [{"itemIdentifier": msg_id}]}
 
     return {}
@@ -733,17 +749,11 @@ def _approved_write(
     ]
     index, entry = decisions[-1] if decisions else (-1, {})
     digest = entry.get("approved_write")
-    try:
-        at = datetime.fromisoformat(str(entry.get("timestamp"))).timestamp()
-    except ValueError:
-        at = None
-    # A small negative age is clock skew between this function and the route.
     if (
         entry.get("action") != "human_approved"
         or not entry.get("actor")
         or not isinstance(digest, str)
-        or at is None
-        or not -60 <= now - at <= _APPROVAL_MAX_AGE_SECONDS
+        or not _recent(entry, now)
     ):
         logger.warning(f"Run for {case_id} claims an approval the case does not record")
         return None
@@ -771,7 +781,13 @@ def _approved_write(
         for f in write.get("fields") or []
         if isinstance(f, dict) and f.get("name")
     }
-    approvals = approvals_of(item.get("action_log"), digest)
+    # Every approval that counts must be recent, not only the newest: else a weeks-old
+    # first approval and a fresh second would release a write above the dual limit.
+    approvals = [
+        (i, e)
+        for i, e in approvals_of(item.get("action_log"), digest)
+        if _recent(e, now)
+    ]
     approvers = sorted({str(e["actor"]) for _, e in approvals if e.get("actor")})
     return (
         {
@@ -784,6 +800,16 @@ def _approved_write(
         [i for i, _ in approvals] or [index],
         approvers,
     )
+
+
+def _recent(entry: dict, now: int) -> bool:
+    """Was this decision made within `_APPROVAL_MAX_AGE_SECONDS`? A small negative age
+    is clock skew between this function and the route; an unreadable time is not."""
+    try:
+        at = datetime.fromisoformat(str(entry.get("timestamp"))).timestamp()
+    except ValueError:
+        return False
+    return -60 <= now - at <= _APPROVAL_MAX_AGE_SECONDS
 
 
 def _consume_approval(case_id: str, index: int, run_id: str) -> bool:
@@ -1096,6 +1122,29 @@ def _stop_orphaned_session(agent_arn: str, session_id: str, run_id: str) -> None
         )
 
 
+#: How long a failed attempt waits before its retry, per attempt so far. The queue's
+#: visibility timeout (16 minutes, above this Lambda's own) is for a run still in flight;
+#: a run that already failed would otherwise sit in `processing` that long between tries,
+#: and a case that fails every time took most of an hour to reach manual review.
+RETRY_BACKOFF_SECONDS = 60
+
+
+def _retry_soon(record: dict, receive_count: int) -> None:
+    """Make a failed delivery visible again after a short backoff, not the full timeout.
+
+    Best effort: if it fails, the message keeps the queue's own timeout.
+    """
+    try:
+        *_, account, name = record["eventSourceARN"].split(":")
+        sqs.change_message_visibility(
+            QueueUrl=f"{sqs.meta.endpoint_url}/{account}/{name}",
+            ReceiptHandle=record["receiptHandle"],
+            VisibilityTimeout=RETRY_BACKOFF_SECONDS * receive_count,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning(f"Could not shorten the retry wait: {type(error).__name__}")
+
+
 def _run_deadline(context) -> float:
     """A monotonic deadline for the whole run, derived from the Lambda's own budget.
 
@@ -1135,7 +1184,10 @@ def _note_terminal(line: str, seen: set[str]) -> None:
     kind = event.get("type")
     if kind in ("RUN_ERROR", "RUN_FINISHED"):
         seen.add(kind)
-    if kind == "RUN_ERROR" and event.get("code") in _DELIBERATE_STOP_CODES:
+    if kind == "RUN_ERROR" and event.get("code") in (
+        *_DELIBERATE_STOP_CODES,
+        *_PARKED_BY_AGENT_CODES,
+    ):
         seen.add(event["code"])
 
 
@@ -1185,7 +1237,11 @@ def _drain_stream(resp, *, deadline: float) -> tuple[int, str]:
     # A deliberate stop is a RUN_ERROR subtype, and a failure outranks a completion:
     # a stream reporting both is not a success.
     terminal = next(
-        (code for code in _DELIBERATE_STOP_CODES if code in seen),
+        (
+            code
+            for code in (*_DELIBERATE_STOP_CODES, *_PARKED_BY_AGENT_CODES)
+            if code in seen
+        ),
         "RUN_ERROR"
         if "RUN_ERROR" in seen
         else "RUN_FINISHED"

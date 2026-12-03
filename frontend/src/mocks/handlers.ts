@@ -210,6 +210,13 @@ function stopRun(slot: string): boolean {
 /** The auto-write limit this stack applies, which picks the run Process replays. */
 const autoLimit = () => limitOverrides.AUTO_WRITE_LIMIT_USD ?? doc.constants.AUTO_WRITE_LIMIT_USD
 
+/** Put the contacts back as the fixtures have them, for a test that changes one. */
+export function resetMockContacts(): void {
+  for (const k of Object.keys(packContacts)) delete packContacts[k]
+  for (const k of Object.keys(deploymentContacts)) delete deploymentContacts[k]
+  Object.assign(deploymentContacts, CONTACTS)
+}
+
 /** Put the cases and tickets back as the fixtures have them, for a test that decides one. */
 export function resetMockCases(): void {
   for (const slot of [...running.keys()]) stopRun(slot)
@@ -277,7 +284,9 @@ function stopBody() {
 }
 const stopRefused = () => (lastStop?.stands ? HttpResponse.json(stopBody(), { status: 409 }) : null)
 const packModes: Record<string, "auto" | "manual" | null> = { [PACK.id]: null }
-const contactOverrides: Record<string, string> = {}
+/** The contacts in the config table: the deployment's, and the pack's own over them. */
+const deploymentContacts: Record<string, string> = { ...CONTACTS }
+const packContacts: Record<string, string> = {}
 // Lowered so the demo cases cross both: one approval over 50,000 USD, two over 150,000.
 const limitOverrides: Record<string, number> = {
   AUTO_WRITE_LIMIT_USD: 50000,
@@ -569,14 +578,68 @@ function lint(content: string): string[] {
   if (!/^Version \d+(\.\d+)*\s*$/m.test(content))
     findings.push("Add a Version line, such as Version 1.0.")
   if (!/\bMUST\b/.test(content)) findings.push("Use RFC 2119 wording: at least one MUST.")
-  const known = new Set([
-    ...Object.keys(doc.constants),
-    ...Object.keys(CONTACTS).map(k => `CONTACT_${k.toUpperCase()}`),
-  ])
+  // Any `CONTACT_<KEY>` is a contact: citing one names it.
   for (const [, symbol] of content.matchAll(/\{\{([A-Z0-9_]+)\}\}/g)) {
-    if (!known.has(symbol)) findings.push(`{{${symbol}}} is not a rule or contact of this pack.`)
+    if (!(symbol in doc.constants) && !/^CONTACT_[A-Z][A-Z0-9_]*$/.test(symbol))
+      findings.push(`{{${symbol}}} is not a rule or contact of this pack.`)
   }
   return [...new Set(findings)]
+}
+
+/** Contact key (`ap_team`) → the process types whose SOP cites it. */
+function contactCitations(): Record<string, string[]> {
+  const cited: Record<string, string[]> = {}
+  for (const [type, key] of Object.entries(doc.process_type_to_sop).sort()) {
+    const text = sops.get(key) ?? ""
+    for (const [, k] of text.matchAll(/\{\{CONTACT_([A-Z][A-Z0-9_]*)\}\}/g)) {
+      const types = (cited[k.toLowerCase()] ??= [])
+      if (!types.includes(type)) types.push(type)
+    }
+  }
+  return cited
+}
+
+/** `effective_contacts`: the pack's own, then the deployment's, else unset. */
+function effectiveContacts(pack: Record<string, string>, cited: Record<string, unknown>) {
+  const keys = [
+    ...new Set([...Object.keys(deploymentContacts), ...Object.keys(pack), ...Object.keys(cited)]),
+  ]
+  return Object.fromEntries(
+    keys
+      .sort()
+      .map(k => [
+        `CONTACT_${k.toUpperCase()}`,
+        k in pack
+          ? { value: pack[k], kind: "contact", source: "pack" }
+          : k in deploymentContacts
+            ? { value: deploymentContacts[k], kind: "contact", source: "deployment" }
+            : { value: null, kind: "contact", source: null },
+      ])
+  )
+}
+
+/** `PUT` a `{contacts: {key: email | null}}` body into one scope: all or nothing. */
+async function writeContacts(request: Request, into: Record<string, string>) {
+  const body = (await request.json()) as { contacts?: Record<string, string | null> }
+  if (!body.contacts || typeof body.contacts !== "object")
+    return refuse(400, "`contacts` is required: {key: email, or null to unset}")
+  const errors: string[] = []
+  for (const [k, v] of Object.entries(body.contacts)) {
+    if (!/^[a-z][a-z0-9_]*$/.test(k) || k.length > 64)
+      errors.push(`Contact '${k}' must be lower snake-case, as {{CONTACT_AP_TEAM}} is ap_team`)
+    else if (v != null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim()))
+      errors.push(`Contact '${k}' must be an email address`)
+  }
+  if (errors.length)
+    return HttpResponse.json({ error: "Invalid fields", details: errors }, { status: 400 })
+  for (const [k, v] of Object.entries(body.contacts)) {
+    if (v == null) delete into[k]
+    else into[k] = v.trim()
+  }
+  return HttpResponse.json({
+    updated: Object.keys(body.contacts).length,
+    updated_by: currentRole().email,
+  })
 }
 
 function sopKey(processType: string): string | undefined {
@@ -1194,21 +1257,13 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
   }),
   http.get(`${API}/deployment/settings`, () => {
     if (!seesPack(currentRole(), ENTITLEMENT_GROUPS)) return forbidden("Not entitled to any pack")
-    const keys = [...new Set([...Object.keys(CONTACTS), ...Object.keys(contactOverrides)])].sort()
+    // One pack in mock mode, so a key its SOPs cite is cited by it.
+    const cited = Object.fromEntries(Object.keys(contactCitations()).map(k => [k, [PACK.id]]))
     return HttpResponse.json({
       contacts: {
-        defaults: CONTACTS,
-        overrides: contactOverrides,
-        effective: Object.fromEntries(
-          keys.map(k => [
-            `CONTACT_${k.toUpperCase()}`,
-            {
-              value: contactOverrides[k] ?? CONTACTS[k] ?? null,
-              kind: "contact",
-              source: k in contactOverrides ? "stack contact override" : "platform.yaml",
-            },
-          ])
-        ),
+        values: deploymentContacts,
+        cited_by: cited,
+        effective: effectiveContacts({}, cited),
       },
       deployment: {
         mode: "workshop",
@@ -1219,21 +1274,14 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
       },
       access: {
         may_create_pack: currentRole().canAuthor && !promotionOnly(),
-        may_edit_contacts: currentRole().canAuthor,
+        may_edit_contacts: isAdmin(),
       },
       last_stop: lastStop,
     })
   }),
   http.put(`${API}/deployment/settings`, async ({ request }) => {
-    if (!currentRole().canAuthor) return forbidden("Changing contacts needs the authors group")
-    const body = (await request.json()) as { contacts?: Record<string, string | null> }
-    let updated = 0
-    for (const [k, v] of Object.entries(body.contacts ?? {})) {
-      if (v == null) delete contactOverrides[k]
-      else contactOverrides[k] = v
-      updated++
-    }
-    return HttpResponse.json({ updated, updated_by: currentRole().email })
+    if (!isAdmin()) return forbidden("This needs a Business Operations administrator")
+    return writeContacts(request, deploymentContacts)
   }),
 
   // registry and packs --------------------------------------------------------------------
@@ -1484,6 +1532,36 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
         : null,
       ...snapshotOf(n),
     })
+  }),
+
+  // contacts ------------------------------------------------------------------------------
+  http.get(`${API}/packs/:packId/contacts`, ({ params }) => {
+    const refused = packRefusal(params.packId)
+    if (refused) return refused
+    const cited = contactCitations()
+    const effective = effectiveContacts(packContacts, cited)
+    return HttpResponse.json({
+      pack_id: PACK.id,
+      contacts: Object.fromEntries(
+        Object.entries(effective).map(([s, row]) => [
+          s,
+          {
+            ...row,
+            cited_by: cited[s.replace(/^CONTACT_/, "").toLowerCase()] ?? [],
+            deployment_value: deploymentContacts[s.replace(/^CONTACT_/, "").toLowerCase()] ?? null,
+          },
+        ])
+      ),
+      // The pack's authors, in any stack, as for a lowered limit.
+      may_edit: currentRole().canAuthor,
+    })
+  }),
+  http.put(`${API}/packs/:packId/contacts`, async ({ params, request }) => {
+    const refused = packRefusal(params.packId)
+    if (refused) return refused
+    if (!currentRole().canAuthor)
+      return forbidden(`You are not authorized to change the contacts of '${PACK.id}'`)
+    return writeContacts(request, packContacts)
   }),
 
   // controls and trigger mode -----------------------------------------------------------------

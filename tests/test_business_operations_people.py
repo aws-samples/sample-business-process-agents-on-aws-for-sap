@@ -308,10 +308,12 @@ def test_put_base_prompt_and_set_rule_values_are_content_edits(stack):
         "set_rule_values",
         pack_id="finance_ops",
         based_on=base,
-        values={"PRICE_VARIANCE_PCT": 3},
+        values={"MISSING_GR_ESCALATION_DAYS": 4},
     )
     assert rule["status"] == 200, rule
-    assert stack.aws.invokes[-1]["pack"] == {"constants": {"PRICE_VARIANCE_PCT": 3}}
+    assert stack.aws.invokes[-1]["pack"] == {
+        "constants": {"MISSING_GR_ESCALATION_DAYS": 4}
+    }
 
 
 def test_create_pack_carries_its_door(stack):

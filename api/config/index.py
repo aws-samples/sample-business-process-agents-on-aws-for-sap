@@ -4,14 +4,15 @@
 
     GET     /registry                      the packs the caller may see
     GET PUT /deployment/settings           contacts, and where the deployment runs
+    GET PUT /packs/{pack_id}/contacts      the pack's contacts, over the deployment's
     GET     /packs/{pack_id}/rules         the pack's rule values
     GET PUT /packs/{pack_id}/controls      its limits (PUT lowers them), approvers and
                                            write checks
 
 **One home per value.** A *rule* constant (a tolerance, an escalation age) is the
 pack's content: edited in development with `PATCH /packs/{pack_id}` and promoted by
-bundle, so `/rules` only reads it. A *contact* is the stack's: `platform.yaml`, then an
-override here. A *limit* (`pack_tiers.LIMIT_SYMBOLS`) is the pack's ceiling, which
+bundle, so `/rules` only reads it. A *contact* is the stack's, a row here: the pack's own,
+else the deployment's. A *limit* (`pack_tiers.LIMIT_SYMBOLS`) is the pack's ceiling, which
 `PUT /packs/{pack_id}/controls` may lower and never raise, in any stack. Each answer says
 which kind a symbol is and where its effective value comes from. Approvers and write
 checks are pack structure, read on `/controls` and changed with `PATCH`.
@@ -22,10 +23,9 @@ literal placeholder, and a fat-fingered limit changes which invoices
 auto-post. Writes are allowlisted by symbol and range-checked, and a request
 carrying any invalid field is rejected whole rather than written in part.
 
-Contact defaults come from CONTACTS_JSON, which the stack renders from the use case's
-`contacts` setting in platform.yaml. The constants come from the published registry —
-the same packs the agent resolves. The table holds only overrides, so a fresh deploy
-with zero rows behaves exactly as it did before this API existed.
+Contacts live only in the table, so a fresh deploy has none: a case whose procedure cites
+one is held until someone sets it. The constants come from the published registry, the same
+packs the agent resolves, and the table holds only their lowered limits.
 
 `GET /registry` lives here because this is the Lambda that reads the pack corpus to
 answer the rest. It is scoped to what the caller may see, and it omits `base_prompt` —
@@ -36,7 +36,6 @@ mode with every system's role in `GET /deployment/settings`, behind sign-in
 (`system_roles.py`).
 """
 
-import json
 import logging
 import os
 import re
@@ -78,6 +77,7 @@ _PACK_ID = re.compile(PACK_ID_PATTERN)
 
 CONTACT_NS = "contact"
 CONSTANT_NS_PREFIX = "constant#"
+_CONTACT_KEY = config_overrides.CONTACT_KEY_RE
 
 #: Shared 403 body for an unauthorized config write.
 _FORBIDDEN_AUTHOR = {
@@ -85,19 +85,9 @@ _FORBIDDEN_AUTHOR = {
 }
 
 # Contacts are notification targets, so a value that is not an address is a
-# defect the agent cannot recover from. Deliberately loose on the local part and
-# strict on the shape — this rejects typos, it is not an RFC 5322 parser.
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$")
+# defect the agent cannot recover from.
+_EMAIL_RE = config_overrides.CONTACT_EMAIL_RE
 _MAX_VALUE_LEN = 254
-
-
-def _defaults() -> tuple[dict, dict]:
-    """(contacts, {pack_id: {SYMBOL: value}}) as declared by the deployment.
-
-    Contacts are a deploy-time value; the constants allowlist is whatever is
-    published, so a pack that went live an hour ago is tunable now.
-    """
-    return json.loads(os.environ.get("CONTACTS_JSON", "{}")), registry.constants()
 
 
 def _overrides() -> list[dict]:
@@ -127,9 +117,14 @@ def _actor(event: dict) -> str:
     return caller_identity(event).display or "unknown"
 
 
-def _validate_contact(key: str, value, allowed: dict) -> str | None:
-    if key not in allowed:
-        return f"Unknown contact {key!r}. Known: {sorted(allowed)}"
+def _validate_contact(key: str, value) -> str | None:
+    """Any lower snake-case key: a procedure names a contact by citing it, so nothing
+    registers one first."""
+    if not isinstance(key, str) or len(key) > 64 or not _CONTACT_KEY.fullmatch(key):
+        return (
+            f"Contact {key!r} must be lower snake-case, as {{{{CONTACT_AP_TEAM}}}} is "
+            "ap_team"
+        )
     if not isinstance(value, str) or not _EMAIL_RE.match(value.strip()):
         return f"Contact {key!r} must be an email address"
     if len(value.strip()) > _MAX_VALUE_LEN:
@@ -170,18 +165,16 @@ def _validate_constant(skill: str, symbol: str, value, allowed: dict) -> str | N
     return None
 
 
-def _plan_contacts(body: dict, contacts: dict) -> tuple[list, list]:
-    """Return (writes, errors). A write is (namespace, key, value-or-None)."""
+def _plan_contacts(body: dict, namespace: str) -> tuple[list, list]:
+    """Return (writes, errors). A write is (namespace, key, value-or-None); None
+    deletes the row, which unsets the contact (a pack's falls back to the deployment's)."""
     writes, errors = [], []
     for key, value in (field(body, "contacts", dict) or {}).items():
-        if value is None:
-            writes.append((CONTACT_NS, key, None))
-            continue
-        error = _validate_contact(key, value, contacts)
+        error = _validate_contact(key, "x@x.x" if value is None else value)
         if error:
             errors.append(error)
         else:
-            writes.append((CONTACT_NS, key, value.strip()))
+            writes.append((namespace, key, None if value is None else value.strip()))
     return writes, errors
 
 
@@ -267,14 +260,6 @@ def _registry(event: dict) -> dict:
     return respond(200, {"packs": rows}, event)
 
 
-def _contact_overrides() -> dict:
-    return {
-        item["config_key"]: item["value"]
-        for item in _overrides()
-        if item["namespace"] == CONTACT_NS
-    }
-
-
 def _limit_overrides(pack_id: str) -> dict:
     """This stack's rows for one pack's constants, as stored (a rule row left by an
     older release included, which `effective_constants` ignores)."""
@@ -309,26 +294,50 @@ def _last_stop() -> dict | None:
     return record
 
 
+def _cited(pack_id: str) -> dict:
+    """`{key: [process types]}`: which of the active version's procedures cite each
+    contact, or {} before the pack has a stored version."""
+    bucket = os.environ.get("REGISTRY_BUCKET", "")
+    active = pack_status.pointer(s3, bucket, pack_id)
+    cited = pack_status.active_citations(s3, bucket, pack_id, active) or {}
+    return {
+        s.removeprefix("CONTACT_").lower(): types
+        for s, types in cited.items()
+        if s.startswith("CONTACT_")
+    }
+
+
+def _write_contacts(event: dict, namespace: str) -> dict:
+    body = json_body(event)
+    if field(body, "contacts", dict) is None:
+        raise HttpError(400, "`contacts` is required: {key: email, or null to unset}")
+    writes, errors = _plan_contacts(body, namespace)
+    if errors:
+        raise HttpError(400, "Invalid fields", details=errors)
+    return respond(200, _transact(event, writes), event)
+
+
 def _settings(event: dict, method: str) -> dict:
-    """`/deployment/settings`: the contacts, defaults and overrides apart, and where the
-    deployment runs. Scoped as `/registry` is: only to a caller entitled to some pack."""
+    """`/deployment/settings`: the deployment's contacts, which packs cite each, and where
+    the deployment runs. Scoped as `/registry` is: only to a caller entitled to some pack."""
     caller = CallerEntitlement.resolve(event)
-    contacts, _ = _defaults()
+    groups = caller_groups(event)
     if method == "GET":
         if not caller.visible_packs:
             return respond(403, {"error": "Not entitled to any pack"}, event)
-        overrides = _contact_overrides()
+        values = config_overrides.contact_rows()[0]
+        # Only the packs this caller sees, so a citation names no pack it may not.
+        cited: dict[str, list[str]] = {}
+        for pack_id in sorted(p for p in registry.packs() if caller.may_see(p)):
+            for key in _cited(pack_id):
+                cited.setdefault(key, []).append(pack_id)
         return respond(
             200,
             {
-                # Apart, not pre-merged: the UI says "this differs from what was
-                # deployed", and a merged map cannot.
                 "contacts": {
-                    "defaults": contacts,
-                    "overrides": overrides,
-                    "effective": config_overrides.effective_contacts(
-                        contacts, overrides
-                    ),
+                    "values": values,
+                    "cited_by": cited,
+                    "effective": config_overrides.effective_contacts(values, {}, cited),
                 },
                 "deployment": system_roles.deployment(pack_access.ROLE),
                 # The last emergency stop (`api/stop`), or None before any.
@@ -336,26 +345,55 @@ def _settings(event: dict, method: str) -> dict:
                 # What the caller may do across the deployment, by the rules the
                 # write routes decide with.
                 "access": {
-                    "may_create_pack": pack_access.may_create_pack(
-                        caller_groups(event)
-                    ),
-                    "may_edit_contacts": pack_access.may_edit_contacts(caller),
+                    "may_create_pack": pack_access.may_create_pack(groups),
+                    "may_edit_contacts": pack_access.may_edit_contacts(groups),
                 },
             },
             event,
         )
     if method == "PUT":
-        body = json_body(event)
-        # Contacts are deployment-wide, so the author floor alone gates them. Closed by
-        # default: with no floor every write is refused.
-        if not pack_access.may_edit_contacts(caller):
+        # Every pack falls back to these, so the admins group alone sets them. Closed
+        # when the group is unset.
+        if not pack_access.may_edit_contacts(groups):
             return respond(403, _FORBIDDEN_AUTHOR, event)
-        if field(body, "contacts", dict) is None:
-            raise HttpError(400, "`contacts` is required")
-        writes, errors = _plan_contacts(body, contacts)
-        if errors:
-            raise HttpError(400, "Invalid fields", details=errors)
-        return respond(200, _transact(event, writes), event)
+        return _write_contacts(event, CONTACT_NS)
+    return respond(405, {"error": "Method not allowed"}, event)
+
+
+def _pack_contacts(event: dict, method: str) -> dict:
+    """`/packs/{pack_id}/contacts`: each contact the pack's procedures cite or that is
+    set, resolved pack then deployment, with which procedures cite it."""
+    pack_id, _document, caller = _pack(event)
+    may_edit = pack_access.may_edit_pack_contacts(caller, pack_id)
+    if method == "GET":
+        deployment, pack = config_overrides.contact_rows(pack_id)
+        cited = _cited(pack_id)
+        effective = config_overrides.effective_contacts(deployment, pack, cited)
+        return respond(
+            200,
+            {
+                "pack_id": pack_id,
+                "contacts": {
+                    s: {
+                        **row,
+                        "cited_by": cited.get(
+                            key := s.removeprefix("CONTACT_").lower(), []
+                        ),
+                        # What clearing the pack's own value falls back to.
+                        "deployment_value": deployment.get(key),
+                    }
+                    for s, row in effective.items()
+                },
+                "may_edit": may_edit,
+            },
+            event,
+        )
+    if method == "PUT":
+        if not may_edit:
+            raise HttpError(
+                403, f"You are not authorized to change the contacts of {pack_id!r}"
+            )
+        return _write_contacts(event, config_overrides.pack_contact_namespace(pack_id))
     return respond(405, {"error": "Method not allowed"}, event)
 
 
@@ -472,4 +510,6 @@ def handler(event):
         return _rules(event)
     if resource.endswith("/controls"):
         return _controls(event, method)
+    if resource.endswith("/contacts"):
+        return _pack_contacts(event, method)
     return respond(405, {"error": "Method not allowed"}, event)

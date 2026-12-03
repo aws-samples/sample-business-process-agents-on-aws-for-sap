@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Security
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 The model has no authority of its own. What it may do is decided outside it: by the run checks,
 by Cedar, by the tool Lambdas and by a person's approval. This page says what each one refuses.
@@ -102,7 +102,7 @@ stack.
   way the server does, or with the flow that the system's `unattended` block names. That block
   exists because these functions have no person behind them, so `obo` cannot sign them in. An
   `obo` system without the block cannot be called directly
-  ([Unattended sign-in](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/reference/sign-in.md#unattended-sign-in)).
+  ([Unattended sign-in](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/reference/sign-in.md#unattended-sign-in)).
 
 ## Cedar on the shared Gateway
 
@@ -231,8 +231,9 @@ the trigger-mode parameter.
 
 Every route needs `business-operations-users`. The other groups add these rights:
 
-- `-admins`: change the trigger mode, and set and clear the emergency stop.
-- `-authors`: author packs and procedures, and change contacts and rule values.
+- `-admins`: change the trigger mode and the deployment's contacts, and set and clear the
+  emergency stop.
+- `-authors`: author packs and procedures, and change rule values and a pack's own contacts.
 - `-limit-owners`: lower a pack's write limits in this stack.
 - `-case-workers`: start the agent on a case to work it (**Process** on a case, and
   **Start *n* runs** on **Cases**).

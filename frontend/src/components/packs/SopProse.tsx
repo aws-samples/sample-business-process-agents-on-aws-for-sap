@@ -119,7 +119,8 @@ export function parseSop(text: string): ParsedSop {
   return { version, sections }
 }
 
-export type Resolve = (symbol: string) => { value: string; note?: string } | null
+/** `unset`: a contact nobody set, shown as a gap rather than as an address. */
+export type Resolve = (symbol: string) => { value: string; note?: string; unset?: boolean } | null
 
 /** Text with `{{SYMBOL}}` resolved, and `code` spans in mono. */
 function Inline({ text, resolve }: { text: string; resolve: Resolve }) {
@@ -133,7 +134,15 @@ function Inline({ text, resolve }: { text: string; resolve: Resolve }) {
           return (
             <Tooltip key={i}>
               <TooltipTrigger
-                render={<span className="rounded-md bg-muted px-1 font-medium text-foreground" />}
+                render={
+                  <span
+                    className={
+                      hit?.unset
+                        ? "rounded-md bg-danger-wash px-1 font-medium text-danger-ink"
+                        : "rounded-md bg-muted px-1 font-medium text-foreground"
+                    }
+                  />
+                }
               >
                 {hit?.value ?? sym[1]}
               </TooltipTrigger>

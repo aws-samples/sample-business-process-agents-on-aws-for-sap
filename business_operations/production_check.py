@@ -3,7 +3,8 @@
 """`ops.py production-check`: a read-only list of what stands between this deployment
 and production, one row per control, each naming its fix.
 
-Reads platform.yaml (and, unless offline, EventBridge); writes nothing. A FAIL row
+Reads platform.yaml (and, unless offline, EventBridge and each pack's status); writes
+nothing. A FAIL row
 makes the verb exit 1. A WARN row is a known gap that does not block release, or one
 that cannot be read. Row ids in brackets are the threat model's
 (`docs/reference/threat-model.md`, the SAP layer's for `SAP-`).
@@ -15,7 +16,6 @@ import copy
 from typing import NamedTuple
 
 from business_operations import config as uc_config
-from business_operations import packs
 from business_operations.audit_alerts import TRIGGER_MODE_PATH
 from business_operations.names import NAME
 from infra_utils.use_case_context import UseCaseContext
@@ -238,30 +238,6 @@ def config_rows(raw: dict) -> list[Row]:
             )
         )
 
-    missing = packs.unconfigured_contacts(uc)
-    placeholder = sorted(k for k, v in uc.contacts.items() if _is_example_domain(v))
-    if missing:
-        rows.append(
-            Row(
-                FAIL,
-                "contacts",
-                f"the SOPs cite {', '.join(missing)}, which contacts leaves unset: the "
-                "agent reads those placeholders verbatim",
-                f"set use_cases.{NAME}.contacts.<name> for each (minutes)",
-            )
-        )
-    elif placeholder:
-        rows.append(
-            Row(
-                WARN,
-                "contacts",
-                f"{', '.join(placeholder)} point at example.com",
-                "replace them with monitored addresses (minutes)",
-            )
-        )
-    else:
-        rows.append(Row(PASS, "contacts", f"{len(uc.contacts)} set"))
-
     rows.append(
         Row(
             WARN,
@@ -309,6 +285,40 @@ def audit_alarm_row(region: str | None, parameter: str) -> Row:
         "deploy this use case's main stack (minutes); the trigger-mode rule fires only "
         "while a trail logs management events in this Region",
     )
+
+
+def contacts_row(packs_status: list[dict]) -> Row:
+    """FAIL on a contact a pack's procedures cite that nobody set, since its cases are
+    held; WARN on one at example.com. `packs_status` is the composer's `status` rows."""
+    unset, example = {}, set()
+    for row in packs_status:
+        for symbol, v in (row.get("values") or {}).items():
+            if v.get("kind") != "contact":
+                continue
+            key = symbol.removeprefix("CONTACT_").lower()
+            if v.get("source") is None:
+                unset.setdefault(row["pack_id"], []).append(key)
+            elif _is_example_domain(str(v.get("value") or "")):
+                example.add(key)
+    if unset:
+        return Row(
+            FAIL,
+            "contacts",
+            "unset, so the cases that cite them are held: "
+            + "; ".join(
+                f"{p}: {', '.join(sorted(k))}" for p, k in sorted(unset.items())
+            ),
+            "set each on the pack's Overview or in Deployment settings, or with "
+            "`ops.py contacts set <key>=<email>` (minutes)",
+        )
+    if example:
+        return Row(
+            WARN,
+            "contacts",
+            f"{', '.join(sorted(example))} point at example.com",
+            "replace them with monitored addresses (minutes)",
+        )
+    return Row(PASS, "contacts", "every contact a procedure cites is set")
 
 
 def report(rows: list[Row]) -> int:

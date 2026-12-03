@@ -39,9 +39,14 @@ names the approved change. You confirm that the hash production imports is the h
 
 - Both stacks run the same code level. A bundle names the registry schema it targets, and an
   older stack refuses it. Deploy the code first, and the packs after.
-- The target has every SAP system key, tool, model tier, group and contact in the bundle's
-  `requires`. Create a missing group with `ops add-group business-operations-<name>`; the import
-  never creates one. Add a missing contact to that stack's `platform.yaml`.
+- The target has every SAP system key, tool, model tier and group in the bundle's `requires`.
+  Create a missing group with `ops add-group business-operations-<name>`; the import never
+  creates one.
+- A contact that the bundle's procedures cite and the target has not set is a warning, not a
+  refusal. Contacts are never in a bundle. Set it in the target with
+  `PLATFORM_CONFIG=<target> ops contacts set <key>=<email> [--pack <pack_id>]`, or ask an admin
+  (Deployment settings) or the pack's authors (its Overview). Until then, a case whose procedure
+  cites it is held for a person.
 
 ## 1. Export from development
 
@@ -69,7 +74,7 @@ import changes. It refuses:
   skipped. The `base` is the published version before this one (`previous` for a bundle
   exported before published versions existed). This check makes sure an import never replaces a
   version that the bundle did not start from;
-- a group, tool, model tier or contact that the target does not have;
+- a group, tool or model tier that the target does not have;
 - a procedure that cites a constant the pack does not declare, or a process type that another
   pack owns;
 - outside development, a missing change reference (at most 128 characters).

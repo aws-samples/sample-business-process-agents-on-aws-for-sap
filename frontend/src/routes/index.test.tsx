@@ -101,6 +101,29 @@ describe("AppRoutes", () => {
     expect(await screen.findByText("tickets-stub")).toBeTruthy()
   })
 
+  it("holds a cold load of /tickets until the config says whether ticketing is on", async () => {
+    // Before the config loads, the catch-all would send /tickets to Cases; with
+    // ticketing on, the page then has to be the one the link named.
+    vi.mocked(useDemoFeatures).mockReturnValue({ ticketing: false, known: false })
+    const view = renderAt("/tickets")
+    expect(screen.getByLabelText("location").textContent).toBe("/tickets")
+    expect(screen.queryByText("cases-stub")).toBeNull()
+
+    vi.mocked(useDemoFeatures).mockReturnValue({ ticketing: true, known: true })
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/tickets"]}>
+          <TooltipProvider>
+            <AppRoutes />
+            <Where />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText("tickets-stub")).toBeTruthy()
+    expect(screen.getByLabelText("location").textContent).toBe("/tickets")
+  })
+
   it("wraps every route in the sidebar and the header", async () => {
     renderAt("/deployment")
     expect(await screen.findByText("sidebar-stub")).toBeTruthy()

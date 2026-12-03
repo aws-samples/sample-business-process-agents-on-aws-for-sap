@@ -11,8 +11,8 @@ Every path that gives procedure text to the model replaces the symbol the same w
 
 | Kind | Examples | Where it is kept | Who changes it |
 |---|---|---|---|
-| Rule | `PRICE_VARIANCE_PCT`, `MISSING_GR_ESCALATION_DAYS` | The pack only: versioned, and moved by bundle | The pack's authors with its `constant_groups`, as a content edit in development |
-| Contact | `{{CONTACT_AP_TEAM}}` | The stack only: `use_cases.business-operations.contacts` in `platform.yaml`, then `PUT /deployment/settings` | Operators, per stack |
+| Rule | `PRICE_VARIANCE_PCT`, `MISSING_GR_ESCALATION_DAYS` | The pack only: versioned, and moved by bundle | The pack's authors with its `constant_groups`, as a content edit in development. A rule one of the pack's `write_guards` reads (`PRICE_VARIANCE_PCT` in `finance_ops`) needs a pack admin |
+| Contact | `{{CONTACT_AP_TEAM}}` | The stack only, in its config table: the deployment's (`PUT /deployment/settings`), and a pack's own, which wins (`PUT /packs/{pack_id}/contacts`). Never in the pack | Operators (`business-operations-admins`) for the deployment's, the pack's authors for the pack's, per stack |
 | Limit | `AUTO_WRITE_LIMIT_USD`, `DUAL_APPROVAL_LIMIT_USD` | An upper limit in the pack, and a per-stack value that may only be lower | Pack admins set the upper limit. Operators lower it per stack through `PUT /packs/{pack_id}/controls` |
 
 ## Stack overrides
@@ -23,9 +23,10 @@ the pack's value. A later version can lower the pack's limit below an existing o
 override is then ignored: the run checks, the approval routes and the prompt all use the lower of
 the two values. Null deletes an override of any declared constant.
 
-These show each symbol's value in this stack, and its source: `GET /packs/{pack_id}/rules` and
-`/controls`, `ops pack status <pack_id>` and the console. The source is one of `pack v7`,
-`stack override (lowered from 100000)`, `platform.yaml` or `stack contact override`.
+These show each symbol's value in this stack, and its source: `GET /packs/{pack_id}/rules`,
+`/controls` and `/contacts`, `ops pack status <pack_id>` and the console. A constant's source is
+`pack v7` or `stack override (lowered from 100000)`. A contact's source is `pack`, `deployment` or
+`unset` (`GET /packs/{pack_id}/contacts` gives null for unset).
 
 - A constant also has `guarded_by`: the write guards that the pack enables and that read the
   constant ([Guarded rules](#guarded-rules)).

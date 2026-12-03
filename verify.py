@@ -271,6 +271,7 @@ def main() -> int:
     sap += retention_check(ssm, project, env, region)
     sap += people_check(token, ssm, project, env, region)
     packs = packs_check(ssm, project, env, region)
+    packs += contacts_note()
     runtime_check(token, ssm, project, env, region)
     print(
         f"OK: reader lists {len(names)} tool(s); the run checks refused {read} with no "
@@ -362,7 +363,8 @@ def sop_check(gateway_url, token, header, names, ssm, project, env) -> str:
         return f"; load_sop answered {process_type} with its versioned SOP"
     probe = {"name": search, "arguments": {"query": "tolerance", "pack_id": pack}}
     # Constants are always declared, so one left raw means the hit skipped the
-    # substitution load_sop applies. An unset contact stays raw by design.
+    # substitution load_sop applies. An unset contact stays raw by design (a case
+    # that cites one is held before the model runs).
     hit = _text(mcp(gateway_url, token, "tools/call", probe, header))
     found = re.findall(r"\{\{([A-Z][A-Z0-9_]*)\}\}", hit)
     raw = sorted({s for s in found if not s.startswith("CONTACT_")})
@@ -902,6 +904,28 @@ def alarms_check(ssm, project, env, region) -> str:
     )
 
 
+def retrieval_held(statement: dict) -> bool:
+    """Both Memory namespace keys are held to this use case's own actors.
+
+    The API takes one of the two keys, and each must end at the actor `uc-<name>:`
+    with no wildcard before it. The namespace above the actor is the platform's
+    (stacks/memory_stack.py), so it is not checked here.
+    """
+    condition = statement.get("Condition") or {}
+    held = {
+        **condition.get("StringLike", {}),
+        **condition.get("StringLikeIfExists", {}),
+    }
+    tail = f"/uc-{NAME}:*"
+    return all(
+        isinstance(value := held.get(key), str)
+        and value.startswith("/")
+        and value.endswith(tail)
+        and not any(c in value[: -len(tail)] for c in "*?")
+        for key in ("bedrock-agentcore:namespace", "bedrock-agentcore:namespacePath")
+    )
+
+
 def isolation_check(ssm, project, env, region) -> str:
     """The run channel checks subscribes; the Gateway role and Memory stay this deployment's.
 
@@ -949,7 +973,7 @@ def isolation_check(ssm, project, env, region) -> str:
     # Retrieval carries the namespace, not the actor id, so it is held there.
     if any(
         "bedrock-agentcore:RetrieveMemoryRecords" in json.dumps(st.get("Action"))
-        and f"/actors/uc-{NAME}:*" not in json.dumps(st.get("Condition"))
+        and not retrieval_held(st)
         for st in policy
     ):
         sys.exit("FAIL: the agent runtime may retrieve Memory records outside its own")
@@ -1105,6 +1129,21 @@ def packs_check(ssm, project, env, region) -> str:
         f"; {len(published['packs'])} pack(s) published with all {len(keys)} SOP(s), "
         + ", ".join(f"{p}@{v}" for p, v in sorted(versions.items()))
     )
+
+
+def contacts_note() -> str:
+    """The contacts the packs' procedures cite and nobody set. Reported, never failed:
+    a new stack has none until someone sets them, and `production-check` is the gate."""
+    from business_operations import bundle_ops
+    from business_operations.production_check import FAIL, contacts_row
+
+    try:
+        row = contacts_row(bundle_ops._invoke({"verb": "status"})["packs"])
+    except Exception as e:  # noqa: BLE001 - the composer's status is checked elsewhere
+        return f"; contacts unread ({type(e).__name__})"
+    if row.status == FAIL:
+        return f"; contacts {row.detail}"
+    return f"; {row.detail}"
 
 
 def _exists(s3, bucket: str, key: str) -> bool:

@@ -34,7 +34,7 @@ or the use case's folder from the repository.
 
    With runtimes in a VPC, the networking stack can fail to delete for up to about 8 hours, until
    AgentCore's network interfaces are removed. Run the destroy again after that
-   ([Runtimes in a VPC](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/PLATFORM_GUIDE.md#runtimes-in-a-vpc-enable_networking)).
+   ([Runtimes in a VPC](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/PLATFORM_GUIDE.md#runtimes-in-a-vpc-enable_networking)).
 4. **Delete what the destroy does not own:**
    - each SAP system's secret (`secret_name` under `layers.sap.systems`), which you created with
      `layer run sap secrets`;
@@ -45,7 +45,7 @@ or the use case's folder from the repository.
      its log groups itself, so no stack owns them.
 5. **On the SAP side**, ask your SAP team to remove what they set up for it: the service user and
    its roles, any service activated only for this, and, if SAP was sending events, the sender
-   ([SAP setup](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/sap-setup.md)).
+   ([SAP setup](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/sap-setup.md)).
 
 ### Resources a production destroy retains
 
@@ -99,7 +99,7 @@ this order and keep the key for last:
 
 ## Use case removal
 
-Follow [Use case removal](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/USE_CASE_REMOVAL.md). The platform, the SAP layer
+Follow [Use case removal](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/USE_CASE_REMOVAL.md). The platform, the SAP layer
 and the other use cases keep running. This section adds what is specific to this use case.
 
 **Before the destroy.** Close every console tab, as for the whole deployment. Under production,
@@ -128,7 +128,7 @@ console, so all of these go with them.
 
 | Entry | Note |
 |---|---|
-| `use_cases.business-operations` | Its settings: contacts, test data, promotion, people tools |
+| `use_cases.business-operations` | Its settings: test data, promotion, people tools |
 | `layers.sap.access.business-operations` | The operator's grant. Keep `layers.sap.systems`: the systems belong to the SAP layer, and another use case may read them |
 | `use-cases/business-operations/business_operations_check` under `gateway.interceptor_extensions` | Keep `layers/sap/sap_check` while any SAP use case is on |
 | `business-operations-sops___load_sop` and `business-operations-knowledge___search_sap_sops` under `security.egress_unscanned_responses` | Delete the key when nothing is left under it |
@@ -166,7 +166,7 @@ Then:
   uses it. A new deployment of this use case with the same `project` and `environment` fails
   until the ECR repository is gone.
 - In either mode, delete the log groups that came back after the destroy
-  ([Retained data](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/USE_CASE_REMOVAL.md#retained-data)). They do not block
+  ([Retained data](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/USE_CASE_REMOVAL.md#retained-data)). They do not block
   turning this use case on again.
 - Packs and SOPs live in the retained buckets and tables, so retiring them first is not needed.
   The SAP documents that `ops seed` posted stay in SAP.
@@ -180,7 +180,7 @@ Then:
 - Ask the SAP team to remove what only this use case needed: the write authorizations of the
   SAP layer's service user (no other shipped use case writes), and the event sender if SAP sent
   events (`senders`, `ingest`). Keep the service user and the secret while another use case
-  reads the system ([SAP setup](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/sap-setup.md)).
+  reads the system ([SAP setup](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/sap-setup.md)).
 
 ## Repository removal
 
@@ -195,4 +195,4 @@ documentation keeps no link to it:
 It deletes the folder and the links to its skills, and removes it from the platform's entry
 pages. It changes no deployment, and it refuses while `platform.yaml` still names the use case,
 such as in its `layers.sap.access` row
-([Removing a use case from the repository](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/CONTRIBUTING_USE_CASES.md#removing-a-use-case-from-the-repository)).
+([Removing a use case from the repository](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/CONTRIBUTING_USE_CASES.md#removing-a-use-case-from-the-repository)).

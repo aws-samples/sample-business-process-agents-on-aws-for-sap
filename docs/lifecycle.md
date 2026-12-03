@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Case lifecycle
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 This page follows one SAP exception, from the moment it is true in SAP to the moment a person
 agrees with what to do about it. [Architecture](architecture.md) names the components. This page
@@ -219,6 +219,13 @@ then loads that type's procedure. The agent:
 3. searches procedures, API docs or precedent, where the pack offers those tools. Precedent is
    earlier cases of the same kind that people rated (see [Closure and feedback](#6-closure-and-feedback));
 4. records its reasoning, its evidence and its proposed SAP write on the case as it goes.
+
+A case is held for a contact its procedure cites and nobody set, in the pack or the deployment.
+Before the first model call, the case moves to `manual_review_required` with the reason "Contact
+`<key>` is not set for pack `<pack>`. Set it on the pack's Overview or in Deployment settings, then
+process the case again (Process on its page, or ops rerun <case_id> --force)." Process it
+again once the contact is set; `rerun` asks for `--force` because the case is parked on a person. A procedure that cites no contact is never held
+for one ([Configuration](configuration.md#api-contacts-test-data-alarms)).
 
 When the run ends, the runtime writes its trace. In the same update, it writes the case's
 `exception_type`: the last exception procedure of the case's own pack that the run was given,

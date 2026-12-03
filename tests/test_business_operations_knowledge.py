@@ -135,8 +135,15 @@ def test_a_sop_hit_carries_its_contacts_and_constants_filled(search, monkeypatch
     monkeypatch.delenv("REGISTRY_BUCKET", raising=False)
     monkeypatch.delenv("PACKS_DIR", raising=False)
     monkeypatch.delenv("CONFIG_TABLE", raising=False)
-    monkeypatch.setenv("CONTACTS_JSON", json.dumps({"finance_approvals": "fa@x.test"}))
-    monkeypatch.setattr(search.config_overrides, "_contacts", None)
+    monkeypatch.setattr(
+        search.config_overrides,
+        "contacts",
+        lambda pack_id: (
+            {"CONTACT_FINANCE_APPROVALS": "fa@x.test"}
+            if pack_id == "finance_ops"
+            else {}
+        ),
+    )
     search.registry.reset()
     hit = _hit(
         "s3://b/finance_ops/a.txt",

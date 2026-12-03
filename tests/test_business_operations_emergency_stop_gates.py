@@ -203,7 +203,6 @@ def test_settings_say_whether_the_stop_stands_from_its_parameter(monkeypatch):
         "API_ALLOWED_CLIENTS": tc.CONSOLE,
         "USERS_GROUP": USERS,
         "CONFIG_TABLE": "cfg",
-        "CONTACTS_JSON": "{}",
     }.items():
         monkeypatch.setenv(k, v)
     with mock.patch("boto3.resource"), mock.patch("boto3.client"):
@@ -214,6 +213,9 @@ def test_settings_say_whether_the_stop_stands_from_its_parameter(monkeypatch):
         spec.loader.exec_module(config)
     config.table = mock.MagicMock()
     config.table.scan.return_value = {"Items": []}
+    config.table.query.return_value = {"Items": []}
+    monkeypatch.setattr(config.config_overrides, "_table", config.table)
+    monkeypatch.setattr(config, "_cited", lambda _pack_id: {})
     config.s3 = mock.MagicMock()
     config.table.get_item.return_value = {
         "Item": {"namespace": "deployment", "config_key": "last-stop", "runs_total": 1}

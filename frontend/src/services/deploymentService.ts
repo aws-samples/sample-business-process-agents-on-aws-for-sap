@@ -33,18 +33,25 @@ export interface DeploymentFacts {
 }
 
 export interface EffectiveContact {
+  /** Null while nobody set it: a case whose procedure cites it is held for a person. */
   value: string | null
   kind: "contact"
-  /** `platform.yaml` or `stack contact override`. */
-  source: string
+  /** Where the value comes from: the pack's own, the deployment's, or null while unset. */
+  source: "pack" | "deployment" | null
 }
+
+/** A contact's key as stored and saved (`ap_team`), from its placeholder (`CONTACT_AP_TEAM`). */
+export const contactKey = (symbol: string) => symbol.replace(/^CONTACT_/, "").toLowerCase()
+
+/** Any lower snake-case key is a contact: a procedure names one by citing it. */
+export const CONTACT_KEY = /^[a-z][a-z0-9_]*$/
 
 export interface DeploymentSettings {
   contacts: {
-    /** Contact key → address, as deployed (`platform.yaml`): what an override reverts to. */
-    defaults: Record<string, string>
-    /** Only the contacts changed here. */
-    overrides: Record<string, string>
+    /** The deployment's contacts, key → address (`ap_team`): every pack's fallback. */
+    values: Record<string, string>
+    /** Key → the packs whose active procedures cite it. */
+    cited_by: Record<string, string[]>
     /** Keyed `CONTACT_<KEY>`, as a SOP cites it. */
     effective: Record<string, EffectiveContact>
   }
@@ -118,7 +125,7 @@ export async function fetchDeploymentSettings(token: string): Promise<Deployment
   )
 }
 
-/** `null` deletes an override, reverting the contact to its deployed address. */
+/** Saves the deployment's contacts, by key (`ap_team`). Admins only. `null` unsets one. */
 export async function saveContacts(
   contacts: Record<string, string | null>,
   token: string
@@ -142,6 +149,47 @@ export async function stopDeployment(
     `${apiUrl}/deployment/stop`,
     { token, method: "POST", body: { reason } },
     "Could not stop the deployment",
+    readApiError
+  )
+}
+
+/** `GET /packs/{pack_id}/contacts`: each contact the pack cites or sets, resolved pack then deployment. */
+export interface PackContacts {
+  pack_id: string
+  /** Keyed `CONTACT_<KEY>`. `cited_by` names the process types whose procedure cites it. */
+  contacts: Record<
+    string,
+    EffectiveContact & {
+      cited_by: string[]
+      /** The deployment's address, which clearing the pack's own value falls back to. */
+      deployment_value: string | null
+    }
+  >
+  /** The pack's authors. */
+  may_edit: boolean
+}
+
+export async function fetchPackContacts(packId: string, token: string): Promise<PackContacts> {
+  const { apiUrl } = await getConfig()
+  return apiFetch(
+    `${apiUrl}/packs/${encodeURIComponent(packId)}/contacts`,
+    { token },
+    "Could not read the contacts",
+    readApiError
+  )
+}
+
+/** Saves the pack's own contacts, by key (`ap_team`). `null` drops one, so the deployment's applies. */
+export async function savePackContacts(
+  packId: string,
+  contacts: Record<string, string | null>,
+  token: string
+): Promise<{ updated: number; updated_by: string }> {
+  const { apiUrl } = await getConfig()
+  return apiFetch(
+    `${apiUrl}/packs/${encodeURIComponent(packId)}/contacts`,
+    { token, method: "PUT", body: { contacts } },
+    "Could not save the contacts",
     readApiError
   )
 }

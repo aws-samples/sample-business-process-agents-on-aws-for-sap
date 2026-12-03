@@ -20,7 +20,12 @@ describe("toolTick", () => {
       "complete"
     )
     // entity_set outranks service_name: the entity is what the operator recognises.
-    expect(tick).toEqual({ verb: "read", subject: "A_SupplierInvoice", writes: false })
+    expect(tick).toEqual({
+      verb: "read",
+      subject: "A_SupplierInvoice",
+      writes: false,
+      readOnly: true,
+    })
   })
 
   it("takes the document number out of an OData filter", () => {
@@ -42,6 +47,7 @@ describe("toolTick", () => {
       verb: "updated",
       subject: "A_PurchaseOrderItem 4500000123/10",
       writes: true,
+      readOnly: false,
     })
   })
 
@@ -59,7 +65,12 @@ describe("toolTick", () => {
     // A live call's arguments arrive token by token, so the tick has to name its
     // object off a blob that is not yet parseable.
     const tick = toolTick("odata_read", '{"entity_set":"A_SupplierInvoice","filt', "streaming")
-    expect(tick).toEqual({ verb: "reading", subject: "A_SupplierInvoice", writes: false })
+    expect(tick).toEqual({
+      verb: "reading",
+      subject: "A_SupplierInvoice",
+      writes: false,
+      readOnly: true,
+    })
   })
 
   it("reads a stored tool_input that was truncated mid-string", () => {
@@ -85,11 +96,13 @@ describe("toolTick", () => {
       verb: "ran",
       subject: "some_new_tool",
       writes: false,
+      readOnly: false,
     })
     expect(toolTick("some_new_tool", '{"case_id":"A-1"}', "executing")).toEqual({
       verb: "running",
       subject: "some_new_tool A-1",
       writes: false,
+      readOnly: false,
     })
   })
 
@@ -98,6 +111,7 @@ describe("toolTick", () => {
       verb: "reading",
       subject: undefined,
       writes: false,
+      readOnly: true,
     })
   })
 
@@ -105,5 +119,16 @@ describe("toolTick", () => {
     const tick = toolTick("search_sap_api_docs", `{"query":"${"x".repeat(200)}"}`, "complete")
     expect(tick.subject).toHaveLength(56)
     expect(tick.subject?.endsWith("…")).toBe(true)
+  })
+})
+
+describe("toolTick readOnly", () => {
+  it("marks the calls that change nothing, and treats the rest as possibly changing", () => {
+    // Seen recording a demo: a failed SAP count in the assistant said the case state
+    // might not reflect the intended change, when the call changed nothing.
+    expect(toolTick("sap-s4___odata_count", "{}", "error").readOnly).toBe(true)
+    expect(toolTick("update_case_state", "{}", "error").readOnly).toBe(false)
+    expect(toolTick("odata_update", "{}", "error").readOnly).toBe(false)
+    expect(toolTick("some_new_tool", "{}", "error").readOnly).toBe(false)
   })
 })

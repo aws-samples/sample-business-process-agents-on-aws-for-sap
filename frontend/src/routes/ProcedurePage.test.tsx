@@ -32,6 +32,8 @@ vi.mock("@/components/packs/SopCodeEditor", () => ({
 
 import ProcedurePage from "@/routes/ProcedurePage"
 import { toast } from "sonner"
+import { resetMockContacts } from "@/mocks/handlers"
+import { savePackContacts, saveContacts } from "@/services/deploymentService"
 
 serveMockApi()
 
@@ -153,5 +155,25 @@ describe("A procedure", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "General instructions" })
     ).toBeInTheDocument()
+  })
+
+  it("shows the pack's own contact, and an unset one as unset", async () => {
+    signInAs("operator")
+    await savePackContacts("finance_ops", { procurement: "pack-buyers@example.com" }, "t")
+    await saveContacts({ ap_team: null }, "t")
+    try {
+      open()
+      const title = await screen.findByText(
+        (_, el) =>
+          el?.getAttribute("data-slot") === "card-title" && /^Contacts/.test(el.textContent ?? "")
+      )
+      const card = title.closest("[data-slot=card]") as HTMLElement
+      expect(await within(card).findByText("pack-buyers@example.com")).toBeInTheDocument()
+      expect(within(card).getByText("Unset")).toBeInTheDocument()
+      expect((await screen.findAllByText("AP team (unset)")).length).toBeGreaterThan(0)
+      expect(screen.queryByText("ap-team@example.com")).toBeNull()
+    } finally {
+      resetMockContacts()
+    }
   })
 })

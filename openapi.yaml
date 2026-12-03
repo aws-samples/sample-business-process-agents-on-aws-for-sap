@@ -1031,10 +1031,12 @@ paths:
       operationId: getDeploymentSettings
       summary: Read this stack's contacts and where the deployment runs
       description: >-
-        The contacts SOPs cite as `{{CONTACT_<NAME>}}`: `defaults` from platform.yaml,
-        `overrides` written here, and `effective`, apart so the console can say what differs
-        from what was deployed. `deployment` is where the deployment runs, behind sign-in
-        and never in `aws-exports.json`.
+        The deployment's contacts, which SOPs cite as `{{CONTACT_<NAME>}}` and every pack falls
+        back to: `values` as set here, `cited_by` the packs (of those the caller sees) whose
+        active procedures cite each key, and `effective`, which names a cited key nobody set
+        with a null `source`. A pack's own contacts are on `GET /packs/{pack_id}/contacts`.
+        `deployment` is where the deployment runs, behind sign-in and never in
+        `aws-exports.json`.
       responses:
         "200":
           description: The settings.
@@ -1054,12 +1056,13 @@ paths:
                     description: What the caller may do across the deployment, from the rules the write routes decide with (`pack_access.may_create_pack`, `pack_access.may_edit_contacts`).
                     properties:
                       may_create_pack: { type: boolean, description: "`POST /packs` passes its gates: the author floor, in a development stack." }
-                      may_edit_contacts: { type: boolean, description: "`PUT /deployment/settings` takes this caller's contacts: the author floor, in any stack." }
+                      may_edit_contacts: { type: boolean, description: "`PUT /deployment/settings` takes this caller's contacts: the admins group, in any stack." }
                   contacts:
                     type: object
+                    required: [values, cited_by, effective]
                     properties:
-                      defaults: { type: object, additionalProperties: { type: string } }
-                      overrides: { type: object, additionalProperties: { type: string } }
+                      values: { type: object, additionalProperties: { type: string }, description: "Key (`ap_team`) to address." }
+                      cited_by: { type: object, additionalProperties: { type: array, items: { type: string } }, description: "Key to the pack ids that cite it." }
                       effective:
                         type: object
                         description: Keyed `CONTACT_<KEY>`, as a SOP cites it.
@@ -1093,10 +1096,11 @@ paths:
     put:
       tags: [config]
       operationId: updateDeploymentSettings
-      summary: Set this stack's contacts
+      summary: Set the deployment's contacts
       description: >-
-        The authors floor. All or nothing: one invalid contact rejects the body. Null clears
-        an override back to platform.yaml's value. One DynamoDB transaction.
+        The admins group, in any stack. A key is any lower snake-case name (`{{CONTACT_TAX_TEAM}}`
+        is `tax_team`), so a new one needs no deploy. All or nothing: one invalid contact
+        rejects the body. Null unsets a contact. One DynamoDB transaction.
       requestBody:
         required: true
         content:
@@ -1124,7 +1128,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "403":
-          description: Not in the authors group.
+          description: Not in the admins group.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2331,6 +2335,94 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "403":
           description: Not in the limit owners group, or not in the pack's `limit_groups`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`No published pack <pack_id>`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /packs/{pack_id}/contacts:
+    parameters:
+      - $ref: "#/components/parameters/TestDataPackId"
+    get:
+      tags: [packs]
+      operationId: getPackContacts
+      summary: The contacts a pack's cases resolve
+      description: >-
+        Each contact the pack's active procedures cite, and each one set: the pack's own
+        (`source: pack`), else the deployment's (`deployment`), else unset (`null`), when a
+        case whose procedure cites it is held for a person before the agent runs.
+      responses:
+        "200":
+          description: The contacts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pack_id, contacts, may_edit]
+                properties:
+                  pack_id: { type: string }
+                  contacts:
+                    type: object
+                    description: Keyed `CONTACT_<KEY>`; `cited_by` is the process types whose procedure cites it.
+                    additionalProperties:
+                      allOf:
+                        - $ref: "#/components/schemas/EffectiveValue"
+                        - type: object
+                          properties:
+                            deployment_value: { type: string, nullable: true, description: "The deployment's address, which clearing the pack's own value falls back to." }
+                  may_edit: { type: boolean, description: "`PUT` takes this caller: the author floor and the pack's authors." }
+        "403":
+          description: "`Not entitled to this pack`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`No published pack <pack_id>`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          $ref: "#/components/responses/RegistryUnavailable"
+    put:
+      tags: [packs]
+      operationId: setPackContacts
+      summary: Set, or unset, a pack's own contacts
+      description: >-
+        Any stack. The author floor and the pack's authors. A pack's contact wins over the
+        deployment's for its cases; null unsets it, so the deployment's applies. All or
+        nothing, one transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contacts]
+              properties:
+                contacts:
+                  type: object
+                  additionalProperties: { type: string, nullable: true }
+      responses:
+        "200":
+          description: Applied.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: { type: integer }
+                  updated_by: { type: string }
+        "400":
+          description: "`Invalid fields` with `details`, or `contacts is required`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Not an author of the pack.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -3870,15 +3962,16 @@ components:
             lower. `contact`: the stack''s alone.'
         source:
           type: string
+          nullable: true
           example: stack override (lowered from 100000)
-          description: '`pack v7` (`pack` before the pack has a version), `stack override (lowered from
-            <ceiling>)`, `platform.yaml` or `stack contact override`.'
+          description: '`pack v7` (`pack` before the pack has a version) or `stack override (lowered
+            from <ceiling>)` for a constant; `pack`, `deployment` or null (unset) for a contact.'
         cited_by:
           type: array
           nullable: true
           items:
             type: string
-          description: 'On a rule in `GET /packs/{pack_id}/rules` only: the process types whose SOP in
+          description: 'On a rule in `GET /packs/{pack_id}/rules` and a contact in `GET /packs/{pack_id}/contacts`: the process types whose SOP in
             the active version names the symbol, sorted, an alias beside the type it aliases. Empty when
             none does; null when the stack stores no active version yet. Read from the stored version,
             once per version per function instance.'

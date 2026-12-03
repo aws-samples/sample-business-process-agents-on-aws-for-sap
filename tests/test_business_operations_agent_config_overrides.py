@@ -59,11 +59,68 @@ def _serve(overrides, items):
     overrides._table.query.return_value = {"Items": items}
 
 
-def test_contact_overrides_are_keyed_to_match_the_placeholder(overrides):
-    # The table stores the `contacts` key ("ap_team"); the SOP writes
-    # {{CONTACT_AP_TEAM}}. A mismatch here leaves the placeholder verbatim.
-    _serve(overrides, [{"config_key": "ap_team", "value": "new@example.com"}])
-    assert overrides.contact_overrides() == {"CONTACT_AP_TEAM": "new@example.com"}
+def _by_namespace(overrides, rows: dict):
+    """Serve `rows[namespace]` to each Query, as the table partitions them."""
+
+    def query(KeyConditionExpression):
+        namespace = KeyConditionExpression.get_expression()["values"][1]
+        return {
+            "Items": [
+                {"config_key": k, "value": v}
+                for k, v in rows.get(namespace, {}).items()
+            ]
+        }
+
+    overrides._table.query.side_effect = query
+
+
+def test_contacts_are_keyed_to_match_the_placeholder_and_the_pack_wins(overrides):
+    # The table stores "ap_team"; the SOP writes {{CONTACT_AP_TEAM}}. A mismatch here
+    # leaves the placeholder verbatim.
+    _by_namespace(
+        overrides,
+        {
+            "contact": {"ap_team": "ap@example.com", "warehouse": "wh@example.com"},
+            "contact#finance_ops": {"ap_team": "fin-ap@example.com"},
+        },
+    )
+    assert overrides.contacts() == {
+        "CONTACT_AP_TEAM": "ap@example.com",
+        "CONTACT_WAREHOUSE": "wh@example.com",
+    }
+    assert overrides.contacts("finance_ops") == {
+        "CONTACT_AP_TEAM": "fin-ap@example.com",
+        "CONTACT_WAREHOUSE": "wh@example.com",
+    }
+    assert overrides.effective_contacts(
+        *overrides.contact_rows("finance_ops"), cited=["ap_team", "procurement"]
+    ) == {
+        "CONTACT_AP_TEAM": {
+            "value": "fin-ap@example.com",
+            "kind": "contact",
+            "source": "pack",
+        },
+        "CONTACT_PROCUREMENT": {"value": None, "kind": "contact", "source": None},
+        "CONTACT_WAREHOUSE": {
+            "value": "wh@example.com",
+            "kind": "contact",
+            "source": "deployment",
+        },
+    }
+
+
+def test_a_failed_contact_read_raises_rather_than_reading_as_unset(overrides):
+    # With no default behind a contact, {} would hold every case for a contact that
+    # is set. Raising fails the run, which the invoker retries.
+    overrides._table.query.side_effect = RuntimeError("throttled")
+    with pytest.raises(RuntimeError):
+        overrides.contacts("finance_ops")
+
+
+def test_unset_contacts_are_the_contact_placeholders_left(overrides):
+    text = "{{CONTACT_AP_TEAM}} {{QTY_VARIANCE_PCT}} {{CONTACT_AP_TEAM}} {{CONTACT_T2}}"
+    assert overrides.unset_contacts(text) == ["CONTACT_AP_TEAM", "CONTACT_T2"]
+    assert overrides.unset_contacts("no placeholders") == []
 
 
 def test_constant_overrides_query_the_skills_own_namespace(overrides):
@@ -136,11 +193,11 @@ def test_no_config_table_means_no_overrides_not_a_crash(overrides, monkeypatch):
     # defaults must still resolve.
     monkeypatch.delenv("CONFIG_TABLE")
     overrides._table = None
-    assert overrides.contact_overrides() == {}
+    assert overrides.contacts("finance_ops") == {}
     assert overrides.constant_overrides("finance_ops") == {}
 
 
-def test_a_failed_read_falls_back_to_the_deployed_default(overrides):
+def test_a_failed_limit_read_falls_back_to_the_packs_value(overrides):
     # Throttle, permission change, table deleted. Returning {} means the SOP still
     # names a real threshold; raising would fail the case, and returning a blank
     # would have the agent compare against nothing.
@@ -167,7 +224,7 @@ def test_an_empty_pack_id_does_not_query_the_contact_namespace(overrides):
 
 def test_a_lowered_limit_wins_over_the_packs_value_in_the_prompt(monkeypatch):
     sr = _skill_router()
-    monkeypatch.setattr(sr.config_overrides, "_contacts", {})
+    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
     monkeypatch.setattr(
         sr.config_overrides, "constant_overrides", lambda _: {"AUTO_WRITE_LIMIT_USD": 9}
     )
@@ -177,7 +234,7 @@ def test_a_lowered_limit_wins_over_the_packs_value_in_the_prompt(monkeypatch):
 
 def test_an_override_for_an_undeclared_symbol_cannot_introduce_one(monkeypatch):
     sr = _skill_router()
-    monkeypatch.setattr(sr.config_overrides, "_contacts", {})
+    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
     monkeypatch.setattr(
         sr.config_overrides, "constant_overrides", lambda _: {"SMUGGLED_LIMIT": 1}
     )
@@ -192,8 +249,9 @@ def test_a_contact_declared_with_no_value_stays_a_visible_placeholder(monkeypatc
     sr = _skill_router()
     # A contact key declared with no address arrives with a null. Rendering it would
     # put the literal string "None" in front of the model as an address to email.
-    monkeypatch.setattr(sr.config_overrides, "_contacts", {"CONTACT_PROCUREMENT": None})
-    monkeypatch.setattr(sr.config_overrides, "contact_overrides", dict)
+    monkeypatch.setattr(
+        sr.config_overrides, "contacts", lambda _p="": {"CONTACT_PROCUREMENT": None}
+    )
     text = "escalate to {{CONTACT_PROCUREMENT}}"
     assert sr._substitute(text, {}) == text
 
@@ -202,7 +260,7 @@ def test_a_threshold_of_zero_still_substitutes(monkeypatch):
     sr = _skill_router()
     # The empty-value rule is not a falsiness check: zero tolerance is a real
     # tolerance, and leaving {{...}} here would read as a config defect.
-    monkeypatch.setattr(sr.config_overrides, "_contacts", {})
+    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
     monkeypatch.setattr(sr.config_overrides, "constant_overrides", lambda _: {})
     config = {"pack_id": "finance_ops", "constants": {"PRICE_VARIANCE_PCT": 0}}
     assert sr._substitute("above {{PRICE_VARIANCE_PCT}}%", config) == "above 0%"
@@ -220,10 +278,12 @@ def test_the_prompt_resolves_constants_and_digit_bearing_contacts(monkeypatch):
     sr = _skill_router()
     monkeypatch.setattr(
         sr.config_overrides,
-        "_contacts",
-        {"CONTACT_AP_TEAM": "ap@example.com", "CONTACT_TIER2_OWNER": "t2@example.com"},
+        "contacts",
+        lambda _p="": {
+            "CONTACT_AP_TEAM": "ap@example.com",
+            "CONTACT_TIER2_OWNER": "t2@example.com",
+        },
     )
-    monkeypatch.setattr(sr.config_overrides, "contact_overrides", dict)
     monkeypatch.setattr(sr.config_overrides, "constant_overrides", lambda _: {})
     text = sr._substitute(
         _PARITY_TEXT, {"pack_id": "finance_ops", "constants": {"QTY_VARIANCE_PCT": 5}}

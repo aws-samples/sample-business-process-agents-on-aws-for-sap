@@ -34,6 +34,8 @@ Ask for:
 - the AWS Region;
 - a short `project` and `environment` (`<project>_<env>` at most 28 characters);
 - the admin's email;
+- an address for each contact the shipped procedures cite (`ap_team`, `finance_approvals`,
+  `procurement`, `warehouse`), or one address for all four;
 - the SAP system: its OData (Open Data Protocol) base URL
   (`https://<host>/sap/opu/odata/sap/`), its SAP client (such as `100`), and a Basic service
   user.
@@ -94,8 +96,7 @@ Replace every value marked `CHANGE` with the answers from step 1:
 
 - `project`, `environment` and `region`;
 - `deployment.platform_account` (`aws sts get-caller-identity --query Account`);
-- the SAP `base_url` and `client`;
-- the contacts. Contact keys are lower snake case: `{{CONTACT_AP_TEAM}}` is `ap_team`.
+- the SAP `base_url` and `client`.
 
 Keep the system key `s4`, because the shipped pack's tools are `sap-s4___…`. Uncomment the `api:`
 line at the end only if step 2.3 printed `null`. On this path, never merge `presets/` and
@@ -150,10 +151,18 @@ again. The exact procedure is `docs/TROUBLESHOOTING.md`, "A Lambda log group alr
    - `--pack-admin` asks `Let <email> change every pack's structure and SAP values? [y/N]`. A
      coding agent cannot answer it (`needs a terminal, or --yes`). Ask the human that question,
      and if they say yes, add `--yes`.
-2. **Contacts:** step 3 set them. The synth warns about any contact that a shipped procedure
-   cites and that is unset. An author can change a value at once on the console's configuration
-   screen (`PUT /deployment/settings`), but only for a key this block declares. A new role is a
-   configuration change and a deploy.
+2. **Contacts:** `ops contacts set ap_team=<email> finance_approvals=<email>
+   procurement=<email> warehouse=<email>`, with the addresses from step 1.
+   - They live in the stack, not in `platform.yaml`, so set them after the deploy. A
+     `platform.yaml` with a `contacts` block fails the synth, and its message gives this command
+     with the old values.
+   - Contact keys are lower snake case: `{{CONTACT_AP_TEAM}}` is `ap_team`. Any such key works,
+     and a new one needs no deploy.
+   - Until one is set, a case whose procedure cites it moves to `manual_review_required` before
+     the agent runs. If the human has no address yet, leave it unset: `verify` reports it and
+     still passes.
+   - In the console, an admin sets the deployment's contacts on Deployment settings, and a pack's
+     authors set the pack's own on its Overview, which win for that pack's cases.
 3. **The shipped pack:** `ops bundle import packs/finance_ops` (a dry run).
    - On a new stack it answers `already active`, because the deploy imported it.
    - On an older stack it shows a diff, because a stack keeps the packs it runs across deploys.

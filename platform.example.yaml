@@ -6,6 +6,10 @@
 # use case's claim may use less of that row, never more. quickstart.platform.yaml is this
 # file merged into the greenfield preset.
 
+agents:
+  memory:
+    strategies: []     # short-term only: a strategy would extract SAP document contents
+
 security:
   cedar:
     enabled: true
@@ -62,17 +66,11 @@ layers:
       business-operations: {read: "*", write: {s4: [function_import]}, bypass_gateway: [s4]}
 
 use_cases:
+  # Contacts ({{CONTACT_<NAME>}} in the SOPs) are not set here: set them after the deploy,
+  # in the console or with `usecase run business-operations contacts set`.
   business-operations:
-    # Who the SOPs' {{CONTACT_<NAME>}} name. The shipped SOPs cite these four, and the
-    # synth warns about any left unset; PUT /deployment/settings overrides them per stack. Keys are
-    # lower snake-case: {{CONTACT_AP_TEAM}} is ap_team.
-    contacts:
-      ap_team: ap-team@example.com
-      finance_approvals: finance-approvals@example.com
-      procurement: procurement@example.com
-      warehouse: warehouse@example.com
-    # test_data:
-    #   enabled: true      # ops.py seed posts real SAP documents: demo systems only
+    test_data:
+      enabled: false       # true lets ops.py seed post real SAP documents: demo systems only
     # promotion:
     #   role: quality      # only on a QAS stack; unset follows deployment.mode
 

@@ -4,8 +4,9 @@
 
 Every value stored here is substituted into a SOP before the agent reads it, so an
 unchecked write is an instruction defect. Writes are allowlisted, range-checked,
-attributed from the authorizer, gated (contacts by the author floor, limits by the
-limit owners group and the pack's own limit_groups), and applied all or nothing.
+attributed from the authorizer, gated (the deployment's contacts by the admins, a pack's
+by its authors, limits by the limit owners group and the pack's own limit_groups), and
+applied all or nothing.
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ import pytest
 from test_business_operations_api import CONSOLE, UC, USERS, _event
 
 AUTHORS = "business-operations-authors"
+ADMINS = "business-operations-admins"
 LIMIT_OWNERS = "business-operations-limit-owners"
-CONTACTS = {"ap_team": "ap@example.com", "procurement": "buy@example.com"}
 CONSTANTS = {
     "finance_ops": {
         "QTY_VARIANCE_PCT": 5,
@@ -40,7 +41,7 @@ def api(monkeypatch):
         "API_ALLOWED_CLIENTS": CONSOLE,
         "USERS_GROUP": USERS,
         "CONFIG_TABLE": "cfg",
-        "CONTACTS_JSON": json.dumps(CONTACTS),
+        "ADMINS_GROUP": ADMINS,
         "SOP_AUTHOR_GROUPS": AUTHORS,
         "LIMIT_OWNER_GROUPS": LIMIT_OWNERS,
         "ENTITLEMENT_MAP": json.dumps({"finance_ops": {}}),
@@ -60,6 +61,17 @@ def api(monkeypatch):
     monkeypatch.setattr(mod.registry, "constants", lambda: CONSTANTS)
     mod.table = mock.MagicMock()
     mod.table.scan.return_value = {"Items": []}
+    # The contacts are read through the resolver, which the agent shares: the same table.
+    mod.contact_rows = {}
+    mod.table.query.side_effect = lambda KeyConditionExpression: {
+        "Items": [
+            {"config_key": k, "value": v}
+            for k, v in mod.contact_rows.get(
+                KeyConditionExpression.get_expression()["values"][1], {}
+            ).items()
+        ]
+    }
+    monkeypatch.setattr(mod.config_overrides, "_table", mod.table)
     mod._ddb = mock.MagicMock()
     mod.s3 = mock.MagicMock()
     mod.s3.get_object.side_effect = lambda **_: {
@@ -71,6 +83,7 @@ def api(monkeypatch):
 SETTINGS = "/deployment/settings"
 RULES = "/packs/{pack_id}/rules"
 CONTROLS = "/packs/{pack_id}/controls"
+PACK_CONTACTS = "/packs/{pack_id}/contacts"
 
 
 def _req(method, resource, body=None, groups=(USERS, AUTHORS), pack="finance_ops"):
@@ -88,7 +101,7 @@ def _req(method, resource, body=None, groups=(USERS, AUTHORS), pack="finance_ops
 def _put(
     api,
     body,
-    groups=(USERS, AUTHORS, LIMIT_OWNERS),
+    groups=(USERS, AUTHORS, ADMINS, LIMIT_OWNERS),
     resource=CONTROLS,
     pack="finance_ops",
 ):
@@ -109,7 +122,6 @@ def _items(api):
 
 OVERRIDES = {
     "Items": [
-        {"namespace": "contact", "config_key": "ap_team", "value": "new@x.com"},
         # A rule override left from an older release: ignored, so the pack's value.
         {
             "namespace": "constant#finance_ops",
@@ -155,23 +167,113 @@ def test_settings_carry_the_last_emergency_stop(api):
     }
 
 
-def test_settings_keep_deployed_contacts_apart_from_overrides(api):
-    api.table.scan.return_value = OVERRIDES
+def _cite(api, monkeypatch, sops: dict):
+    """finance_ops's active version, whose SOPs are `sops` by process type."""
+    monkeypatch.setattr(api.registry, "packs", lambda: {"finance_ops": {"pack": {}}})
+    monkeypatch.setattr(
+        api.pack_status,
+        "active_citations",
+        lambda *_: {
+            symbol: sorted(t for t, text in sops.items() if f"{{{{{symbol}}}}}" in text)
+            for symbol in {
+                s
+                for text in sops.values()
+                for s in api.re.findall(r"\{\{([A-Z_]+)\}\}", text)
+            }
+        },
+    )
+
+
+def test_settings_carry_the_deployments_contacts_and_which_packs_cite_them(
+    api, monkeypatch
+):
+    api.contact_rows = {
+        "contact": {"ap_team": "ap@example.com"},
+        "contact#finance_ops": {"procurement": "buy@example.com"},
+    }
+    _cite(
+        api,
+        monkeypatch,
+        {"price_variance": "{{CONTACT_AP_TEAM}} {{CONTACT_WAREHOUSE}}"},
+    )
     contacts = _body(_get(api, SETTINGS))["contacts"]
-    assert contacts["defaults"] == CONTACTS
-    assert contacts["overrides"] == {"ap_team": "new@x.com"}
-    assert contacts["effective"] == {
+    # The deployment's alone: a pack's own contact is on the pack.
+    assert contacts["values"] == {"ap_team": "ap@example.com"}
+    assert contacts["cited_by"] == {
+        "ap_team": ["finance_ops"],
+        "warehouse": ["finance_ops"],
+    }
+    assert contacts["effective"]["CONTACT_WAREHOUSE"] == {
+        "value": None,
+        "kind": "contact",
+        "source": None,
+    }
+
+
+def test_a_packs_contacts_resolve_pack_then_deployment_with_their_procedures(
+    api, monkeypatch
+):
+    api.contact_rows = {
+        "contact": {"ap_team": "ap@example.com", "procurement": "buy@example.com"},
+        "contact#finance_ops": {"ap_team": "fin-ap@example.com"},
+    }
+    _cite(
+        api,
+        monkeypatch,
+        {
+            "price_variance": "{{CONTACT_AP_TEAM}}",
+            "short_pay": "{{CONTACT_AP_TEAM}} {{CONTACT_WAREHOUSE}}",
+        },
+    )
+    body = _body(_get(api, PACK_CONTACTS, groups=(USERS, AUTHORS)))
+    assert body["may_edit"] is True
+    assert body["contacts"] == {
         "CONTACT_AP_TEAM": {
-            "value": "new@x.com",
+            "value": "fin-ap@example.com",
             "kind": "contact",
-            "source": "stack contact override",
+            "source": "pack",
+            "cited_by": ["price_variance", "short_pay"],
+            "deployment_value": "ap@example.com",
         },
         "CONTACT_PROCUREMENT": {
             "value": "buy@example.com",
             "kind": "contact",
-            "source": "platform.yaml",
+            "source": "deployment",
+            "cited_by": [],
+            "deployment_value": "buy@example.com",
+        },
+        "CONTACT_WAREHOUSE": {
+            "value": None,
+            "kind": "contact",
+            "source": None,
+            "cited_by": ["short_pay"],
+            "deployment_value": None,
         },
     }
+
+
+def test_a_packs_contacts_are_written_to_its_own_namespace_by_its_authors(api):
+    body = {"contacts": {"warehouse": "wh@example.com", "ap_team": None}}
+    assert _put(api, body, groups=(USERS,), resource=PACK_CONTACTS)["statusCode"] == 403
+    api._ddb.transact_write_items.assert_not_called()
+    resp = _put(api, body, groups=(USERS, AUTHORS), resource=PACK_CONTACTS)
+    assert resp["statusCode"] == 200, resp
+    put, delete = _items(api)
+    assert put["Put"]["Item"]["namespace"] == {"S": "contact#finance_ops"}
+    assert put["Put"]["Item"]["value"] == {"S": "wh@example.com"}
+    assert delete["Delete"]["Key"] == {
+        "namespace": {"S": "contact#finance_ops"},
+        "config_key": {"S": "ap_team"},
+    }
+
+
+def test_a_new_contact_key_needs_no_deploy(api):
+    # The key a procedure cites is the whole registration.
+    resp = _put(api, {"contacts": {"tax_team": "tax@example.com"}}, resource=SETTINGS)
+    assert resp["statusCode"] == 200, resp
+    (item,) = (i["Put"]["Item"] for i in _items(api))
+    assert item["namespace"] == {"S": "contact"}
+    assert item["config_key"] == {"S": "tax_team"}
 
 
 def test_rules_are_the_packs_values_with_bounds_and_their_guards(api):
@@ -256,10 +358,13 @@ def test_a_packs_numbers_go_only_to_who_may_see_it(api, monkeypatch):
         (CONTROLS, {"limits": {"AUTO_WRITE_LIMIT_USD": [5]}}),
         (CONTROLS, {}),
         (SETTINGS, {"contacts": {"ap_team": "not-an-email"}}),
-        (SETTINGS, {"contacts": {"cfo": "cfo@example.com"}}),
+        (SETTINGS, {"contacts": {"AP_TEAM": "cfo@example.com"}}),
+        (SETTINGS, {"contacts": {"ap-team": "cfo@example.com"}}),
         # One bad field rejects the whole request.
         (SETTINGS, {"contacts": {"ap_team": "good@example.com", "cfo": "x"}}),
         (SETTINGS, {}),
+        (PACK_CONTACTS, {"contacts": {"ap_team": "x"}}),
+        (PACK_CONTACTS, {}),
     ],
 )
 def test_an_invalid_write_is_refused_whole(api, resource, body):
@@ -276,7 +381,7 @@ def test_an_unknown_pack_is_a_404_without_a_write(api):
 def test_every_error_comes_back_at_once(api):
     resp = _put(
         api,
-        {"contacts": {"ap_team": "bad", "cfo": "cfo@example.com"}},
+        {"contacts": {"ap_team": "bad", "CFO": "cfo@example.com"}},
         resource=SETTINGS,
     )
     assert len(_body(resp)["details"]) == 2
@@ -332,7 +437,7 @@ def test_null_deletes_the_override_rather_than_storing_a_blank(api):
 
 
 def test_malformed_json_and_other_methods_are_refused(api):
-    resp = api.handler(_req("PUT", SETTINGS, "{ not json"), None)
+    resp = api.handler(_req("PUT", SETTINGS, "{ not json", (USERS, ADMINS)), None)
     assert resp["statusCode"] == 400
     assert api.handler(_req("DELETE", SETTINGS), None)["statusCode"] == 405
     assert api.handler(_req("PUT", RULES, {}), None)["statusCode"] == 405
@@ -342,13 +447,14 @@ def test_the_allowlist_comes_from_the_published_registry():
     assert "registry.constants()" in (UC / "api" / "config" / "index.py").read_text()
 
 
-def test_a_contact_write_needs_the_author_floor_which_is_closed_when_unset(
+def test_a_deployment_contact_write_needs_the_admins_which_is_closed_when_unset(
     api, monkeypatch
 ):
     body = {"contacts": {"ap_team": "a@example.com"}}
-    groups = (USERS, LIMIT_OWNERS)
+    # Every pack falls back to these, so a pack's author is not enough.
+    groups = (USERS, AUTHORS, LIMIT_OWNERS)
     assert _put(api, body, groups=groups, resource=SETTINGS)["statusCode"] == 403
-    monkeypatch.setenv("SOP_AUTHOR_GROUPS", "")
+    monkeypatch.setenv("ADMINS_GROUP", "")
     assert _put(api, body, resource=SETTINGS)["statusCode"] == 403
     api._ddb.transact_write_items.assert_not_called()
 
@@ -449,6 +555,8 @@ def test_contacts_and_limits_stay_writable_outside_development(
     """Pack and SOP edits are development's alone; contacts and a lowered limit are
     current settings, not edits, so they work in every stack."""
     resp = _put(api, {"contacts": {"ap_team": "new@example.com"}}, resource=SETTINGS)
+    assert resp["statusCode"] == 200, resp
+    resp = _put(api, {"contacts": {"ap_team": "x@example.com"}}, resource=PACK_CONTACTS)
     assert resp["statusCode"] == 200, resp
     assert _put(api, {"limits": {"AUTO_WRITE_LIMIT_USD": 4}})["statusCode"] == 200
 
@@ -559,7 +667,7 @@ def test_the_config_function_is_given_every_systems_role_and_the_mode():
         if "SAP_SYSTEM_ROLES"
         in (variables := f["Properties"].get("Environment", {}).get("Variables", {}))
     ]
-    assert "CONFIG_TABLE" in env and "CONTACTS_JSON" in env
+    assert "CONFIG_TABLE" in env and "CONTACTS_JSON" not in env
     assert json.loads(env["SAP_SYSTEM_ROLES"]) == {"s4": "sandbox", "prd": "production"}
     assert env["DEPLOYMENT_MODE"] == "workshop"
 
@@ -647,10 +755,10 @@ def test_with_no_stored_version_cited_by_is_unknown_not_empty(api, monkeypatch):
 @pytest.mark.parametrize(
     "groups,role,create,contacts",
     [
-        ((USERS, AUTHORS), "development", True, True),
-        ((USERS, AUTHORS), "quality", False, True),
-        ((USERS, AUTHORS), "production", False, True),
-        ((USERS,), "development", False, False),
+        ((USERS, AUTHORS, ADMINS), "development", True, True),
+        ((USERS, ADMINS), "quality", False, True),
+        ((USERS, ADMINS), "production", False, True),
+        ((USERS, AUTHORS), "development", True, False),
     ],
 )
 def test_settings_say_what_the_caller_may_do_as_the_write_routes_decide(

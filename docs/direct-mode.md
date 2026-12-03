@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Direct mode (Entra)
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 Under the platform's `identity.mode: direct`, Microsoft Entra ID issues every token, and there is
 no Amazon Cognito user pool. So nothing that this use case creates on a pool exists. Instead:
@@ -33,7 +33,7 @@ run started in the console, on an `obo` system, does.
 The poller, the ingest consumer and the test-data seeder also have no person behind them, so
 `obo` cannot sign them in. An `obo` system can be called by them only when it has an `unattended`
 block, which signs them in with Basic or OAuth
-([Unattended sign-in](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/reference/sign-in.md#unattended-sign-in)).
+([Unattended sign-in](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/reference/sign-in.md#unattended-sign-in)).
 
 **Risk, called out:** the Gateway admits any token addressed to the platform app. Until step 1's
 `appRoleAssignmentRequired` is set, every app and user in the Entra tenant can get one. With

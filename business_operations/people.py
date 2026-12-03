@@ -155,7 +155,6 @@ def create(
             # What `GET /registry` and `GET /packs/{pack_id}/rules` read, as the
             # console's config function holds them (business_operations/api.py).
             "CONFIG_TABLE": data.config.table_name,
-            "CONTACTS_JSON": json.dumps(cfg.contacts),
             "SAP_SYSTEM_ROLES": json.dumps(
                 {name: s.system_role for name, s in cfg.sap.systems.items()}
             ),

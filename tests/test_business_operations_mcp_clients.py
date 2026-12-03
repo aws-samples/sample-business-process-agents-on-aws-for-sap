@@ -208,7 +208,7 @@ def test_the_evals_policy_is_what_evals_run_touches_and_nothing_else():
     sys.path.insert(0, str(UC / "evals"))
     import setup_evaluations
 
-    assert op.JUDGE_MODEL == setup_evaluations.JUDGE_MODEL
+    assert op.JUDGE_BASE == setup_evaluations.JUDGE_BASE
     own = "use-cases/business-operations"
     values = {
         f"{own}/test-data-function": "p-dev-TestData",

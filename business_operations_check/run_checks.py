@@ -35,9 +35,9 @@ decides, for the calls it gates:
   function import (Release, Cancel: the key of a posted document) is held to it only
   when it names the field.
 - A SAP read by the agent's own client (the apps `agent_callers` names) needs a live run
-  grant too. A grant that names packs reads only those packs' `sap_system`; a grant with
-  none (a discovery run) reads any system this use case claims. Every other caller's
-  reads pass untouched, as before.
+  grant too. A grant that names packs reads, and writes, only those packs' `sap_system`;
+  a grant with none (a discovery run) reads any system this use case claims. Every other
+  caller's reads pass untouched, as before.
 - A case, ticket, process-type or pack tool must stay inside the grant's packs.
 """
 
@@ -471,10 +471,11 @@ def _is_sap_read(target: str, name: str) -> bool:
     )
 
 
-def _read_refusal(grant: Grant, target: str, lookups: Lookups) -> str | None:
-    """Why this grant may not read this SAP system, or None.
+def _system_refusal(grant: Grant, target: str, lookups: Lookups) -> str | None:
+    """Why this grant may not call this SAP system, or None.
 
-    A grant that names packs reads only their `sap_system`. A pack that names none reads
+    A grant that names packs reads and writes only their `sap_system`, so a run on one
+    pack cannot reach another system even if the agent's own tool filter is bypassed. A pack that names none reads
     the only system there is, so it limits nothing; a grant with no packs (a discovery
     run) reads any system the use case claims.
     """
@@ -493,7 +494,7 @@ def _read_refusal(grant: Grant, target: str, lookups: Lookups) -> str | None:
         )
     if None in systems or system in systems:
         return None
-    return f"this run's use cases do not read the SAP system '{system}'"
+    return f"this run's packs do not use the SAP system '{system}'"
 
 
 def gated(tool: str) -> bool:
@@ -556,9 +557,11 @@ def decide(
         return "the call's arguments are malformed"
 
     if sap_read:
-        return _read_refusal(grant, target, lookups)
+        return _system_refusal(grant, target, lookups)
     if sap_write:
-        return _case_document_refusal(grant, lookups, arguments) or _amount_refusal(
-            grant, lookups, name, arguments
+        return (
+            _system_refusal(grant, target, lookups)
+            or _case_document_refusal(grant, lookups, arguments)
+            or _amount_refusal(grant, lookups, name, arguments)
         )
     return _scope_refusal(name, arguments, grant.packs, lookups)

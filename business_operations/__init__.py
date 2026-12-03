@@ -13,4 +13,16 @@ for _path in (_REPO, _REPO / "layers" / "sap" / "lib"):
     if str(_path) not in sys.path:
         sys.path.append(str(_path))
 
+import importlib.util
+
+# The console's hosting is the platform's sap_kit.console, first in platform v0.2.1. On
+# an older platform the interface version still matches, so say what is missing here
+# instead of failing on an import deep in the synth.
+if importlib.util.find_spec("sap_kit.console") is None:
+    raise SystemExit(
+        "business-operations needs platform v0.2.1 or later (sap_kit/console.py is "
+        "missing): update the platform, or install a business-operations release "
+        "that matches it"
+    )
+
 from sap_kit.functions import ASSET_EXCLUDE  # noqa: F401 - re-exported

@@ -15,7 +15,7 @@ from test_business_operations_api import REPO, UC
 
 sys.path.insert(0, str(UC))
 
-from business_operations import audit_alerts, packs
+from business_operations import audit_alerts
 from business_operations import production_check as pc
 
 FIXTURES = REPO / "use-cases" / "business-operations" / "fixtures" / "contract"
@@ -30,11 +30,7 @@ def _ready() -> dict:
     """The production fixture, with every use-case row this check reads made right."""
     raw = _raw("business-operations-production.yaml")
     raw["observability"]["log_retention_days"] = 365
-    contacts = {k: f"{k}@corp.test" for k in packs.unconfigured_contacts(_uc({}))}
-    raw["use_cases"][UC_KEY] = {
-        "api": {"sample_ticketing": False},
-        "contacts": contacts,
-    }
+    raw["use_cases"][UC_KEY] = {"api": {"sample_ticketing": False}}
     return raw
 
 
@@ -83,6 +79,34 @@ def test_a_remote_client_is_one_gap_and_hides_no_other():
     assert pc.platform_gaps(ready) == []
 
 
+def _contact(value, source):
+    return {"value": value, "kind": "contact", "source": source}
+
+
+def test_the_contacts_row_reads_each_packs_status():
+    """From the deployed stack, not platform.yaml: the composer's `status` rows."""
+    status = [
+        {
+            "pack_id": "finance_ops",
+            "values": {
+                "CONTACT_AP_TEAM": _contact("ap@corp.test", "pack"),
+                "QTY_VARIANCE_PCT": {"value": 5, "kind": "rule", "source": "pack v1"},
+            },
+        }
+    ]
+    assert pc.contacts_row(status).status == pc.PASS
+    status[0]["values"]["CONTACT_AP_TEAM"] = _contact("someone@example.com", "pack")
+    assert pc.contacts_row(status).status == pc.WARN
+    # The domain is compared, not the string's tail: notexample.com is a real address.
+    status[0]["values"]["CONTACT_AP_TEAM"] = _contact(
+        "ops@notexample.com", "deployment"
+    )
+    assert pc.contacts_row(status).status == pc.PASS
+    status[0]["values"]["CONTACT_WAREHOUSE"] = _contact(None, None)
+    row = pc.contacts_row(status)
+    assert row.status == pc.FAIL and "finance_ops: warehouse" in row.detail
+
+
 def test_each_setting_fails_its_own_row():
     cases = {
         "identity.self_sign_up": lambda r: r["identity"].update(self_sign_up=True),
@@ -95,7 +119,6 @@ def test_each_setting_fails_its_own_row():
         "observability.log_retention_days": lambda r: r["observability"].update(
             log_retention_days=30
         ),
-        "contacts": lambda r: r["use_cases"][UC_KEY].update(contacts={}),
         "promotion.role": lambda r: r["use_cases"][UC_KEY].update(
             promotion={"role": "development"}
         ),
@@ -130,14 +153,8 @@ def test_the_egress_guardrail_must_be_on_and_block_in_production():
 def test_warnings_that_do_not_block():
     raw = copy.deepcopy(_ready())
     raw["observability"]["log_retention_days"] = 180
-    first = next(iter(raw["use_cases"][UC_KEY]["contacts"]))
-    raw["use_cases"][UC_KEY]["contacts"][first] = "someone@example.com"
     rows = _by_check(raw)
     assert rows["observability.log_retention_days"].status == pc.WARN
-    assert rows["contacts"].status == pc.WARN
-    # The domain is compared, not the string's tail: notexample.com is a real address.
-    raw["use_cases"][UC_KEY]["contacts"][first] = "ops@notexample.com"
-    assert _by_check(raw)["contacts"].status == pc.PASS
     # Outside a production role the missing signature is a warning, not a block.
     raw = _raw("business-operations.yaml")
     assert _by_check(raw)["bundle signing trust"].status == pc.WARN

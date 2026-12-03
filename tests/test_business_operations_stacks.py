@@ -69,7 +69,7 @@ def test_the_guardrail_filters_prompt_attacks_on_input_and_says_it_blocked():
         if f["Type"] == "PROMPT_ATTACK"
     ]
     # Output strength must be NONE: Amazon Bedrock rejects any other for PROMPT_ATTACK.
-    assert (attack["InputStrength"], attack["OutputStrength"]) == ("HIGH", "NONE")
+    assert (attack["InputStrength"], attack["OutputStrength"]) == ("MEDIUM", "NONE")
     assert "guardrail" in policy["BlockedInputMessaging"]
     assert "guardrail" in policy["BlockedOutputsMessaging"]
 
@@ -170,6 +170,24 @@ def test_the_runtime_touches_only_its_own_memory_actors(out):
         rt["Properties"]["EnvironmentVariables"]["MEMORY_ACTOR_PREFIX"]
         == "uc-business-operations:"
     )
+    # verify.py's live check passes the role this stack synthesizes, and refuses a
+    # namespace another actor's records sit under.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "bo_verify_memory", REPO / "use-cases/business-operations/verify.py"
+    )
+    verify = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verify)
+    assert verify.retrieval_held(retrieve)
+    keys = ("bedrock-agentcore:namespace", "bedrock-agentcore:namespacePath")
+    for wider in ("/users/*", "/users/uc-other:*", "/*/uc-business-operations:*"):
+        assert not verify.retrieval_held(
+            {"Condition": {"StringLikeIfExists": dict.fromkeys(keys, wider)}}
+        ), wider
+    one_key = {"StringLikeIfExists": {keys[0]: "/users/uc-business-operations:*"}}
+    assert not verify.retrieval_held({"Condition": one_key})
+    assert not verify.retrieval_held({})
 
 
 def test_the_agent_prefixes_its_memory_actor_id(monkeypatch):
@@ -342,3 +360,32 @@ def test_pattern_none_deploys_it_without_the_sample_orchestrator():
     assert built == set(PlatformConfig.model_validate(config).expected_stacks())
     assert RUNTIME in built
     assert not any(name.endswith("-runtime-orchestrator") for name in built)
+
+
+def test_every_runtime_may_use_the_memory_key_through_agentcore_only():
+    # Seen live with the security stack on: the Memory is encrypted with its key, on the
+    # caller's identity, and no runtime role could use it, so CreateEvent failed and a
+    # run hung in `processing`.
+    result, out = synth_app(
+        REPO
+        / "use-cases/business-operations/fixtures/contract"
+        / "business-operations-production.yaml"
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    prod = "agentcore-production-prod"
+    for who, stack, prefix in (
+        ("use case", RUNTIME.replace(PREFIX, prod), "RuntimeRole"),
+        ("platform", f"{prod}-runtime-orchestrator", ""),
+    ):
+        keys = [
+            s
+            for s in _statements(_resources(out, stack), prefix)
+            if "kms:GenerateDataKey*" in _actions(s)
+            and "bedrock-agentcore" in json.dumps(s.get("Condition"))
+        ]
+        assert len(keys) == 1, (who, keys)
+        assert sorted(_actions(keys[0])) == [
+            "kms:Decrypt",
+            "kms:DescribeKey",
+            "kms:GenerateDataKey*",
+        ], who

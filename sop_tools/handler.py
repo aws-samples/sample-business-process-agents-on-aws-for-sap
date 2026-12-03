@@ -70,7 +70,7 @@ def load_sop(process_type: str) -> dict:
         except UnicodeDecodeError:
             return {"error": f"SOP {candidate} is not UTF-8 text"}
         text = config_overrides.substitute(
-            text, config_overrides.deployed_contacts(), entry["constants"], pack_id
+            text, config_overrides.contacts(pack_id), entry["constants"], pack_id
         )
         return {
             "content": [

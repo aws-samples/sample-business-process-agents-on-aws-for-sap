@@ -5,10 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 # Configuration reference
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 The use case's block in `platform.yaml` takes these keys: `knowledge`, `api`, `runtime`,
-`contacts`, `notification`, `pipeline`, `alarms`, `test_data`, `promotion`, `entra`, `console`,
+`notification`, `pipeline`, `alarms`, `test_data`, `promotion`, `entra`, `console`,
 `people_tools` and `admin_email`. Any other key fails the synth (`cdk synth`, which builds the
 CloudFormation templates before a deploy). The pydantic model, `business_operations/config.py`,
 is authoritative for each default and limit. SAP systems belong to the SAP layer, under
@@ -84,7 +84,6 @@ KMS key needs a key-policy statement that a use case cannot add.
 ```yaml
 use_cases:
   business-operations:
-    contacts: {ap_team: ap-team@example.com}   # {{CONTACT_AP_TEAM}}; keys are lower snake-case
     api:
       sample_ticketing: true                # SAMPLE ITSM: replace it before production
       erp_events_endpoint: false            # POST /erp-events on its own API
@@ -103,11 +102,43 @@ removing the key later deletes the user. Add everyone else with `ops.py add-user
 outside your identity provider (IdP) and its multi-factor authentication (MFA), and it can approve
 every pack's writes.
 
-**Contacts** fill the procedures' `{{CONTACT_<NAME>}}` values. The synth warns about any contact
-that a procedure cites and this block leaves unset. `PUT /deployment/settings` overrides contacts
-for one stack. Contacts belong to the stack only: no pack declares a contact. A pack's rule
-constants belong to the pack only. `PUT /packs/{pack_id}/controls` can only lower the pack's two
-write limits ([where each value lives](packs/sop-values.md)).
+**Contacts** fill the procedures' `{{CONTACT_<NAME>}}` values. They are not in this block. They
+live in the stack's config table, as current settings of that stack, in development, quality and
+production alike. They are never pack content, and a bundle never carries them. A `platform.yaml`
+that still sets `contacts` fails the synth. Its message gives the `contacts set` command that
+carries the values over. The table already exists on a deployed stack, so run that command before
+the redeploy. There are two scopes:
+
+- **The deployment's contacts:** the console's Deployment settings page
+  (`PUT /deployment/settings`). `business-operations-admins` sets them.
+- **A pack's contacts:** the Contacts card on the pack's Overview
+  (`PUT /packs/{pack_id}/contacts`). The pack's authors set them. A pack's contact wins over the
+  deployment's for that pack's cases. Clearing it falls back to the deployment's.
+
+A contact resolves to the pack's value, else the deployment's, else unset. Any lower snake-case
+key is valid: `{{CONTACT_TAX_TEAM}}` is `tax_team`. A procedure names a contact by citing it.
+Nothing registers a key, and a new one needs no deploy. The console shows it as unset until
+someone sets it.
+
+Contacts are optional. A procedure that cites no contact needs none. A case is held only for the
+contacts its own procedure cites. If one of them is unset, the case moves to
+`manual_review_required` before the agent runs, with the reason "Contact `<key>` is not set for
+pack `<pack>`. Set it on the pack's Overview or in Deployment settings, then process the case
+again (Process on its page, or ops rerun <case_id> --force)." Process it again once the contact
+is set; `rerun` asks for `--force` because the case is parked on a person. In chat, that procedure's skill is not offered.
+
+For scripted setup, such as the quickstart, a lab or a pipeline, `ops.py contacts` reads and
+writes the same table with the operator's AWS credentials. `<key>=-` unsets a contact, and
+`--pack <pack_id>` works on that pack's contacts instead of the deployment's:
+
+```bash
+./scripts/deploy.sh usecase run business-operations contacts                    # the deployment's
+./scripts/deploy.sh usecase run business-operations contacts set ap_team=ap-team@example.com
+./scripts/deploy.sh usecase run business-operations contacts set tax_team=- --pack finance_ops
+```
+
+A pack's rule constants belong to the pack only. `PUT /packs/{pack_id}/controls` can only lower
+the pack's two write limits ([where each value lives](packs/sop-values.md)).
 
 **Sample ticketing is a stand-in for a real IT service management (ITSM) system**, such as
 ServiceNow or Jira. It provides both `/tickets` on the console API and the agent's ticket tools.
@@ -225,7 +256,7 @@ use_cases:
 ```
 
 `people_tools` attaches this use case's tools to the platform's people Gateway (`gateway.people`,
-[gateway module](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/modules/gateway.md#people-gateway)). It is for people signed in
+[gateway module](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/modules/gateway.md#people-gateway)). It is for people signed in
 from a remote MCP client.
 
 - `read` lists packs, and reads a pack, its procedures, its base prompt, its rules and its

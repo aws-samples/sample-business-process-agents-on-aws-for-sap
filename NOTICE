@@ -62,6 +62,7 @@ SOFTWARE.
 
   - ag-ui-protocol — Copyright Markus Ecker
   - ag-ui-strands — Copyright AG-UI Contributors
+  - cffi — Copyright Armin Rigo, Maciej Fijalkowski (MIT-0)
   - fastapi — Copyright Sebastián Ramírez
   - httptools — Copyright MagicStack Inc.
   - mcp — Copyright Anthropic, PBC
@@ -107,6 +108,7 @@ PERFORMANCE OF THIS SOFTWARE.
 BSD 3-Clause License
 ================================================================================
 
+  - pycparser — Copyright Eli Bendersky
   - uvicorn — Copyright Encode OSS Ltd
 
 Redistribution and use in source and binary forms, with or without

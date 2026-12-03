@@ -1,6 +1,6 @@
 # SAP exception handling walkthrough
 
-Terms are defined in the [glossary](docs/glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](docs/glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 In this use case, a business process agent works on SAP exceptions, such as an invoice blocked
 for payment, a price variance or a missing goods receipt:
@@ -25,7 +25,7 @@ Each SAP process is one **pack**. A pack has five parts, and each part has its o
 - the evaluations that test it.
 
 The operator sets the contact addresses, any lowered limits and the trigger mode for each
-deployment. [Pack parts](docs/packs.md#pack-parts) and [Roles](docs/roles.md) have
+deployment. A pack's authors may set that pack's own contacts. [Pack parts](docs/packs.md#pack-parts) and [Roles](docs/roles.md) have
 the detail.
 
 > **SAP API Policy.** Use of SAP APIs is subject to the
@@ -43,7 +43,11 @@ rest of its documentation are in its [README](README.md).
   over HTTPS with a service user. On S/4HANA the shipped `finance_ops` pack reads services that SAP
   already publishes. If the system lacks a service, build it with the ABAP RESTful Application
   Programming Model (RAP) on S/4HANA, or with the classic approach on SAP ERP Central Component
-  (ECC). The SAP side is covered by the [SAP layer](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/walkthrough.md).
+  (ECC). The SAP side is covered by the [SAP layer](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md).
+- A centralized or distributed platform. The federated topology is not supported yet: the
+  use case needs Memory, which the federated platform account does not have, and the SAP
+  layer, which needs the Gateway a workload account does not have. `design` refuses it on
+  either side.
 - Amazon Bedrock model access in the Region for the Claude models the platform allows, and for **Titan
   Text Embeddings V2** (procedure search).
 - Amazon API Gateway has a CloudWatch role in the account and Region:
@@ -135,7 +139,8 @@ layers:
   case unless every pack seeds a sandbox.
 - **Writes** (`create`, `update`, `function_import`) are on by default on every system, except a
   system whose `flow` is `obo` (principal propagation: SAP sees the signed-in person). Set
-  `writes: []` on a system to start it read-only.
+  `writes: []` on a system to start it read-only, and leave that system out of every access
+  row's `write`: a row may not grant a write that its system has turned off.
 
 The use case also declares an **SAP access claim** in its own stack: the SAP systems, operations
 and writes it will use, like the authorizations an SAP role requests. The claim must fit inside
@@ -153,16 +158,11 @@ The poller reads a rotated secret again when SAP refuses the old one, or within 
 AWS for SAP MCP Server reads a Basic secret on every request
 ([AWS for SAP MCP Server: Security](https://docs.aws.amazon.com/mcp-sap/latest/awsforsapmcp/security.html)).
 
-Then set the contacts that the shipped procedures cite (`{{CONTACT_AP_TEAM}}` is `ap_team`):
+Then decide on test data:
 
 ```yaml
 use_cases:
   business-operations:
-    contacts:
-      ap_team: ap-team@example.com
-      finance_approvals: finance-approvals@example.com
-      procurement: procurement@example.com
-      warehouse: warehouse@example.com
     test_data:
       enabled: true      # demo SAP systems only: the seeder posts real SAP documents
 ```
@@ -181,6 +181,18 @@ Every other setting has a default: [Configuration](docs/configuration.md).
 # with a run id but not its secret, and passed it with both; ...; Cedar ENFORCE refused the reader's write; ...; the runtime
 # is READY and refused the reader's token
 ./scripts/deploy.sh usecase run business-operations status
+```
+
+Then set the contacts that the shipped procedures cite (`{{CONTACT_AP_TEAM}}` is `ap_team`). They
+are not in `platform.yaml`: they live in the deployed stack, so set them after the first deploy.
+Until one is set, a case whose procedure cites it is held for a person. `verify` names the unset
+ones in its `OK:` line and does not fail on them. Set them on the console's Deployment settings
+page as an admin, or from the terminal:
+
+```bash
+./scripts/deploy.sh usecase run business-operations contacts set \
+  ap_team=ap-team@example.com finance_approvals=finance-approvals@example.com \
+  procurement=procurement@example.com warehouse=warehouse@example.com
 ```
 
 The run checks line in that output shows why a run needs a **run grant** and its secret. The
@@ -212,10 +224,10 @@ so `--create` creates the user (Amazon Cognito mails a temporary password):
 
 What each option lets the user do:
 
-- `--admin`: change the trigger mode. It also adds the user to every group that a pack's
+- `--admin`: change the trigger mode and the deployment's contacts. It also adds the user to every group that a pack's
   `entitlement` names, because the admin group alone gives access to no pack, and the cases list
   would answer 403.
-- `--author`: author packs and procedures.
+- `--author`: author packs and procedures, and set a pack's own contacts.
 - `--limit-owner`: lower a pack's write limits in this stack.
 - `--case-worker`: start the agent on a case. A run that a case worker starts may post SAP writes
   under the pack's auto-write limit with no approval.

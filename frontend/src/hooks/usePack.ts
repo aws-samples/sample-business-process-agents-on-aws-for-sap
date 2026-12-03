@@ -10,7 +10,7 @@ import { fetchRules } from "@/services/rulesService"
 import { fetchControls } from "@/services/controlsService"
 import { fetchDeploymentTriggerMode, fetchPackTriggerMode } from "@/services/triggerModeService"
 import { fetchEvaluations } from "@/services/evaluationsService"
-import { fetchDeploymentSettings } from "@/services/deploymentService"
+import { fetchDeploymentSettings, fetchPackContacts } from "@/services/deploymentService"
 import { fetchPackVersion } from "@/services/versionsService"
 
 /**
@@ -39,6 +39,8 @@ export const usePackControls = (packId: string) =>
   useAuthed(packKey(packId, "controls"), t => fetchControls(packId, t))
 export const usePackTriggerMode = (packId: string) =>
   useAuthed(["trigger-mode", "pack", packId], t => fetchPackTriggerMode(packId, t))
+export const usePackContacts = (packId: string) =>
+  useAuthed(packKey(packId, "contacts"), t => fetchPackContacts(packId, t))
 export const usePackEvaluations = (packId: string) =>
   useAuthed(packKey(packId, "evaluations"), t => fetchEvaluations(packId, t))
 

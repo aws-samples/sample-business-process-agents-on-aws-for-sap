@@ -76,7 +76,8 @@ ACCEPTS_SAMPLING = [
 
 def _shipped_tier_defaults() -> list[str]:
     """The tier defaults the deploy sets when platform.yaml names no model."""
-    return [uc_runtime.DEFAULT_SONNET, uc_runtime.DEFAULT_HAIKU]
+    d = uc_runtime.default_models("us-east-1")
+    return [d["sonnet"], d["haiku"]]
 
 
 @pytest.mark.parametrize("model_id", REJECTS_SAMPLING)

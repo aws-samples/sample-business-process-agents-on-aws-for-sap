@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Production checklist
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 The business process agents are sample code. Passing this checklist does not make them a
 finished product, and **the list is not complete**. It names the checks that this repository
@@ -21,7 +21,7 @@ an agent may make, and who may approve them.
 
 This page covers the business process agents (`use-cases/business-operations/`). The platform,
 the SAP layer and the account-level items (identity, SAP users, network, GuardDuty, Security Hub,
-budgets) are in the [platform and SAP layer checklist](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/production-checklist.md).
+budgets) are in the [platform and SAP layer checklist](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/production-checklist.md).
 Work through that one first.
 
 Every command is `./scripts/deploy.sh usecase run business-operations <verb>`, run from the
@@ -60,8 +60,8 @@ The other roles are in [Roles](roles.md).
       ([configuration](configuration.md#api-contacts-test-data-alarms)). Owner: you.
 - [ ] **You know who is in each group.** Why: each group gives these rights
       ([who may do what](security.md#console-permissions)):
-      - `business-operations-admins` may change the trigger mode.
-      - `-authors` may change packs, procedures, contacts and rule values.
+      - `business-operations-admins` may change the trigger mode and the deployment's contacts.
+      - `-authors` may change packs, procedures, rule values and a pack's own contacts.
       - `-limit-owners` may lower a pack's write limits.
       - `-case-workers` may start the agent on a case. That run can post SAP writes up to the
         pack's auto-write limit with no approval.
@@ -279,8 +279,11 @@ The other roles are in [Roles](roles.md).
 
 ## Operations
 
-- [ ] **Contacts point at monitored addresses.** Why: the procedures send people to them. Check:
-      `production-check` row `contacts`. Owner: you.
+- [ ] **Contacts point at monitored addresses.** Why: the procedures send people to them, and a
+      case whose procedure cites an unset contact is held for a person. Check:
+      `production-check` row `contacts`, which reads each pack's contacts in the stack. It fails
+      on a contact a procedure cites that is unset, and warns on one at `example.com`. With
+      `--offline` there is no `contacts` row. Owner: you.
 - [ ] **Concurrency and polling fit what SAP sustains.** Why: every run and every poll reads SAP.
       Check: `pipeline.max_concurrency` and `pipeline.poller_schedule`, measured under load
       ([pipeline](configuration.md#pipeline)), and SAP-side quotas that cap what the poller can

@@ -66,7 +66,7 @@ def resolve(text: str, pack_id: str) -> str:
     registry.refresh_for_request()
     constants = registry.constants().get(pack_id) or {}
     return config_overrides.substitute(
-        text, config_overrides.deployed_contacts(), constants, pack_id
+        text, config_overrides.contacts(pack_id), constants, pack_id
     )
 
 

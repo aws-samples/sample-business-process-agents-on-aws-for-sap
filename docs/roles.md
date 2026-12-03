@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 Who does what in SAP exception handling, and what gives each role its access today. A role is
 a job, not a person. In a small team, one person can have several roles. The platform roles and
-the SAP roles are in [Roles](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/roles.md).
+the SAP roles are in [Roles](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/roles.md).
 
 This use case adds roles in two scopes:
 
@@ -21,14 +21,14 @@ This use case adds roles in two scopes:
 | Role | Responsible for | Access today |
 |---|---|---|
 | **AI engineer** | The business process agent, its tools and the platform prompt. A new pack's starting files, its intake and its agent configuration, built with the SAP functional consultant. Evaluation runs and cost tuning | `business-operations-pack-admins` and `business-operations-authors` in a development deployment, and AWS credentials for `ops.py` |
-| **Operator** | Running the use case day to day: the trigger mode, contact addresses, a lowered limit, reruns, monitoring, break glass (the emergency stop), and importing a published pack version with a change reference | `business-operations-admins` for the trigger mode. `business-operations-authors` for contacts. `business-operations-limit-owners`, plus a pack's `entitlement.limit_groups` where the pack sets them, to lower its limits. AWS credentials for `ops.py bundle import` |
+| **Operator** | Running the use case day to day: the trigger mode, contact addresses, a lowered limit, reruns, monitoring, break glass (the emergency stop), and importing a published pack version with a change reference | `business-operations-admins` for the trigger mode and the deployment's contacts. `business-operations-limit-owners`, plus a pack's `entitlement.limit_groups` where the pack sets them, to lower its limits. AWS credentials for `ops.py bundle import` |
 
 ## Pack roles
 
 | Role | Responsible for | Access today |
 |---|---|---|
 | **Process owner** | The process, and what its standard operating procedures (SOPs) decide. Agrees to every change to the pack's procedures before the change leaves development | `business-operations-authors`. There is no process owner group |
-| **Process analyst** | Writing and revising the procedures, the general instructions and the rules they cite. Rehearsing each change. Keeping the example cases current | `business-operations-authors`, plus the pack's `author_groups` and `constant_groups` where the pack sets them. To do this from a remote Model Context Protocol (MCP) client such as AWS Quick, also `business-operations-remote-authors` |
+| **Process analyst** | Writing and revising the procedures, the general instructions and the rules they cite. Rehearsing each change. Keeping the example cases current. Setting the pack's own contacts in a deployment | `business-operations-authors`, plus the pack's `author_groups` and `constant_groups` where the pack sets them. To do this from a remote Model Context Protocol (MCP) client such as AWS Quick, also `business-operations-remote-authors` |
 | **Control owner** | The controls on SAP writes: the limits, who approves, the checks before every write, the verifier (a second model that must agree with a payment write), and the tolerances those checks enforce | `business-operations-limit-owners`, plus the pack's `entitlement.limit_groups` where the pack sets them, to lower a limit in one deployment. Limit ceilings, approvers and checks are part of the pack's structure, which only `business-operations-pack-admins` can change |
 | **Case worker** | Working cases: starting runs while the trigger mode is `manual` (**Process** on a case, or **Start *n* runs** on **Cases**), asking the agent about a case, rating finished cases. A run that a case worker starts may post SAP writes up to the pack's auto-write limit with no approval | `business-operations-case-workers`, plus the pack's `entitlement.process_groups` where the pack sets them, to start runs. The pack's `entitlement.groups` to see cases and ask about them. Only an approver can answer the agent's question or decide a case |
 | **Approver** | Approving or denying one proposed SAP write. Making every other decision on a case, including a reply to the agent's question. Above the two-approver limit, a second, different approver must also approve | The pack's `entitlement.approve_groups` |
@@ -50,8 +50,8 @@ A pack's contents are in five parts, and each part has one owner. The parts are 
 | **Agent configuration** | AI engineer |
 | **Evaluations** | Process analysts, with the AI engineer |
 
-The settings that differ per deployment, such as contact addresses and the trigger mode, are the
-operator's.
+The settings that differ per deployment, such as the deployment's contacts and the trigger mode,
+are the operator's. A pack's own contacts are its authors'.
 
 ## Separation of duties
 
@@ -83,7 +83,7 @@ Find your role. Each row starts with the page to read first. The other pages giv
 
 ### Pages for platform and SAP roles
 
-The platform and SAP roles read [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/next-steps.md) first. These
+The platform and SAP roles read [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/next-steps.md) first. These
 are this use case's pages for them:
 
 | You are | Read first | Then |
@@ -99,7 +99,7 @@ are this use case's pages for them:
 | You are | Read first | Then |
 |---|---|---|
 | **AI engineer adding an SAP process** | The [`dev-new-sap-process`](../skills/dev-new-sap-process/SKILL.md) skill, run by your coding assistant | [Packs](packs.md), [Decisions](decisions.md) for why it is built this way, [evaluation runs](operating/evals.md) |
-| **Operator** (runs it day to day) | [The operator console](console.md), then [Operations](operating.md): commands, monitoring, cost, troubleshooting | [Configuration](configuration.md), [Pack promotion](packs/promotion.md), [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/TROUBLESHOOTING.md), the [`ops-run-case`](../skills/ops-run-case/SKILL.md) skill on a deployed stack |
+| **Operator** (runs it day to day) | [The operator console](console.md), then [Operations](operating.md): commands, monitoring, cost, troubleshooting | [Configuration](configuration.md), [Pack promotion](packs/promotion.md), [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/TROUBLESHOOTING.md), the [`ops-run-case`](../skills/ops-run-case/SKILL.md) skill on a deployed stack |
 
 ### Pages for pack roles
 

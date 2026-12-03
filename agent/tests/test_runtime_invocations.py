@@ -559,3 +559,22 @@ def test_a_question_whose_sop_fails_to_load_flags_nothing(harness, runtime):
     assert _codes(asked)[-1] == _codes(processed)[-1] == "SOP_LOAD_ERROR"
     # Only the run that could have written moves the case to review.
     assert len(flagged) == 1
+    # The class name alone, since an S3 key or library text can be in the message.
+    assert flagged[0][1] == "SOP failed to load: SopLoadError"
+
+
+def test_an_unset_contact_holds_the_case_with_a_reason_that_names_it(harness, runtime):
+    flagged = []
+
+    def held(_payload):
+        raise runtime.UnsetContact("finance_ops", ["CONTACT_WAREHOUSE"])
+
+    with (
+        mock.patch.object(runtime, "_resolve_system_prompt", held),
+        mock.patch.object(
+            runtime, "_flag_case_for_review", lambda *a: flagged.append(a)
+        ),
+    ):
+        harness.post([], payload={"case_id": _CASE_ID, "trigger": "manual"})
+    ((_case, reason),) = flagged
+    assert reason.startswith("Contact warehouse is not set for pack finance_ops.")

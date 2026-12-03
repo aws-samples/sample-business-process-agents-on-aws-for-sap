@@ -285,24 +285,13 @@ def test_the_symbol_check_reads_the_pattern_the_agent_substitutes():
     ]
 
 
-def test_contacts_the_sops_cite_and_the_deployment_leaves_unset_are_named(tree):
-    sop = next((tree / "finance_ops" / "sops").glob("*.txt"))
-    sop.write_text("Tell {{CONTACT_GOLF_X}} and {{CONTACT_AP_TEAM}}.")
-    for other in (tree / "finance_ops" / "sops").glob("*.txt"):
-        if other != sop:
-            other.unlink()
-    shutil.rmtree(tree / SECOND / "sops")
-    unset = uc_config.load({"contacts": {"ap_team": " "}})
-    assert uc_packs.unconfigured_contacts(unset, tree) == ["ap_team", "golf_x"]
-    both = {"ap_team": "ap@example.com", "golf_x": "x@example.com"}
-    set_ = uc_config.load({"contacts": both})
-    assert uc_packs.unconfigured_contacts(set_, tree) == []
-    # The resolver upper-cases a key either way; the checks compare lower case.
-    upper = uc_config.load({"contacts": {"AP_TEAM": "ap@example.com", "Golf_X": "x"}})
-    assert upper.contacts == {"ap_team": "ap@example.com", "golf_x": "x"}
-    assert uc_packs.unconfigured_contacts(upper, tree) == []
-    with pytest.raises(ValueError, match="two cases"):
-        uc_config.load({"contacts": {"ap_team": "a@example.com", "AP_TEAM": "b"}})
+def test_contacts_in_platform_yaml_are_refused_with_the_command_that_carries_them():
+    with pytest.raises(
+        ValueError, match="moved to the stack's config table"
+    ) as refused:
+        uc_config.load({"contacts": {"AP_TEAM": "ap@example.com", "warehouse": ""}})
+    # Lowered, as the table keys them, and an empty one left out.
+    assert str(refused.value).endswith("contacts set ap_team=ap@example.com")
 
 
 def test_a_pack_naming_a_tier_the_deployment_does_not_serve_fails_synth(tree):

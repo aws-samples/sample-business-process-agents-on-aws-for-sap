@@ -382,7 +382,6 @@ def build(app, ctx: UseCaseContext, config: dict) -> None:
         f"{ctx.prefix}-uc-{NAME}-knowledge",
         ctx=ctx,
         cfg=cfg.knowledge,
-        contacts=cfg.contacts,
         sap_enabled=bool(cfg.sap.systems),
         cedar_statement=functools.partial(cedar.scoped_permit, principals=principals),
         env=ctx.cdk_env,

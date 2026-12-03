@@ -56,7 +56,7 @@ with a named owner.
   | What you find | Next |
   |---|---|
   | A published service with the entity | As above: `get_metadata`, then `odata_read` with `$top=3` |
-  | A standard service the system has but has not activated | Basis activates it in `/IWFND/MAINT_SERVICE` ([SAP setup, step 3](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/sap-setup.md#3-activate-the-odata-services)) and adds it to the service user's `S_SERVICE`. Write the pack now; it polls once the service is published. Not on the quickest path |
+  | A standard service the system has but has not activated | Basis activates it in `/IWFND/MAINT_SERVICE` ([SAP setup, step 3](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/sap-setup.md#3-activate-the-odata-services)) and adds it to the service user's `S_SERVICE`. Write the pack now; it polls once the service is published. Not on the quickest path |
   | No service exposes the exception | See the triage below. An ABAP developer builds and publishes a Core Data Services (CDS) view. Not on the quickest path |
 
   Give the person in SAP the exact service name and the reason, in one message. Take field
@@ -132,8 +132,10 @@ the amount the write posts with the case's amount and with the limit.
    diff, and the checks against what that stack offers: tools, model tiers, groups, contacts,
    and which pack owns each process type.
    - For a missing group, run `ops add-group business-operations-<g>`.
-   - For a missing contact, add it under `use_cases.business-operations.contacts` and deploy
-     again, or ask an author to set it through `PUT /deployment/settings`.
+   - A missing contact is a warning, not a refusal, and needs no deploy. Set it with
+     `ops contacts set <key>=<email> [--pack <pack_id>]`, or ask an admin (Deployment settings)
+     or the pack's authors (its Overview). Until then, a case whose procedure cites it is held
+     for a person.
 
 ## 5. Import into development
 
@@ -162,7 +164,7 @@ keys. So a nudge for a record that is not an exception creates nothing.
    CloudFormation shortens generated role names. Grant the SAP host's role `sts:AssumeRole`
    on exactly that ARN.
 3. On the SAP side, import the SAP layer's generic outbox once per system
-   ([`layers/sap/abap/`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/abap): table `ZAWS_EVT_OUTBOX`, class
+   ([`layers/sap/abap/`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/abap): table `ZAWS_EVT_OUTBOX`, class
    `ZCL_AWS_EVT_OUTBOX`, SM36 report `ZAWS_EVT_DRAIN`). Its class header lists the SDK setup
    (`/AWS1/IMG` profile `ZAWS_EVT`, TVARVC `ZAWS_EVT_BUS_ARN` and `ZAWS_EVT_SYSTEM`).
    - Then write the pack's Business Add-In (BAdI) implementation, which calls

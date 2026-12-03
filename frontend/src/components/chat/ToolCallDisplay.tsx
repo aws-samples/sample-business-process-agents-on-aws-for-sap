@@ -106,7 +106,9 @@ export function ToolCallDisplay({ name, args, status, result }: ToolRenderProps)
           className={`mt-1 rounded-lg border-l-2 p-2 text-xs ${TONE_BANNER.danger}`}
           role="status"
         >
-          This tool call failed. The case state may not reflect the intended change.
+          {tick.readOnly
+            ? "This read failed. Nothing was changed."
+            : "This tool call failed. The case state may not reflect the intended change."}
         </div>
       )}
 

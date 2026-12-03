@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Controls and evidence
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
 
 This page is for a control owner or an auditor. It lists every way this use case can change SAP
 or change its own behavior, who allows each change, and where the record of it is kept. How each
@@ -34,7 +34,7 @@ record is what connects an SAP change to the run, the approver and the schedule 
 Gateway call includes the run id (`x-audit-correlation-id`), and the SAP layer forwards it to the
 AWS for SAP MCP (Model Context Protocol) Server. Under `obo` (on behalf of), SAP works as the
 signed-in person, which SAP calls principal propagation
-([Which flow](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/layers/sap/walkthrough.md#sign-in-flows)).
+([Which flow](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md#sign-in-flows)).
 
 **Self-approval.** This use case does not stop the person who started a run from approving it.
 If your separation-of-duties rule requires that, set the pack's approver group to people who do
@@ -45,8 +45,8 @@ not start runs, or set a two-approver limit ([production checklist](production-c
 | Change | Who may make it | Record |
 |---|---|---|
 | A procedure's wording, the agent's instructions | Pack authors (`business-operations-authors`, narrowed per pack), in a development deployment only; other stacks take it by importing a reviewed pack version | Each save is a pack version naming its author; the SOP bucket is versioned and no principal can delete a version (old versions expire after seven years, below); each case names the exact procedure version it followed |
-| A tolerance's value | Pack authors with the pack's `constant_groups`, in a development deployment, as a new pack version | The pack version and its audit record |
-| A contact | Pack authors, per deployment | The configuration table, with point-in-time recovery |
+| A tolerance's value | Pack authors with the pack's `constant_groups`, in a development deployment, as a new pack version. A tolerance a write guard reads needs a pack admin (`business-operations-pack-admins`) | The pack version and its audit record |
+| A contact | Administrators (`business-operations-admins`) for the deployment's contacts, and pack authors for a pack's own, which win over them. Per deployment, in any stage | The configuration table, with point-in-time recovery |
 | A lower write limit | Limit owners (`business-operations-limit-owners`, narrowed per pack by `limit_groups`), per deployment; a limit can be lowered, never raised above the pack's value | The configuration table, with point-in-time recovery |
 | A pack's structure: its SAP data, tools, limit defaults, new exception types | Pack administrators, in a development deployment only; other stacks take it by importing a reviewed pack version | Each pack version and the audit record of who activated it, when, and with which change reference (`bundle versions <pack>`, below) |
 | Trigger mode: whether new cases start on their own | Administrators (`business-operations-admins`) | An alert to the operations topic naming the principal, from AWS CloudTrail |
@@ -72,7 +72,7 @@ key. The exception is the knowledge bases' S3 Vectors buckets, which stay on S3-
 because a use case cannot add the S3 Vectors service to the platform key's policy.
 
 Decide each retention period with your records policy before production. The
-[data classification template](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.0/docs/DATA_CLASSIFICATION.md) lists what each record
+[data classification template](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/DATA_CLASSIFICATION.md) lists what each record
 contains.
 
 ## Case record contents
