@@ -600,8 +600,12 @@ def _packs_route(monkeypatch, role, published=None):
     aws.objects[("reg", "registry.json")] = json.dumps(
         published or tp.PUBLISHED
     ).encode()
+    import pack_access
     import registry
 
+    # pack_access reads PROMOTION_ROLE at import, and another test file may have
+    # imported it in another role.
+    importlib.reload(pack_access)
     monkeypatch.setattr(registry, "_get_s3", lambda: aws)
     monkeypatch.setattr(
         boto3, "client", lambda name, *a, **k: Lambda() if name == "lambda" else aws
