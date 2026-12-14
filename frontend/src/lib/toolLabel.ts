@@ -7,7 +7,7 @@
  * Display-only, and deliberately a second source of labels rather than the one
  * `lib/caseTimeline.ts` uses. That one reads `Evidence.kind`, which exists so the UI
  * never pattern-matches tool names — but evidence is written server-side *after* the
- * turn, and `packages/run-client`'s `mapSegment` drops it on the way to the chat
+ * turn, and `lib/run/traces.ts`'s `mapSegment` drops it on the way to the chat
  * stream. So a tick in the conversation has only the tool name and its arguments, live
  * or replayed, and this is the table that turns those into a sentence.
  *
@@ -19,35 +19,25 @@
  * labels is the upgrade, not a parser.
  */
 
-import type { ToolCallStatus } from "@/components/chat/types"
+import {
+  SAP_TOOL_LABELS,
+  bareToolName,
+  toolTicker,
+  type ToolTick,
+  type ToolVerb,
+} from "@sap-kit/app/chat/toolLabel"
 
-/**
- * Gateway targets prefix their tools: `target___odata_read`. Stripped in three other
- * places already — `basic_agent.py`, `evidence.py:_tool_key`, and (via this) the chat
- * tree. Any of them missing the strip shows the operator a Gateway implementation
- * detail as if it were the name of an SAP call.
- */
-export function bareToolName(name: string): string {
-  return (name || "").split("___").pop() || ""
-}
-
-type Verb = { present: string; past: string; writes?: true }
+export { bareToolName }
+export type { ToolTick }
 
 /**
  * `writes` marks the four calls that change SAP. Nothing else in the app treats a
  * DynamoDB case update or a ticket as a write, and neither should the spine: the
  * distinction the operator is scanning for is "did this touch the ERP".
  */
-const VERBS: Record<string, Verb> = {
-  odata_read: { present: "reading", past: "read" },
-  odata_count: { present: "counting", past: "counted" },
-  odata_update: { present: "updating", past: "updated", writes: true },
-  odata_create: { present: "creating", past: "created", writes: true },
+const VERBS: Record<string, ToolVerb> = {
+  ...SAP_TOOL_LABELS.verbs,
   odata_delete: { present: "deleting", past: "deleted", writes: true },
-  odata_function_import: { present: "calling", past: "called", writes: true },
-  find_sap_services: { present: "finding the service for", past: "found the service for" },
-  get_metadata: { present: "reading the metadata for", past: "read the metadata for" },
-  get_service_hints: { present: "reading the hints for", past: "read the hints for" },
   search_sap_sops: { present: "checking the SOP for", past: "checked the SOP for" },
   load_sop: { present: "loading the SOP for", past: "loaded the SOP for" },
   skills: { present: "loading the SOP for", past: "loaded the SOP for" },
@@ -80,65 +70,9 @@ const SUBJECT_KEYS = [
   "query",
   "service_name",
   "title",
+  // Retrieve's `retrievalQuery.text`: last, so no other tool's subject changes.
+  "text",
 ] as const
-
-const SUBJECT_RE = new RegExp(`"(${SUBJECT_KEYS.join("|")})"\\s*:\\s*"([^"]*)"`, "g")
-
-/** `identifier_fields`/`parameters` are objects; their scalar values are the key. */
-const KEY_OBJECT_RE = /"(?:identifier_fields|parameters)"\s*:\s*\{([^}]*)\}/
-const SCALAR_RE = /:\s*(?:"([^"]*)"|(-?\d+(?:\.\d+)?))/g
-/** An OData `$filter` string; the document number is whatever it quotes. */
-const FILTER_RE = /"filter"\s*:\s*"((?:[^"\\]|\\.)*)"/
-const QUOTED_RE = /'([^']*)'/g
-
-/** Long enough for `A_PurchaseOrderItem 4500000123/10`, short enough to stay one line. */
-const SUBJECT_MAX = 56
-
-/**
- * Read the arguments with regexes rather than `JSON.parse`, because in both of the
- * cases that reach a tick the blob is not valid JSON: a live call's arguments stream in
- * token by token, and a stored `tool_input` is cut at `TOOL_INPUT_MAX_BYTES = 256`
- * (`evidence.py`) — routinely mid-string. One lenient path covers both; a parse would
- * throw on the common case.
- */
-function firstOf(args: string, keys: readonly string[]): string | undefined {
-  const found = new Map<string, string>()
-  for (const [, key, value] of args.matchAll(SUBJECT_RE)) {
-    if (value && !found.has(key)) found.set(key, value)
-  }
-  for (const key of keys) {
-    const value = found.get(key)
-    if (value) return value
-  }
-  return undefined
-}
-
-function keyFrom(args: string): string | undefined {
-  const fields = KEY_OBJECT_RE.exec(args)
-  if (fields) {
-    const values = [...fields[1].matchAll(SCALAR_RE)]
-      .map(m => m[1] ?? m[2])
-      .filter((v): v is string => Boolean(v))
-    if (values.length) return values.join("/")
-  }
-  const filter = FILTER_RE.exec(args)
-  if (filter) {
-    const quoted = [...filter[1].matchAll(QUOTED_RE)].map(m => m[1]).filter(Boolean)
-    if (quoted.length) return quoted.join("/")
-  }
-  return undefined
-}
-
-export type ToolTick = {
-  /** "read", "updating" — past tense only for a call that actually completed. */
-  verb: string
-  /** The object acted on, or undefined when the arguments named nothing. */
-  subject?: string
-  /** True for the four calls that change SAP, so the tick can carry more weight. */
-  writes: boolean
-  /** True for a call that changes nothing anywhere, so a failed one changed nothing. */
-  readOnly: boolean
-}
 
 /**
  * The calls that change nothing: not SAP, not the case, not a ticket or a notification.
@@ -158,41 +92,10 @@ const READ_ONLY = new Set([
   "demo_get_ticket",
   "get_precedent",
   "check_vendor_risk",
+  "Retrieve",
   "calculator",
   "current_time",
 ])
 
-/**
- * Past tense is reserved for `complete`. An `error` or `incomplete` call reads as the
- * attempt it was — "updating A_SupplierInvoice 5100001976" beside the mark that says how
- * it ended — because `incomplete` means the run stopped without a result and the write
- * may well have landed. "Updated" there would claim an outcome nobody confirmed.
- */
-export function toolTick(name: string, args: string, status: ToolCallStatus): ToolTick {
-  const bare = bareToolName(name)
-  const verb = VERBS[bare]
-  const blob = args || ""
-
-  let subject = firstOf(blob, SUBJECT_KEYS)
-  const key = keyFrom(blob)
-  if (subject && key && !subject.includes(key)) subject = `${subject} ${key}`
-  else if (!subject) subject = key
-  if (subject && subject.length > SUBJECT_MAX) subject = `${subject.slice(0, SUBJECT_MAX - 1)}…`
-
-  const done = status === "complete"
-  // An unknown tool is named, not dressed up — the same fallthrough the backend takes
-  // when a tool has no evidence kind.
-  if (!verb)
-    return {
-      verb: done ? "ran" : "running",
-      subject: subject ? `${bare} ${subject}` : bare,
-      writes: false,
-      readOnly: false,
-    }
-  return {
-    verb: done ? verb.past : verb.present,
-    subject,
-    writes: Boolean(verb.writes),
-    readOnly: READ_ONLY.has(bare),
-  }
-}
+/** Past tense only for `complete`: see the kit's `toolTicker`. */
+export const toolTick = toolTicker({ verbs: VERBS, readOnly: READ_ONLY, subjectKeys: SUBJECT_KEYS })

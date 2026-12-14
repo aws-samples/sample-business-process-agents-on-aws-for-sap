@@ -1,7 +1,8 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The three Strands hooks a run carries: turn limit, metrics, and evidence.
+"""The Strands hooks a run carries: turn limit, metrics, evidence, and the SAP write
+record.
 
 Each is a plain object holding per-run state, constructed in ``_create_agent`` and
 registered on the adapter's per-thread clone by the ``_Hooks`` HookProvider that
@@ -9,8 +10,9 @@ stays in basic_agent.py. That split is deliberate: the hooks are what a run
 observes, and ``_Hooks`` is *where* the observation is attached, which is a fact
 about ag-ui-strands' cloning behaviour rather than about any one hook.
 
-All three are read-only with respect to the agent loop except MaxTurnsHook, whose
-whole job is to call ``agent.cancel()``. MetricsHook's run-budget check stops a run
+All are read-only with respect to the agent loop except MaxTurnsHook, whose whole job
+is to call ``agent.cancel()``, and SapWriteHook, which cancels a SAP write it could not
+record. MetricsHook's run-budget check stops a run
 through that same call (``MaxTurnsHook.stop``), so there is one cancel path and one
 place the stream reads why a run stopped.
 """
@@ -26,9 +28,17 @@ from strands.hooks import (
     AfterToolCallEvent,
     BeforeInvocationEvent,
     BeforeModelCallEvent,
+    BeforeToolCallEvent,
 )
 
-from .agent_metrics import _estimate_cost, emit_agent_metrics, emit_failure_metric
+from . import approvals
+from .agent_metrics import (
+    _estimate_cost,
+    emit_agent_metrics,
+    emit_failure_metric,
+    is_priced,
+)
+from .case_persistence import record_sap_write
 from .evidence import (
     _SOP_HEADER_RE,
     _tool_key,
@@ -36,6 +46,7 @@ from .evidence import (
     result_text,
     tool_failed,
 )
+from .mcp_topology import SAP_WRITE_TOOLS
 
 #: What a run may spend when its pack's `run_budget` leaves a limit unset. The same
 #: values are the `default`s in packs/pack.schema.json. They sit several times above any
@@ -98,6 +109,50 @@ class MaxTurnsHook:
             )
             emit_failure_metric("RepeatedToolErrors", "consecutive")
             self.stop(event.agent, "REPEATED_TOOL_ERRORS")
+
+
+class SapWriteHook:
+    """Records on the case that this run started a SAP write, before each one.
+
+    A run that wrote to SAP and died before its closing `update_case_state` leaves its
+    case `processing`, and SQS redelivers its message. The invoker parks such a case for
+    a person instead of running it again, which would write a second time. A write that
+    cannot be recorded is not made.
+
+    Registered after the approval hook (`basic_agent._Hooks`), and only a call that goes to
+    the Gateway is recorded: not one the approval hook cancelled, nor one it paused on its
+    interrupt, whose later hooks Strands still calls. Recorded, those read as a started
+    write, and the invoker parked the redelivery of a run that wrote nothing.
+    """
+
+    def __init__(self, case_id: str, run_id: str):
+        self._case_id = case_id
+        self._run_id = run_id
+
+    def before_tool(self, event: BeforeToolCallEvent) -> None:
+        name = str((event.tool_use or {}).get("name", "")).split("___")[-1]
+        if not self._case_id or name not in SAP_WRITE_TOOLS:
+            return
+        if event.cancel_tool or _paused(event):
+            return
+        if not record_sap_write(self._case_id, self._run_id, name):
+            event.cancel_tool = (
+                "Write refused: the case could not record that this run writes to SAP, "
+                "so a retry could write twice. Do not retry, and do not try another tool "
+                "that writes to SAP. Set the case to manual_review_required with this "
+                "reason in the note, and stop."
+            )
+
+
+def _paused(event: BeforeToolCallEvent) -> bool:
+    """Whether the approval hook paused this call: its interrupt waits unanswered. Strands
+    has no public accessor; this reads `_interrupt_state` as the kit does
+    (`approvals._open_interrupts`)."""
+    state = getattr(event.agent, "_interrupt_state", None)
+    waiting = (getattr(state, "interrupts", None) or {}).get(
+        event._interrupt_id(approvals.INTERRUPT)
+    )
+    return waiting is not None and waiting.response is None
 
 
 class MetricsHook:
@@ -192,6 +247,12 @@ class MetricsHook:
             "cache_read_tokens": self.last_cache_read_tokens,
             "cache_write_tokens": self.last_cache_write_tokens,
             "estimated_cost_usd": self.last_estimated_cost_usd,
+            # The estimate is a bound, not a price, when a model has no listed price.
+            "cost_unpriced": not is_priced(self._model_id)
+            or any(
+                c.get("model_id") and not is_priced(str(c["model_id"]))
+                for c in self.verifier_calls
+            ),
             "verifier_calls": list(self.verifier_calls),
         }
 

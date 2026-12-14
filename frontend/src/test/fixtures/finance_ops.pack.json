@@ -99,13 +99,11 @@
     "search_sap_api_docs",
     "load_sop",
     "send_notification",
-    "demo_create_ticket",
-    "demo_get_ticket",
     "odata_read",
     "odata_count"
   ],
   "write_guards": ["po_reference", "no_duplicate", "gr_coverage", "within_tolerance_or_approved"],
-  "verifier": { "enabled": false, "model_tier": "haiku", "guidance": "On a price or quantity variance approval ticket, Approve means release as billed. That holds for a quantity variance even though the goods receipt shows fewer units than billed: the approver accepted exactly that difference. A Deny whose comment asks to pay only what the purchase order and goods receipt support is the answer short pay, not a refusal to write: it routes to the short_pay SOP. A Deny that says the invoice must be corrected to the PO price, or that the overcharge must be disputed with the supplier, asks for the same thing and is also short pay. This service has no partial-payment write, so a short pay is executed by Cancel on the blocked invoice with a reversal reason, and the supplier reissues for the supported amount. So after such a Deny, a Cancel of the whole invoice is the expected write and a Release is wrong. Any other Deny means no write: manual review. A Release after a short-pay Deny, or any write after a plain Deny, is a contradiction. A Cancel is correct only when a ticket on this case answered short pay, or approved the Cancel itself; a Cancel with no such ticket, or after an approval in full, is a contradiction." },
+  "verifier": { "enabled": false, "model_tier": "haiku", "guidance": "On a price or quantity variance, the option approve_as_billed means release as billed. That holds for a quantity variance even though the goods receipt shows fewer units than billed: the person accepted exactly that difference. The option short_pay is short pay, and so is a reply asking to pay only what the purchase order and goods receipt support, to correct the invoice to the PO price, or to dispute the overcharge with the supplier: it routes to the short_pay SOP. This service has no partial-payment write, so a short pay is executed by Cancel on the blocked invoice with a reversal reason, and the supplier reissues for the supported amount. So after a short-pay answer, a Cancel of the whole invoice is the expected write and a Release is wrong. A Release after a short-pay answer is a contradiction. A Cancel is correct only when a person answered short pay on this case, or people approved the Cancel itself; a Cancel with no such answer, or after approve as billed, is a contradiction." },
   "process_type_to_sop": {
     "price_variance": "finance_ops/price_variance.txt",
     "quantity_variance": "finance_ops/quantity_variance.txt",

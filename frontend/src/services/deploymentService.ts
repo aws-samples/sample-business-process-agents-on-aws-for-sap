@@ -3,42 +3,23 @@
 
 import { getConfig } from "@/lib/config"
 import { apiFetch, readApiError } from "@/lib/apiFetch"
+import type {
+  ContactsSaved,
+  DeploymentSettings,
+  DeploymentStop,
+  DeploymentStopped,
+  PackContacts,
+} from "@/types/generated-api"
+
+export type { DeploymentStop }
 
 /**
  * `/deployment/settings`: what applies to every pack in this stack. The contact addresses
  * the SOPs name by role (`{{CONTACT_<KEY>}}`), and the facts of the deployment: its mode and
  * each SAP system's role. Not in `aws-exports.json`, which anyone can fetch.
  *
- * Distinct from `lib/config`'s `getConfig()`, which reads the deploy-time console config.
+ * Distinct from `lib/config`'s `getConfig()`, which reads the deploy-time app config.
  */
-
-export type SystemRole = "sandbox" | "development" | "quality" | "production"
-
-export interface SapSystem {
-  name: string
-  system_role: SystemRole
-}
-
-export interface DeploymentFacts {
-  mode: "workshop" | "production"
-  promotion_role?: "development" | "quality" | "production"
-  /**
-   * True outside development: every pack and SOP write over HTTP is refused, and a pack
-   * arrives only by an import. The console shows "This stack takes packs by promotion only".
-   */
-  promotion_only?: boolean
-  sap_systems: SapSystem[]
-  /** At least one system and none is production: the console shows the sandbox band. */
-  non_production: boolean
-}
-
-export interface EffectiveContact {
-  /** Null while nobody set it: a case whose procedure cites it is held for a person. */
-  value: string | null
-  kind: "contact"
-  /** Where the value comes from: the pack's own, the deployment's, or null while unset. */
-  source: "pack" | "deployment" | null
-}
 
 /** A contact's key as stored and saved (`ap_team`), from its placeholder (`CONTACT_AP_TEAM`). */
 export const contactKey = (symbol: string) => symbol.replace(/^CONTACT_/, "").toLowerCase()
@@ -46,66 +27,8 @@ export const contactKey = (symbol: string) => symbol.replace(/^CONTACT_/, "").to
 /** Any lower snake-case key is a contact: a procedure names one by citing it. */
 export const CONTACT_KEY = /^[a-z][a-z0-9_]*$/
 
-export interface DeploymentSettings {
-  contacts: {
-    /** The deployment's contacts, key → address (`ap_team`): every pack's fallback. */
-    values: Record<string, string>
-    /** Key → the packs whose active procedures cite it. */
-    cited_by: Record<string, string[]>
-    /** Keyed `CONTACT_<KEY>`, as a SOP cites it. */
-    effective: Record<string, EffectiveContact>
-  }
-  deployment: DeploymentFacts
-  /** What the caller may do across the deployment, from the rules the write routes use. */
-  access?: { may_create_pack: boolean; may_edit_contacts: boolean }
-  /** The last emergency stop, or null when this stack has had none. */
-  last_stop?: DeploymentStop | null
-}
-
-/** One run an emergency stop reached: its grant is revoked whatever else took. */
-export interface StoppedRun {
-  run_id: string
-  /** Null for a run with no case: a question, a rehearsal, a probe. */
-  case_id: string | null
-  /** The runtime agreed to stop the session. */
-  session_stopped: boolean
-  /** The case's `live_run` was still this run's, and is released. */
-  released: boolean
-  /** The case read `processing` and now reads `manual_review_required`. */
-  parked: boolean
-}
-
-/**
- * `POST /deployment/stop` (6.3): the deployment's trigger mode set to manual, every run grant
- * revoked, each case's session stopped and the case parked for a person.
- */
-export interface DeploymentStop {
-  stopped_at: string
-  /** "ops@example.com (8f0c…)": the caller and their subject. */
-  stopped_by: string
-  reason: string
-  /** False when the trigger mode could not be written. */
-  trigger_mode_set: boolean
-  runs_total: number
-  /** At most 100. */
-  runs: StoppedRun[]
-  /** False when the time budget ran out before every session stop was asked. */
-  complete: boolean
-  /**
-   * True from the stop until an administrator clears it (7.2): while it stands, nothing new
-   * starts. Clearing ends it; the trigger mode stays manual until someone sets it to auto.
-   */
-  stands: boolean
-  /** The agent queue's consumer was paused, so queued work waits there until the clear. */
-  queue_held?: boolean
-  /** Who cleared the stop, when and why; absent while it stands. */
-  cleared_at?: string
-  cleared_by?: string
-  clear_reason?: string
-}
-
 /** Ends a standing stop, with a reason. Admins only. The trigger mode stays manual. */
-export async function clearStop(reason: string, token: string): Promise<{ stop: DeploymentStop }> {
+export async function clearStop(reason: string, token: string): Promise<DeploymentStopped> {
   const { apiUrl } = await getConfig()
   return apiFetch(
     `${apiUrl}/deployment/stop/clear`,
@@ -129,7 +52,7 @@ export async function fetchDeploymentSettings(token: string): Promise<Deployment
 export async function saveContacts(
   contacts: Record<string, string | null>,
   token: string
-): Promise<{ updated: number; updated_by: string }> {
+): Promise<ContactsSaved> {
   const { apiUrl } = await getConfig()
   return apiFetch(
     `${apiUrl}/deployment/settings`,
@@ -140,10 +63,7 @@ export async function saveContacts(
 }
 
 /** The emergency stop. Gated as the deployment's trigger mode is: admins only. */
-export async function stopDeployment(
-  reason: string,
-  token: string
-): Promise<{ stop: DeploymentStop }> {
+export async function stopDeployment(reason: string, token: string): Promise<DeploymentStopped> {
   const { apiUrl } = await getConfig()
   return apiFetch(
     `${apiUrl}/deployment/stop`,
@@ -151,22 +71,6 @@ export async function stopDeployment(
     "Could not stop the deployment",
     readApiError
   )
-}
-
-/** `GET /packs/{pack_id}/contacts`: each contact the pack cites or sets, resolved pack then deployment. */
-export interface PackContacts {
-  pack_id: string
-  /** Keyed `CONTACT_<KEY>`. `cited_by` names the process types whose procedure cites it. */
-  contacts: Record<
-    string,
-    EffectiveContact & {
-      cited_by: string[]
-      /** The deployment's address, which clearing the pack's own value falls back to. */
-      deployment_value: string | null
-    }
-  >
-  /** The pack's authors. */
-  may_edit: boolean
 }
 
 export async function fetchPackContacts(packId: string, token: string): Promise<PackContacts> {
@@ -184,7 +88,7 @@ export async function savePackContacts(
   packId: string,
   contacts: Record<string, string | null>,
   token: string
-): Promise<{ updated: number; updated_by: string }> {
+): Promise<ContactsSaved> {
   const { apiUrl } = await getConfig()
   return apiFetch(
     `${apiUrl}/packs/${encodeURIComponent(packId)}/contacts`,

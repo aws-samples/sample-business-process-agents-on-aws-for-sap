@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The console API, served from memory, on the resource tree the API is moving to: a pack's
+ * The app's API, served from memory, on the resource tree the API is moving to: a pack's
  * parts under `/packs/{pack_id}/…`, what applies to every pack under `/deployment/…`. Every
  * path a service calls has a handler; `test/drift/mock-handlers.test.ts` keeps the two in
  * step. What a role may do follows `GET /registry`'s `access`, decided here as the API's own
@@ -12,8 +12,15 @@
  */
 import { http, HttpResponse, type HttpHandler, type WebSocketHandler } from "msw"
 import { CaseStatus, type WorkItem } from "@/types/cases"
-import { TicketStatus } from "@/types/generated-tickets"
+import type { RatingEvent } from "@/services/casesService"
 import { Source } from "@/types/generated-cases"
+import {
+  Action,
+  LessonStatus,
+  RetiredReason,
+  Status as LessonOutcomeStatus,
+  type LessonProposal,
+} from "@/types/generated-lessons"
 import {
   CASES,
   CONTACTS,
@@ -23,7 +30,7 @@ import {
   PACK_DOC,
   PACK_DOCUMENTS,
   SOPS,
-  TICKETS,
+  releaseWrite,
 } from "./fixtures"
 import {
   ADMINS_GROUP,
@@ -41,6 +48,8 @@ import {
   type Replay,
 } from "./runChannel"
 import { answer, processRun, rehearsal, resume, type RecordedRun } from "./runs"
+import type { Approval } from "@sap-kit/app/approvals/ProposalCard"
+import type { ProposalView } from "@/services/proposalsService"
 
 export const API = "/__mock_api"
 
@@ -56,9 +65,8 @@ export const EXPORTS = {
   apiUrl: API,
   runEventsHttpDomain: EVENTS_HTTP_DOMAIN,
   runEventsRealtimeDomain: EVENTS_REALTIME_DOMAIN,
-  ticketingEnabled: true,
   adminsGroup: ADMINS_GROUP,
-  features: { test_data: false },
+  features: { test_data: false, lessons: true },
   brand: { name: "Business Operations", subtitle: "SAP exception handling" },
 }
 
@@ -86,10 +94,12 @@ const PART_OF: Record<string, string> = {
   write_limit_waiver: "controls",
   run_budget: "agent_configuration",
   model_effort: "agent_configuration",
+  temperature: "agent_configuration",
   context_editing: "agent_configuration",
   source: "intake",
   fields: "intake",
   case_document_check: "intake",
+  precedent_key: "intake",
   sap_service: "intake",
   display_name: "procedures",
   description: "procedures",
@@ -100,6 +110,7 @@ const PART_OF: Record<string, string> = {
   entitlement: "controls",
   write_guards: "controls",
   write_amount_field: "controls",
+  limit_currency: "controls",
   verifier: "controls",
   model_tier: "agent_configuration",
   max_turns: "agent_configuration",
@@ -127,10 +138,63 @@ const promotionRefusal = () => (promotionOnly() ? forbidden(PROMOTION_REFUSAL) :
 export const SCENARIO_KEY = "mock.scenario"
 const emptyStack = () =>
   typeof localStorage !== "undefined" && localStorage.getItem(SCENARIO_KEY) === "empty"
+/** `GET /cases/{id}/ratings`, newest first, as the rating route appends them. */
+const ratingEvents = new Map<string, RatingEvent[]>()
 const cases = new Map<string, WorkItem>(
   emptyStack() ? [] : CASES.map(c => [c.case_id, structuredClone(c)])
 )
-const tickets = new Map(TICKETS.map(t => [t.ticket_id, structuredClone(t)]))
+
+/** The lesson review queue (`GET /lessons`): one proposal from each author, one approved. */
+const DAY = 86_400
+const epoch = () => Math.floor(Date.now() / 1000)
+function seedLessons(): LessonProposal[] {
+  const from = CASES.find(c => c.status === CaseStatus.Complete) ?? CASES[0]
+  const t = epoch()
+  const base = {
+    pack_id: PACK.id,
+    process_type: from?.exception_type ?? "price_variance",
+    scope_vendor: String(from?.attributes?.supplier_number ?? "all"),
+    screen: { action: Action.None },
+    source_case: from?.case_id,
+    status: LessonStatus.Proposed,
+  }
+  return [
+    {
+      ...base,
+      proposal_id: "8f9d3c1e-0b6a-4d2e-9a51-3c7e2b1f0a01",
+      text: "This supplier bills freight on a separate line; match it to the freight PO line, not the goods line.",
+      proposed_by: "ana@example.com",
+      proposed_by_name: "ana@example.com",
+      created_at: t - 2 * DAY,
+      expires_at: t + 28 * DAY,
+    },
+    {
+      ...base,
+      proposal_id: "8f9d3c1e-0b6a-4d2e-9a51-3c7e2b1f0a02",
+      text: "Check the goods receipt date before treating a quantity gap as a short delivery.",
+      proposed_by: "sam@example.com",
+      proposed_by_name: "sam@example.com",
+      created_at: t - DAY,
+      expires_at: t + 29 * DAY,
+    },
+    {
+      ...base,
+      proposal_id: "8f9d3c1e-0b6a-4d2e-9a51-3c7e2b1f0a03",
+      scope_vendor: "all",
+      text: "A price variance under the tolerance needs no approver, even on a blocked invoice.",
+      proposed_by: "ana@example.com",
+      proposed_by_name: "ana@example.com",
+      status: LessonStatus.Approved,
+      approved_by: "sam@example.com",
+      approved_by_name: "sam@example.com",
+      approved_at: t - 5 * DAY,
+      memory_record_id: "mem-0001",
+      created_at: t - 9 * DAY,
+      expires_at: t + 85 * DAY,
+    },
+  ]
+}
+let lessons = seedLessons()
 
 /** Runs in flight, by slot: a case id, or a case-less run's session id. */
 const running = new Map<string, { runId: string; replay: Replay; before?: Partial<WorkItem> }>()
@@ -217,14 +281,14 @@ export function resetMockContacts(): void {
   Object.assign(deploymentContacts, CONTACTS)
 }
 
-/** Put the cases and tickets back as the fixtures have them, for a test that decides one. */
+/** Put the cases back as the fixtures have them, for a test that decides one. */
 export function resetMockCases(): void {
   for (const slot of [...running.keys()]) stopRun(slot)
   lastStop = null
+  proposals.clear()
   cases.clear()
   for (const c of CASES) cases.set(c.case_id, structuredClone(c))
-  tickets.clear()
-  for (const t of TICKETS) tickets.set(t.ticket_id, structuredClone(t))
+  lessons = seedLessons()
 }
 const sops = new Map(Object.entries(SOPS))
 const doc = structuredClone(PACK_DOC) as Record<string, unknown> & {
@@ -240,6 +304,7 @@ const doc = structuredClone(PACK_DOC) as Record<string, unknown> & {
   verifier?: { enabled?: boolean }
   write_amount_field?: string
   write_limit_waiver?: unknown
+  limit_currency?: string
 }
 const evals = structuredClone(EVALS) as Record<string, unknown>[]
 let basePrompt = PACK_DOCUMENTS.base_prompt
@@ -273,7 +338,7 @@ let lastStop: {
 function stopBody() {
   const s = lastStop!
   return {
-    error: `An emergency stop stands: ${s.reason} (${s.stopped_by}, ${s.stopped_at}). Nothing starts until an admin clears it.`,
+    error: `An emergency stop stands: ${s.reason} (${s.stopped_by}, ${s.stopped_at}). Nothing starts until someone clears it.`,
     emergency_stop: {
       stands: true,
       stopped_at: s.stopped_at,
@@ -294,167 +359,56 @@ const limitOverrides: Record<string, number> = {
 }
 let packVersion = 14
 
-/** The versions this stack stores, newest first (`_bundles/<pack_id>/<v>.json`), as the
- *  versions routes list them. Every save below adds one. */
-interface MockVersion {
-  version: number
-  made_by: string
-  made_at: string
-  via: string
-  parts: string[]
-  keys: string[]
-  files: string[]
-  origin: { via: string; by: string | null; at: string | null; change_ref: string | null }
-}
-const versions: MockVersion[] = [
-  {
-    version: 14,
-    made_by: "ana@example.com",
-    made_at: "2026-11-19T10:02:11+00:00",
-    via: "edit",
-    parts: ["procedures"],
-    keys: [],
-    files: ["sops/price_variance.txt"],
-    origin: {
-      via: "edit",
-      by: "ana@example.com",
-      at: "2026-11-19T10:02:11+00:00",
-      change_ref: null,
-    },
-  },
-  {
-    version: 13,
-    made_by: "ana@example.com",
-    made_at: "2026-11-18T16:40:00+00:00",
-    via: "edit",
-    parts: ["procedures"],
-    keys: ["constants"],
-    files: ["pack.json"],
-    origin: {
-      via: "edit",
-      by: "ana@example.com",
-      at: "2026-11-18T16:40:00+00:00",
-      change_ref: null,
-    },
-  },
-  ...Array.from({ length: 12 }, (_, i) => {
-    const v = 12 - i
-    const at = new Date(Date.UTC(2026, 10, 5 + Math.floor(v / 2), 9 + (v % 8))).toISOString()
-    return {
-      version: v,
-      made_by: v === 0 ? "deploy" : "sam@example.com",
-      made_at: at,
-      via: v === 0 ? "seed" : "edit",
-      parts:
-        v === 0 ? [] : v % 3 === 0 ? ["controls"] : v % 3 === 1 ? ["procedures"] : ["evaluations"],
-      keys: v % 3 === 0 ? ["constants"] : [],
-      files:
-        v === 0
-          ? []
-          : v % 3 === 1
-            ? ["sops/invoice_matching.txt"]
-            : v % 3 === 2
-              ? ["evals.json"]
-              : ["pack.json"],
-      origin: {
-        via: v === 0 ? "seed" : "edit",
-        by: v === 0 ? null : "sam@example.com",
-        at,
-        change_ref: null,
-      },
-    }
-  }),
-]
-/** One stored version's content, as `GET /packs/{pack_id}/versions/{version}` serves it. */
-interface Snapshot {
-  pack: Record<string, unknown>
-  base_prompt: string
-  sops: Record<string, string>
-  evals: Record<string, unknown>[]
-}
-const live = (): Snapshot =>
-  structuredClone({
-    pack: doc,
-    base_prompt: basePrompt,
-    sops: Object.fromEntries([...sops].map(([k, text]) => [k.split("/").pop()!, text])),
-    evals,
-  })
-/** What each save stored, from the page's load on; older versions are made up below. */
-const snapshots = new Map<number, Snapshot>()
-
-/** The last line that says something, dropped: what an older SOP or prompt looked like. */
-const withoutLastLine = (text: string) => {
-  const lines = text.trimEnd().split("\n")
-  return lines.slice(0, -1).join("\n") + "\n"
-}
-
-/**
- * A version's content. A save made since the page loaded stored its own; for the fixture's
- * history, each version is the one after it with that one's change undone, so a diff between
- * neighbours shows the change its entry lists.
- */
-function snapshotOf(n: number): Snapshot | undefined {
-  const stored = snapshots.get(n)
-  if (stored) return stored
-  const after = versions.find(v => v.version === n + 1)
-  const base = after && snapshotOf(n + 1)
-  if (!after || !base) return undefined
-  const older = structuredClone(base)
-  for (const file of after.files) {
-    const name = file.replace(/^sops\//, "")
-    if (file.startsWith("sops/") && older.sops[name] != null)
-      older.sops[name] = withoutLastLine(older.sops[name])
-    if (file === "base_prompt.txt") older.base_prompt = withoutLastLine(older.base_prompt)
-    if (file === "evals.json") older.evals = older.evals.slice(0, -1)
-  }
-  if (after.keys.includes("constants")) {
-    const constants = older.pack.constants as Record<string, number>
-    const symbol = after.parts.includes("controls") ? "AUTO_WRITE_LIMIT_USD" : "PRICE_VARIANCE_PCT"
-    if (typeof constants[symbol] === "number")
-      constants[symbol] = symbol.endsWith("_USD")
-        ? constants[symbol] + 25000
-        : constants[symbol] + 1
-  }
-  snapshots.set(n, older)
-  return older
-}
-
-/** Record the version a save just made. */
-function recordVersion(parts: string[], files: string[], keys: string[] = []) {
-  // Called after the save bumped `packVersion`: this is the new version's content.
-  snapshots.set(packVersion, live())
-  const role = currentRole()
-  const at = now()
-  versions.unshift({
-    version: packVersion,
-    made_by: role.email,
-    made_at: at,
-    via: "edit",
-    parts,
-    keys,
-    files,
-    origin: { via: "edit", by: role.email, at, change_ref: null },
-  })
-}
-function versionEntry(v: MockVersion) {
+/** A stored version, as `GET /packs/{pack_id}/versions` lists it. */
+function version(v: number, at: string, parts: string[], keys: string[], files: string[]) {
+  const by = v === 0 ? null : v > 12 ? "ana@example.com" : "sam@example.com"
+  const via = v === 0 ? "seed" : "edit"
   return {
-    version: v.version,
-    sha256: `${(v.version * 2654435761).toString(16).padStart(8, "0")}${"0".repeat(56)}`,
-    made_by: v.made_by,
-    made_at: v.made_at,
+    version: v,
+    sha256: `${(v * 2654435761).toString(16).padStart(8, "0")}${"0".repeat(56)}`,
+    made_by: by ?? "deploy",
+    made_at: at,
     made_in: "bo-dev-business-operations",
-    via: v.via,
+    via,
     change_note: null,
-    parts: v.parts,
+    door: null,
+    parts,
     changes: {
-      keys: { added: [], removed: [], changed: v.keys },
-      files: { added: [], removed: [], changed: v.files },
+      keys: { added: [], removed: [], changed: keys },
+      files: { added: [], removed: [], changed: files },
     },
-    origin: v.origin,
+    origin: { via, by, at, change_ref: null, door: null },
+  }
+}
+/** Newest first. Version 14 changed the price variance SOP and 13 a rule value, which the
+ *  version document below shows against the version before. */
+const VERSIONS = [
+  version(14, "2026-11-19T10:02:11+00:00", ["procedures"], [], ["sops/price_variance.txt"]),
+  version(13, "2026-11-18T16:40:00+00:00", ["procedures"], ["constants"], ["pack.json"]),
+  ...Array.from({ length: 13 }, (_, i) =>
+    version(12 - i, `2026-11-${String(17 - i).padStart(2, "0")}T09:00:00+00:00`, [], [], [])
+  ),
+]
+
+/** A version's content: the fixtures', with version 14's SOP line and 13's rule value undone
+ *  below them. Fixed, so a save in mock mode changes the pack and not its history. */
+function contentOf(n: number) {
+  const sop = (key: string, text: string) =>
+    n < 14 && key.endsWith("/price_variance.txt")
+      ? text.trimEnd().split("\n").slice(0, -1).join("\n") + "\n"
+      : text
+  const constants = { ...(PACK_DOC.constants as Record<string, number>) }
+  if (n < 13) constants.PRICE_VARIANCE_PCT += 1
+  return {
+    pack: { ...PACK_DOC, constants },
+    base_prompt: PACK_DOCUMENTS.base_prompt,
+    sops: Object.fromEntries(
+      Object.entries(SOPS).map(([k, text]) => [k.split("/").pop()!, sop(k, text)])
+    ),
+    evals: EVALS,
   }
 }
 const savedAt: Record<string, { at: string; by: string }> = {}
-snapshots.set(packVersion, live())
 
 const visible = () => (seesPack(currentRole(), ENTITLEMENT_GROUPS) ? [...cases.values()] : [])
 const now = () => new Date().toISOString()
@@ -502,6 +456,18 @@ function access(role: MockRole) {
       (!doc.entitlement.process_groups?.length ||
         role.groups.some(g => doc.entitlement.process_groups!.includes(g))),
     rehearse: author,
+  }
+}
+
+/** A queue item as the caller sees it: `mine`, `expired` and `may_approve` are per caller. */
+function lessonView(l: LessonProposal, role: MockRole): LessonProposal {
+  const expired = l.expires_at < epoch()
+  const mine = l.proposed_by === role.email
+  return {
+    ...l,
+    expired,
+    mine,
+    may_approve: l.status === LessonStatus.Proposed && !expired && !mine,
   }
 }
 
@@ -568,6 +534,7 @@ function controls(role: MockRole) {
     verifier: doc.verifier ?? null,
     write_amount_field: doc.write_amount_field ?? null,
     write_limit_waiver: doc.write_limit_waiver ?? null,
+    limit_currency: doc.limit_currency ?? "USD",
     may_lower: access(role).lower_limits,
   }
 }
@@ -689,9 +656,9 @@ function lastRun() {
   }
 }
 
-// cases query (2.22) -------------------------------------------------------------------------
+// cases query (2.22): the views, the search and the facets, with no paging or validation ------
 
-/** `case_status.VIEWS`: each view's statuses and its default order. */
+/** `case_status.VIEWS`: each view's statuses. */
 const VIEW_STATUSES: Record<string, string[] | null> = {
   needs_you: [CaseStatus.AwaitingHumanInput, CaseStatus.ManualReviewRequired],
   team: [CaseStatus.AwaitingHumanInput, CaseStatus.ManualReviewRequired],
@@ -702,74 +669,28 @@ const VIEW_STATUSES: Record<string, string[] | null> = {
   all: null,
 }
 const OLDEST_FIRST = new Set(["needs_you", "team", "new", "running", "failed"])
-const QUERY_PARAMS = new Set([
-  "view",
-  "q",
-  "exception_type",
-  "pack_id",
-  "sort",
-  "order",
-  "limit",
-  "next_token",
-  "key",
-])
-/**
- * The most a mock page holds. The route may answer a short page with a token (its search stops
- * after 1,000 index entries per pack and status), so mock mode pages short to show Load more
- * over its few cases.
- */
-const MOCK_PAGE = 8
+const typeOf = (c: WorkItem) => String(c.exception_type ?? c.process_type)
 
-class QueryRefusal extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly field?: string
-  ) {
-    super(message)
-  }
-}
-
-const bad = (message: string, field: string) => new QueryRefusal(400, message, field)
-
-/** The party value `GET /cases?q=` matches: the pack's first plain text field. */
-const party = (c: WorkItem) => String(c.attributes?.supplier_number ?? "")
-
-/** The filters `GET /cases` and `GET /cases/counts` share, read and checked as the route does. */
-function caseFilter(url: URL, allowed: Set<string>) {
-  const p = url.searchParams
-  for (const k of p.keys())
-    if (!allowed.has(k)) throw bad(`${k} is not a parameter of this route`, k)
-  const q = p.get("q")
-  if (q != null && (q.length < 1 || q.length > 64 || /[\u0000-\u001f]/.test(q)))
-    throw bad("q is 1 to 64 characters, with no control characters", "q")
+/** The visible cases in `view` under the query's `q` (a prefix of the document number, the
+ *  supplier or the case id) and `exception_type`. `needs_you` is only what the caller decides. */
+function matching(p: URLSearchParams, view = "all"): WorkItem[] {
+  const q = p.get("q")?.toLowerCase()
   const types = p.getAll("exception_type")
-  if (types.length > 20) throw bad("At most 20 exception_type values", "exception_type")
-  for (const t of types)
-    if (!/^[a-z][a-z0-9_]{0,63}$/.test(t))
-      throw bad(`${t} is not an exception type`, "exception_type")
-  const packs = p.getAll("pack_id")
-  if (packs.length > 50) throw bad("At most 50 pack_id values", "pack_id")
-  for (const id of packs)
-    if (id !== PACK.id || !seesPack(currentRole(), ENTITLEMENT_GROUPS))
-      throw new QueryRefusal(403, "Not entitled to this pack")
-  const needle = q?.toLowerCase()
-  return (c: WorkItem) =>
-    (!packs.length || packs.includes(c.pack_id)) &&
-    (!types.length || types.includes(String(c.exception_type ?? c.process_type))) &&
-    (!needle ||
-      [c.document_number ?? "", party(c), c.case_id].some(v => v.toLowerCase().startsWith(needle)))
+  const statuses = VIEW_STATUSES[view]
+  if (view === "needs_you" && !access(currentRole()).approve) return []
+  return visible().filter(
+    c =>
+      (!statuses || statuses.includes(c.status)) &&
+      (!types.length || types.includes(typeOf(c))) &&
+      (!q ||
+        [c.document_number ?? "", String(c.attributes?.supplier_number ?? ""), c.case_id].some(v =>
+          v.toLowerCase().startsWith(q)
+        ))
+  )
 }
 
-/**
- * Whether a case is in a view. `team` is every case waiting on a person in the caller's
- * packs; `needs_you` only the ones the caller may decide (the pack's approve groups).
- */
-function inApiView(c: WorkItem, view: string): boolean {
-  const statuses = VIEW_STATUSES[view]
-  if (view === "needs_you" && !access(currentRole()).approve) return false
-  return !statuses || statuses.includes(c.status)
-}
+const countBy = (list: WorkItem[], key: (c: WorkItem) => string) =>
+  list.reduce<Record<string, number>>((n, c) => ({ ...n, [key(c)]: (n[key(c)] ?? 0) + 1 }), {})
 
 /** A list item as the route cuts it: the latest trace only, its count, no action log. */
 function listItem(c: WorkItem): WorkItem {
@@ -779,133 +700,19 @@ function listItem(c: WorkItem): WorkItem {
   return { ...rest, agent_traces: traces.slice(-1), traces_count: traces.length } as WorkItem
 }
 
-function caseQuery(url: URL) {
-  const p = url.searchParams
-  const match = caseFilter(url, QUERY_PARAMS)
-  const view = p.get("view") ?? "all"
-  if (!(view in VIEW_STATUSES)) throw bad(`${view} is not a view`, "view")
-  const sort = p.get("sort") ?? "updated_at"
-  if (sort !== "updated_at" && sort !== "amount") throw bad("sort is updated_at or amount", "sort")
-  const order = p.get("order") ?? (OLDEST_FIRST.has(view) ? "asc" : "desc")
-  if (order !== "asc" && order !== "desc") throw bad("order is asc or desc", "order")
-  const limit = Number(p.get("limit") ?? 50)
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw bad("limit is 1 to 200", "limit")
-  // The token carries where the page ended and a digest of the request; nothing else.
-  const params = new URLSearchParams(p)
-  params.delete("next_token")
-  const digest = params.toString()
-  let offset = 0
-  const token = p.get("next_token")
-  if (token) {
-    try {
-      const t = JSON.parse(atob(token)) as { o: number; d: string }
-      if (t.d !== digest || !Number.isInteger(t.o)) throw new Error()
-      offset = t.o
-    } catch {
-      throw bad("next_token is not this request's", "next_token")
-    }
-  }
-  const sign = order === "asc" ? 1 : -1
-  // `amount_sort` (6.5): the amount, or -1E+100 without one, so it sorts below every amount.
-  const amountSort = (c: WorkItem) => {
-    const n = Number(c.attributes?.amount)
-    return c.attributes?.amount == null || !Number.isFinite(n) ? -1e100 : n
-  }
-  const value = (c: WorkItem) =>
-    sort === "amount" ? amountSort(c) : new Date(c.updated_at).getTime()
-  const all = visible()
-    .filter(c => inApiView(c, view) && match(c))
-    .sort((a, b) => sign * (value(a) - value(b)) || a.case_id.localeCompare(b.case_id))
-  const size = Math.min(limit, MOCK_PAGE)
-  const items = all.slice(offset, offset + size).map(listItem)
-  const end = offset + size
-  return {
-    items,
-    next_token: end < all.length ? btoa(JSON.stringify({ o: end, d: digest })) : null,
-    view,
-    sort,
-    order,
-  }
-}
-
-function viewCounts(url: URL) {
-  const by = url.searchParams.get("by")
-  if (by != null && by !== "exception_type") throw bad("by is exception_type", "by")
-  const plain = new URL(url)
-  plain.searchParams.delete("by")
-  const match = caseFilter(plain, new Set(["q", "exception_type", "pack_id"]))
-  const shown = visible().filter(match)
-  const byStatus: Record<string, number> = {}
-  for (const c of shown) byStatus[c.status] = (byStatus[c.status] ?? 0) + 1
-  // Per view, per type, under q and pack_id but not exception_type (round five): a facet
-  // counts what each choice would show.
-  const facet = () => {
-    const unfaceted = new URL(plain)
-    unfaceted.searchParams.delete("exception_type")
-    const pool = visible().filter(caseFilter(unfaceted, new Set(["q", "pack_id"])))
-    return Object.fromEntries(
-      Object.keys(VIEW_STATUSES).map(v => {
-        const per: Record<string, number> = {}
-        for (const c of pool.filter(x => inApiView(x, v))) {
-          const t = String(c.exception_type ?? c.process_type)
-          per[t] = (per[t] ?? 0) + 1
-        }
-        return [v, per]
-      })
-    )
-  }
-  return {
-    ...(by ? { exception_types: facet() } : {}),
-    views: Object.fromEntries(
-      Object.keys(VIEW_STATUSES).map(v => [v, shown.filter(c => inApiView(c, v)).length])
-    ),
-    counts: shown.length ? { [PACK.id]: byStatus } : {},
-  }
-}
-
-function refusal(e: unknown) {
-  if (e instanceof QueryRefusal)
-    return HttpResponse.json(
-      { error: e.message, ...(e.field ? { field: e.field } : {}) },
-      { status: e.status }
-    )
-  throw e
-}
-
-const DECISIONS = new Set(["approved", "denied", "replied"])
-
 /**
- * A person's decision on a case, as `decisions.py` records it for both routes: refused unless
- * the caller may approve in the pack, a 409 once the case has moved on, the entry appended to
- * the action log, and the first of two approvals held for a different approver.
+ * A reply or a choice that writes nothing, as `POST /cases/{id}/reply` records it: an approver
+ * only, on a waiting case, with no stop standing. A write is decided on its proposal (410).
  */
 function decide(
   c: WorkItem,
-  decision: string | undefined,
   option: string | undefined,
   source: Source
-): {
-  status: number
-  error?: string
-  field?: string
-  awaiting?: boolean
-  options?: string[]
-  repeat?: boolean
-  stop?: boolean
-} {
+): { status: number; error?: string; stop?: boolean } {
   const role = currentRole()
   const set = (
     c as { decision_options?: { options: { id: string; label: string; write?: unknown }[] } }
   ).decision_options
-  // An option is chosen instead of a decision; the two together are a 400 (2.23).
-  if (option != null && decision != null)
-    return { status: 400, error: "Choose an option or a decision, not both", field: "option" }
-  if (option != null && !/^[a-z][a-z0-9_]{0,39}$/.test(option))
-    return { status: 400, error: "option is not an option id", field: "option" }
-  if (option == null && !DECISIONS.has(decision ?? ""))
-    return { status: 400, error: "decision must be 'approved', 'denied', or 'replied'" }
-  if (option == null && set && decision !== "replied")
-    return { status: 400, error: "Choose one of the case's options", field: "option" }
   if (!access(role).approve)
     return { status: 403, error: "Deciding on this case needs one of the pack's approve groups" }
   if (c.status !== CaseStatus.AwaitingHumanInput)
@@ -913,63 +720,100 @@ function decide(
   // A decision resumes the run, which a standing stop refuses: nothing is recorded (7.2).
   if (lastStop?.stands) return { status: 409, error: stopBody().error, stop: true }
   const chosen = option != null ? set?.options.find(o => o.id === option) : undefined
-  if (option != null && !set)
-    return { status: 409, error: "This case offers no options; approve, deny or reply" }
-  if (option != null && !chosen)
-    return {
-      status: 409,
-      error: "That option is not one the case offers now",
-      options: set!.options.map(o => o.id),
-    }
-  const action = chosen ? (chosen.write ? "approved" : "chose") : decision!
-  // A person who already approved this write, with nothing decided between, is refused and
-  // nothing is recorded (round five).
-  if (action === "approved") {
-    const log = c.action_log ?? []
-    for (let i = log.length - 1; i >= 0; i--) {
-      const e = log[i] as { action?: string; actor?: string; option?: string }
-      if (!String(e.action).startsWith("human_")) continue
-      if (e.action !== "human_approved" || e.option !== (chosen?.id ?? undefined)) break
-      if (e.actor === `mock-${role.id}`)
-        return {
-          status: 409,
-          error: "You already approved this change. A different approver must approve it too.",
-          repeat: true,
-        }
-    }
-  }
-  const entry = {
-    action: `human_${action}`,
-    timestamp: now(),
-    actor: `mock-${role.id}`,
-    actor_display: role.name,
-    source,
-    ...(chosen ? { option: chosen.id, option_label: chosen.label } : {}),
-  }
-  c.action_log = [...(c.action_log ?? []), entry]
-  if (action === "approved") {
-    const log = c.action_log ?? []
-    const approvers = new Set<string>()
-    for (let i = log.length - 1; i >= 0; i--) {
-      const e = log[i] as { action?: string; actor?: string; option?: string }
-      if (!String(e.action).startsWith("human_")) continue
-      if (e.action !== "human_approved" || e.option !== entry.option) break
-      approvers.add(String(e.actor))
-    }
-    const dual = limitOverrides.DUAL_APPROVAL_LIMIT_USD ?? doc.constants.DUAL_APPROVAL_LIMIT_USD
-    const amount = Number(c.attributes?.amount)
-    const needsTwo = dual != null && (c.attributes?.currency !== "USD" || !(amount <= dual))
-    if (needsTwo && approvers.size < 2) {
-      c.updated_at = now()
-      return { status: 202, awaiting: true }
-    }
-  }
-  // The decision resumes the run, which ends the case as the SOP says: an option without a
-  // write, like a denial, hands the case to the AP team.
+  if (chosen?.write) return { status: 410, error: ON_ITS_PROPOSAL }
+  // A reply would cancel the write the run waits on; an option declines it.
+  if (!chosen && c.open_proposal_id) return { status: 409, error: ON_ITS_CARD }
+  const action = chosen ? "chose" : "replied"
+  c.action_log = [
+    ...(c.action_log ?? []),
+    {
+      action: `human_${action}`,
+      timestamp: now(),
+      actor: `mock-${role.id}`,
+      actor_display: role.name,
+      source,
+      ...(chosen ? { option: chosen.id, option_label: chosen.label } : {}),
+    },
+  ]
+  // The decision resumes the run, which ends the case as the SOP says: an option, like a
+  // denial, hands the case to the AP team.
   Object.assign(c, { inquiry_sent_at: null })
-  const resumed = chosen && !chosen.write ? "denied" : action
-  startRun(c.case_id, resume(c, resumed, role.name), "console-action", c)
+  startRun(c.case_id, resume(c, chosen ? "denied" : action, role.name), "console-action", c)
   return { status: 202 }
+}
+const ON_ITS_PROPOSAL =
+  "A write is approved or denied on its proposal: POST /proposals/{proposal_id}/approve or /deny"
+const ON_ITS_CARD =
+  "The agent waits on a decision on its proposed SAP change: approve or deny the proposal on its card. A reply now would cancel that change."
+
+/** A proposal as the platform kit's approval store keeps it, with who approved it. */
+type MockProposal = ProposalView & { case_id: string; approved_by: string[] }
+const proposals = new Map<string, MockProposal>()
+
+/**
+ * The proposal `id`, made on first read from the case that waits on it: one release option
+ * with its digest, one approval or two over the dual approval limit, and the approvals the
+ * case's log recorded since its last other decision.
+ */
+function proposalFor(id: string): MockProposal | undefined {
+  const known = proposals.get(id)
+  if (known) return known
+  const c = [...cases.values()].find(x => x.open_proposal_id === id)
+  if (!c) return undefined
+  const dual = limitOverrides.DUAL_APPROVAL_LIMIT_USD ?? doc.constants.DUAL_APPROVAL_LIMIT_USD
+  const amount = Number(c.attributes?.amount)
+  const needsTwo = dual != null && (c.attributes?.currency !== "USD" || !(amount <= dual))
+  const approved_by: string[] = []
+  for (const e of [...(c.action_log ?? [])].reverse()) {
+    if (!String(e.action).startsWith("human_")) continue
+    if (e.action !== "human_approved") break
+    approved_by.push(String(e.actor))
+  }
+  const doc_ = String(c.key?.SupplierInvoice ?? c.document_number)
+  const p: MockProposal = {
+    proposal_id: id,
+    target: "s4",
+    options: [
+      {
+        id: "apply",
+        label: "Approve as billed",
+        write: releaseWrite(doc_, String(c.key?.FiscalYear ?? "2026")),
+        digest: "m".repeat(64),
+      },
+    ],
+    status: "open",
+    approvals: approved_by.length,
+    required: needsTwo ? 2 : 1,
+    ...(approved_by.length ? { option_id: "apply" } : {}),
+    case_id: c.case_id,
+    approved_by,
+  }
+  proposals.set(id, p)
+  return p
+}
+function proposalView(p: MockProposal): ProposalView {
+  const view: Partial<MockProposal> = { ...p }
+  delete view.case_id
+  delete view.approved_by
+  return view as ProposalView
+}
+
+/** Close a proposal and resume its case's run with the decision, as the kit's routes do. */
+function closeProposal(p: MockProposal, status: "approved" | "denied", by: string) {
+  p.status = status
+  const c = cases.get(p.case_id)
+  if (!c) return undefined
+  delete c.open_proposal_id
+  Object.assign(c, { inquiry_sent_at: null })
+  return startRun(c.case_id, resume(c, status, by), "console-action", c)
+}
+
+/** The kit's order: unknown, not an approver, a standing stop, then the proposal's state. */
+function proposalRefusal(p: MockProposal | undefined) {
+  if (!p) return refuse(404, "No such proposal")
+  if (!access(currentRole()).approve)
+    return forbidden("Deciding on this proposal needs one of the pack's approve groups")
+  return stopRefused() ?? (p.status !== "open" ? refuse(409, `The proposal is ${p.status}`) : null)
 }
 
 export const handlers: (HttpHandler | WebSocketHandler)[] = [
@@ -978,11 +822,20 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
 
   // cases ---------------------------------------------------------------------------------
   http.get(`${API}/cases/counts`, ({ request }) => {
-    try {
-      return HttpResponse.json(viewCounts(new URL(request.url)))
-    } catch (e) {
-      return refusal(e)
-    }
+    const p = new URL(request.url).searchParams
+    const views = Object.keys(VIEW_STATUSES)
+    const shown = matching(p)
+    return HttpResponse.json({
+      ...(p.has("by")
+        ? {
+            exception_types: Object.fromEntries(
+              views.map(v => [v, countBy(matching(p, v), typeOf)])
+            ),
+          }
+        : {}),
+      views: Object.fromEntries(views.map(v => [v, matching(p, v).length])),
+      counts: shown.length ? { [PACK.id]: countBy(shown, c => c.status) } : {},
+    })
   }),
   http.post(`${API}/cases/enqueue`, async ({ request }) => {
     const body = (await request.json()) as { case_ids?: string[]; case_id?: string }
@@ -998,55 +851,30 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
   // What closed since `since`, by outcome (the case's disposition), with value per currency
   // and agent spend, one row per UTC day (2.24).
   http.get(`${API}/cases/summary`, ({ request }) => {
-    const url = new URL(request.url)
-    try {
-      const match = caseFilter(url, new Set(["since", "pack_id"]))
-      const raw = url.searchParams.get("since")
-      const since = raw ? new Date(raw) : new Date(Date.now() - 24 * 3_600_000)
-      if (Number.isNaN(since.getTime()) || Date.now() - since.getTime() > 30 * 86_400_000)
-        throw bad("since is a time with a zone, at most 30 days ago", "since")
-      const closed = visible().filter(
-        c => match(c) && inApiView(c, "done") && new Date(c.updated_at) >= since
-      )
-      const totals = (list: WorkItem[]) => {
-        const by: Record<string, { cases: number; value: Record<string, number> }> = {}
-        const value: Record<string, number> = {}
-        for (const c of list) {
-          const o = (by[c.disposition ?? "none"] ??= { cases: 0, value: {} })
-          o.cases++
-          const amount = Number(c.attributes?.amount)
-          if (!Number.isFinite(amount)) continue
-          const cur = String(c.attributes?.currency ?? "unknown")
-          o.value[cur] = (o.value[cur] ?? 0) + amount
-          value[cur] = (value[cur] ?? 0) + amount
-        }
-        const cost = list.reduce((n, c) => n + (c.cost_summary?.total_cost_usd ?? 0), 0)
-        return {
-          closed: list.length,
-          by_outcome: by,
-          value,
-          agent_cost_usd: Number(cost.toFixed(2)),
-        }
-      }
-      const days: ({ date: string } & ReturnType<typeof totals>)[] = []
-      for (
-        let d = new Date(since.toISOString().slice(0, 10));
-        d <= new Date();
-        d.setUTCDate(d.getUTCDate() + 1)
-      ) {
-        const date = d.toISOString().slice(0, 10)
-        days.push({ date, ...totals(closed.filter(c => c.updated_at.slice(0, 10) === date)) })
-      }
-      return HttpResponse.json({
-        since: since.toISOString(),
-        until: now(),
-        packs: seesPack(currentRole(), ENTITLEMENT_GROUPS) ? [PACK.id] : [],
-        totals: totals(closed),
-        days,
-      })
-    } catch (e) {
-      return refusal(e)
+    const raw = new URL(request.url).searchParams.get("since")
+    const since = raw ? new Date(raw) : new Date(Date.now() - 24 * 3_600_000)
+    const closed = matching(new URLSearchParams(), "done").filter(
+      c => new Date(c.updated_at) >= since
+    )
+    const by_outcome: Record<string, { cases: number; value: Record<string, number> }> = {}
+    const value: Record<string, number> = {}
+    for (const c of closed) {
+      const o = (by_outcome[c.disposition ?? "none"] ??= { cases: 0, value: {} })
+      o.cases++
+      const amount = Number(c.attributes?.amount)
+      const cur = String(c.attributes?.currency ?? "unknown")
+      if (!Number.isFinite(amount)) continue
+      o.value[cur] = (o.value[cur] ?? 0) + amount
+      value[cur] = (value[cur] ?? 0) + amount
     }
+    const cost = closed.reduce((n, c) => n + (c.cost_summary?.total_cost_usd ?? 0), 0)
+    return HttpResponse.json({
+      since: since.toISOString(),
+      until: now(),
+      packs: seesPack(currentRole(), ENTITLEMENT_GROUPS) ? [PACK.id] : [],
+      totals: { closed: closed.length, by_outcome, value, agent_cost_usd: Number(cost.toFixed(2)) },
+      days: [],
+    })
   }),
   http.get(`${API}/cases/:caseId`, ({ params }) => {
     const c = visible().find(x => x.case_id === params.caseId)
@@ -1055,71 +883,223 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
       : HttpResponse.json({ error: "Case not found" }, { status: 404 })
   }),
   http.get(`${API}/cases`, ({ request }) => {
-    const url = new URL(request.url)
-    const key = url.searchParams.get("key")
-    try {
-      if (key != null) {
-        if ([...url.searchParams.keys()].some(k => k !== "key"))
-          throw bad("key takes no other parameter", "key")
-        const at = key.indexOf(":")
-        const packId = key.slice(0, at)
-        let natural: Record<string, string>
-        try {
-          natural = JSON.parse(key.slice(at + 1))
-        } catch {
-          throw bad("key is <pack_id>:<json>", "key")
-        }
-        return HttpResponse.json(
-          visible().filter(
-            c =>
-              c.pack_id === packId &&
-              Object.entries(natural).every(([k, v]) => String(c.key?.[k]) === String(v))
-          )
+    const p = new URL(request.url).searchParams
+    const key = p.get("key")
+    if (key != null) {
+      const at = key.indexOf(":")
+      const natural = JSON.parse(key.slice(at + 1)) as Record<string, string>
+      return HttpResponse.json(
+        visible().filter(
+          c =>
+            c.pack_id === key.slice(0, at) &&
+            Object.entries(natural).every(([k, v]) => String(c.key?.[k]) === String(v))
         )
-      }
-      return HttpResponse.json(caseQuery(url))
-    } catch (e) {
-      return refusal(e)
+      )
     }
+    const view = p.get("view") ?? "all"
+    const sort = p.get("sort") ?? "updated_at"
+    const order = p.get("order") ?? (OLDEST_FIRST.has(view) ? "asc" : "desc")
+    // `amount_sort` (6.5): a case without an amount sorts below every amount.
+    const value = (c: WorkItem) =>
+      sort === "amount" ? Number(c.attributes?.amount ?? -1e100) : Date.parse(c.updated_at)
+    const sign = order === "asc" ? 1 : -1
+    const items = matching(p, view)
+      .sort((a, b) => sign * (value(a) - value(b)) || a.case_id.localeCompare(b.case_id))
+      .map(listItem)
+    return HttpResponse.json({ items, next_token: null, view, sort, order })
   }),
   http.put(`${API}/cases/:caseId/rating`, async ({ params, request }) => {
     const c = cases.get(String(params.caseId))
     if (!c) return HttpResponse.json({ error: "Case not found" }, { status: 404 })
-    const body = (await request.json()) as Record<string, unknown>
+    const body = (await request.json()) as { rating: "positive" | "negative"; comment?: string }
+    const role = currentRole()
+    const at = now()
+    const ratingId = `${at}#${crypto.randomUUID()}`
+    const roles = { author: role.canAuthor, approver: false, case_worker: true }
+    const events = ratingEvents.get(c.case_id) ?? []
+    const previous = c.ratings?.[role.email]?.rating_id
+    for (const e of events) if (e.rating_id === previous) e.valid = false
+    events.unshift({
+      rating_id: ratingId,
+      case_id: c.case_id,
+      pack_id: c.pack_id,
+      value: body.rating,
+      ...(body.comment ? { rationale: body.comment } : {}),
+      source: { type: "HUMAN", id: role.email, name: role.email },
+      roles,
+      created_at: at,
+      ...(previous ? { overrides: previous } : {}),
+      valid: true,
+    })
+    ratingEvents.set(c.case_id, events)
     c.ratings = {
       ...(c.ratings ?? {}),
-      [currentRole().email]: { ...body, rated_at: now() } as never,
+      [role.email]: {
+        rating: body.rating as never,
+        name: role.email,
+        at,
+        rating_id: ratingId,
+        roles,
+        ...(body.comment ? { comment: body.comment } : {}),
+      },
     }
-    return HttpResponse.json({ ok: true })
+    // An author's thumbs-down comment is proposed as a lesson; the mock's screen passes it.
+    if (body.rating !== "negative" || !body.comment || !role.canAuthor)
+      return HttpResponse.json({ saved: true, rating: body.rating, rating_id: ratingId })
+    const t = epoch()
+    const proposal: LessonProposal = {
+      proposal_id: crypto.randomUUID(),
+      pack_id: c.pack_id,
+      process_type: c.exception_type ?? c.process_type,
+      scope_vendor: String(c.attributes?.supplier_number ?? "all"),
+      text: body.comment,
+      screen: { action: Action.None },
+      proposed_by: role.email,
+      proposed_by_name: role.email,
+      source_rating_id: ratingId,
+      source_case: c.case_id,
+      status: LessonStatus.Proposed,
+      created_at: t,
+      expires_at: t + 30 * DAY,
+    }
+    lessons.unshift(proposal)
+    return HttpResponse.json({
+      saved: true,
+      rating: body.rating,
+      rating_id: ratingId,
+      lesson: { status: LessonOutcomeStatus.Proposed, proposal_id: proposal.proposal_id },
+    })
+  }),
+  http.get(`${API}/cases/:caseId/ratings`, ({ params }) =>
+    HttpResponse.json({ items: ratingEvents.get(String(params.caseId)) ?? [] })
+  ),
+  http.get(`${API}/lessons`, ({ request }) => {
+    const role = currentRole()
+    if (!access(role).rehearse) return forbidden("Only a pack author reviews lessons")
+    const url = new URL(request.url)
+    const status = url.searchParams.get("status")
+    const packId = url.searchParams.get("pack_id")
+    if (status && !Object.values(LessonStatus).includes(status as LessonStatus))
+      return refuse(400, "status must be one of proposed, approved, retired")
+    if (packId && packId !== PACK.id)
+      return forbidden("Only an author of this lesson's pack reviews it")
+    return HttpResponse.json({
+      packs: [PACK.id],
+      items: lessons.filter(l => !status || l.status === status).map(l => lessonView(l, role)),
+    })
+  }),
+  http.post(`${API}/lessons/:proposalId/:action`, async ({ params, request }) => {
+    const role = currentRole()
+    if (!access(role).rehearse) return forbidden("Only a pack author reviews lessons")
+    const l = lessons.find(x => x.proposal_id === params.proposalId)
+    if (!l) return refuse(404, "Lesson not found")
+    const t = epoch()
+    const action = String(params.action)
+    if (action === "approve") {
+      if (l.status === LessonStatus.Approved && !l.memory_record_id) {
+        l.memory_record_id = `mem-${l.proposal_id.slice(0, 8)}`
+        return HttpResponse.json({ lesson: lessonView(l, role), written: true })
+      }
+      if (l.proposed_by === role.email)
+        return refuse(409, "You proposed this lesson, so another author must approve it")
+      if (l.status !== LessonStatus.Proposed)
+        return refuse(409, `This lesson is ${l.status}, so it cannot be approved`)
+      if (l.expires_at < t)
+        return refuse(409, "This proposal expired unreviewed, so it cannot be approved")
+      Object.assign(l, {
+        status: LessonStatus.Approved,
+        approved_by: role.email,
+        approved_by_name: role.email,
+        approved_at: t,
+        expires_at: t + 90 * DAY,
+        memory_record_id: `mem-${l.proposal_id.slice(0, 8)}`,
+      })
+      return HttpResponse.json({ lesson: lessonView(l, role), written: true })
+    }
+    if (action !== "reject" && action !== "retire") return refuse(404, "Not found")
+    const reason = ((await request.json().catch(() => ({}))) as { reason?: string }).reason?.trim()
+    if (!reason) return refuse(400, "`reason` is required")
+    if (reason.length > 500) return refuse(400, "`reason` must be 500 characters or fewer")
+    const from = action === "reject" ? LessonStatus.Proposed : LessonStatus.Approved
+    if (l.status !== from)
+      return refuse(
+        409,
+        action === "reject"
+          ? "Only a proposed lesson can be rejected"
+          : "Only an approved lesson can be retired"
+      )
+    Object.assign(l, {
+      status: LessonStatus.Retired,
+      retired_reason: action === "reject" ? RetiredReason.Rejected : RetiredReason.Retired,
+      retired_note: reason,
+      retired_by: role.email,
+      retired_by_name: role.email,
+      retired_at: t,
+      memory_record_id: undefined,
+    })
+    return HttpResponse.json({ lesson: lessonView(l, role) })
   }),
   http.post(`${API}/cases/:caseId/reply`, async ({ params, request }) => {
     const c = visible().find(x => x.case_id === params.caseId)
     if (!c) return HttpResponse.json({ error: "Case not found" }, { status: 404 })
     const body = (await request.json()) as { message?: string; decision?: string; option?: string }
     if (!body.message?.trim()) return refuse(400, "message is required")
-    const result = decide(
-      c,
-      body.option == null ? (body.decision ?? "replied") : body.decision,
-      body.option,
-      Source.Console
-    )
+    if (body.option == null && (body.decision ?? "replied") !== "replied")
+      return refuse(410, ON_ITS_PROPOSAL)
+    const result = decide(c, body.option, Source.Console)
     if (result.error)
       return HttpResponse.json(
         {
           error: result.error,
-          ...(result.field ? { field: result.field } : {}),
-          ...(result.options ? { options: result.options } : {}),
-          ...(result.repeat ? { awaiting_second_approver: true } : {}),
           ...(result.stop ? { emergency_stop: stopBody().emergency_stop } : {}),
         },
         { status: result.status }
       )
+    return HttpResponse.json({ enqueued: true, case_id: c.case_id }, { status: 202 })
+  }),
+
+  // proposals -----------------------------------------------------------------------------
+  http.get(`${API}/proposals/:id`, ({ params }) => {
+    const p = proposalFor(String(params.id))
+    return p ? HttpResponse.json(proposalView(p)) : refuse(404, "No such proposal")
+  }),
+  http.post(`${API}/proposals/:id/approve`, async ({ params, request }) => {
+    const p = proposalFor(String(params.id))
+    const refused = proposalRefusal(p)
+    if (refused) return refused
+    if (!p) return
+    const body = (await request.json()) as Approval
+    const option = p.options.find(o => o.id === body.option_id)
+    if (!option || body.digest !== option.digest || (p.option_id && p.option_id !== option.id))
+      return refuse(409, "The proposal changed since it was read")
+    const role = currentRole()
+    if (p.approved_by.includes(`mock-${role.id}`))
+      return refuse(409, "You approved this proposal already")
+    p.approved_by.push(`mock-${role.id}`)
+    Object.assign(p, { approvals: p.approved_by.length, option_id: option.id })
+    if (p.approvals < p.required)
+      return HttpResponse.json(
+        {
+          proposal_id: p.proposal_id,
+          status: "open",
+          approvals: p.approvals,
+          required: p.required,
+        },
+        { status: 202 }
+      )
+    const run_id = closeProposal(p, "approved", role.name)
     return HttpResponse.json(
-      result.awaiting
-        ? { enqueued: false, case_id: c.case_id, awaiting_second_approver: true }
-        : { enqueued: true, case_id: c.case_id },
+      { proposal_id: p.proposal_id, status: "approved", run_id },
       { status: 202 }
     )
+  }),
+  http.post(`${API}/proposals/:id/deny`, ({ params }) => {
+    const p = proposalFor(String(params.id))
+    const refused = proposalRefusal(p)
+    if (refused) return refused
+    if (!p) return
+    closeProposal(p, "denied", currentRole().name)
+    return HttpResponse.json({ proposal_id: p.proposal_id, status: "denied" })
   }),
 
   // runs ----------------------------------------------------------------------------------
@@ -1133,7 +1113,10 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
       session_id?: string
       rehearse?: boolean
       intent?: string
+      subject?: { kind?: string; id?: string }
     }
+    // The app kit names the case as its subject.
+    if (body.subject?.kind === "case") body.case_id = body.subject.id
     const prompt = body.prompt ?? ""
     const c = body.case_id ? visible().find(x => x.case_id === body.case_id) : undefined
     if (body.case_id && !c) return refuse(404, "Case not found")
@@ -1143,14 +1126,19 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
     const stopped = stopRefused()
     if (stopped) return stopped
     const held = running.get(slot)
-    if (held) return HttpResponse.json({ run_id: held.runId }, { status: 409 })
+    if (held)
+      return HttpResponse.json({ error: "already_running", run_id: held.runId }, { status: 409 })
     const run = body.rehearse
       ? rehearsal(prompt)
       : c && body.intent === "process"
         ? processRun(c, autoLimit())
         : answer(prompt, c, visible())
     const runId = startRun(slot, run, c ? "console" : "chat", c)
-    return HttpResponse.json({ run_id: runId, session_id: c ? undefined : slot }, { status: 202 })
+    const channel = c ? `/runs/${c.case_id.split("-")[0]}/${c.case_id}` : `/runs/${slot}`
+    return HttpResponse.json(
+      { run_id: runId, session_id: c ? undefined : slot, channel },
+      { status: 202 }
+    )
   }),
   http.post(`${API}/deployment/stop`, async ({ request }) => {
     if (!isAdmin()) return forbidden("This needs a Business Operations administrator")
@@ -1227,8 +1215,12 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
     return HttpResponse.json({ stop: lastStop })
   }),
   http.post(`${API}/runs/stop`, async ({ request }) => {
-    const body = (await request.json()) as { case_id?: string; session_id?: string }
-    stopRun(body.case_id ?? body.session_id ?? "")
+    const body = (await request.json()) as {
+      case_id?: string
+      session_id?: string
+      subject?: { id?: string }
+    }
+    stopRun(body.subject?.id ?? body.case_id ?? body.session_id ?? "")
     return HttpResponse.json({ stopped: true }, { status: 202 })
   }),
 
@@ -1237,7 +1229,6 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
     HttpResponse.json({
       "trigger-mode": triggerMode,
       "trigger-mode-last-changed-by": `${triggerMode} ${triggerActor}`,
-      "autonomous-capable": true,
       packs: seesPack(currentRole(), ENTITLEMENT_GROUPS) ? { [PACK.id]: packMode() } : {},
     })
   ),
@@ -1307,7 +1298,7 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
               pack_id: PACK.id,
               version: packVersion,
               origin: { via: "edit", at: now(), by: "ana@example.com" },
-              marked: false,
+              incomplete: false,
               routes: PACK.process_types,
               unroutable: [],
               last_refusal: null,
@@ -1367,15 +1358,6 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
     }
     if (body.base_prompt != null) basePrompt = body.base_prompt
     packVersion++
-    const changedKeys = Object.keys(body.pack ?? {})
-    recordVersion(
-      changedKeys.length || body.base_prompt != null ? ["procedures"] : [],
-      [
-        ...(changedKeys.length ? ["pack.json"] : []),
-        ...(body.base_prompt != null ? ["base_prompt.txt"] : []),
-      ],
-      changedKeys
-    )
     return HttpResponse.json({ pack_id: PACK.id, version: packVersion })
   }),
   http.get(`${API}/packs/:packId/base_prompt`, ({ params }) => {
@@ -1451,7 +1433,6 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
       )
     sops.set(key, body.content)
     packVersion++
-    recordVersion(["procedures"], [`sops/${key.split("/").pop()}`])
     savedAt[key] = { at: now(), by: currentRole().name }
     return HttpResponse.json({
       pack_id: PACK.id,
@@ -1489,48 +1470,27 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
   http.get(`${API}/packs/:packId/versions`, ({ params, request }) => {
     const refused = packRefusal(params.packId)
     if (refused) return refused
-    const url = new URL(request.url)
-    for (const k of url.searchParams.keys())
-      if (k !== "limit" && k !== "next_token")
-        return HttpResponse.json({ error: `Unknown parameter ${k}`, field: k }, { status: 400 })
-    const limit = Number(url.searchParams.get("limit") ?? 10)
-    const token = url.searchParams.get("next_token")
-    let below = Infinity
-    if (token) {
-      try {
-        below = (JSON.parse(atob(token)) as { before: number }).before
-      } catch {
-        return HttpResponse.json(
-          { error: "Not a token this route issued", field: "next_token" },
-          { status: 400 }
-        )
-      }
-    }
-    const page = versions.filter(v => v.version < below).slice(0, limit)
-    const last = page[page.length - 1]
-    const more = !!last && versions.some(v => v.version < last.version)
+    const older = new URL(request.url).searchParams.has("next_token")
     return HttpResponse.json({
       pack_id: PACK.id,
-      active: packVersion,
-      versions: page.map(versionEntry),
-      next_token: more ? btoa(JSON.stringify({ before: last.version })) : null,
+      active: VERSIONS[0].version,
+      versions: older ? VERSIONS.slice(10) : VERSIONS.slice(0, 10),
+      next_token: older ? null : "older",
     })
   }),
   http.get(`${API}/packs/:packId/versions/:version`, ({ params }) => {
     const refused = packRefusal(params.packId)
     if (refused) return refused
     const n = Number(params.version)
-    if (!Number.isInteger(n) || n < 0) return refuse(400, "A version is a non-negative integer")
-    const v = versions.find(x => x.version === n)
+    const v = VERSIONS.find(x => x.version === n)
     if (!v) return refuse(404, `No ${PACK.id} v${n} is stored here`)
-    const previous = versions.find(x => x.version < n)
+    const previous = VERSIONS.find(x => x.version === n - 1)
     return HttpResponse.json({
       pack_id: PACK.id,
-      ...versionEntry(v),
-      previous: previous
-        ? { version: previous.version, sha256: versionEntry(previous).sha256 }
-        : null,
-      ...snapshotOf(n),
+      ...v,
+      previous: previous ? { version: previous.version, sha256: previous.sha256 } : null,
+      retired: false,
+      ...contentOf(n),
     })
   }),
 
@@ -1655,93 +1615,6 @@ export const handlers: (HttpHandler | WebSocketHandler)[] = [
     if (at >= 0) evals[at] = next
     else evals.push(next)
     packVersion++
-    recordVersion(["evaluations"], ["evals.json"])
     return HttpResponse.json({ version: packVersion })
-  }),
-
-  // tickets -------------------------------------------------------------------------------
-  http.get(`${API}/tickets/:ticketId`, ({ params }) => {
-    const t = tickets.get(String(params.ticketId))
-    return t
-      ? HttpResponse.json(t)
-      : HttpResponse.json({ error: "Ticket not found" }, { status: 404 })
-  }),
-  http.get(`${API}/tickets`, ({ request }) => {
-    const status = new URL(request.url).searchParams.get("status")
-    return HttpResponse.json({
-      items: [...tickets.values()].filter(t => !status || t.status === status),
-      next_token: null,
-    })
-  }),
-  http.post(`${API}/tickets`, async ({ request }) => {
-    const body = (await request.json()) as Record<string, string>
-    const id = `TKT-${1000 + tickets.size + 1}`
-    const t = {
-      ticket_id: id,
-      status: TicketStatus.Open,
-      priority: "medium",
-      created_at: now(),
-      updated_at: now(),
-      description: "",
-      ...body,
-    }
-    tickets.set(id, t as never)
-    return HttpResponse.json(t, { status: 201 })
-  }),
-  http.put(`${API}/tickets/:ticketId`, async ({ params, request }) => {
-    const t = tickets.get(String(params.ticketId))
-    if (!t) return HttpResponse.json({ error: "Ticket not found" }, { status: 404 })
-    Object.assign(t, (await request.json()) as object, { updated_at: now() })
-    return HttpResponse.json(t)
-  }),
-  http.post(`${API}/tickets/:ticketId/action`, async ({ params, request }) => {
-    const t = tickets.get(String(params.ticketId))
-    if (!t) return HttpResponse.json({ error: "Ticket not found" }, { status: 404 })
-    const body = (await request.json()) as { action?: string; option?: string; resolution?: string }
-    if (t.status !== TicketStatus.Open && t.status !== TicketStatus.Assigned)
-      return refuse(409, `Ticket already has decision ${t.status}; cannot change it`)
-    const c = t.case_id ? cases.get(t.case_id) : undefined
-    const result = c
-      ? decide(c, body.action, body.option, Source.Ticket)
-      : { status: 202, awaiting: false }
-    if (result.error)
-      return HttpResponse.json(
-        {
-          error: result.error,
-          ...(result.repeat ? { awaiting_second_approver: true } : {}),
-          ...(result.stop ? { emergency_stop: stopBody().emergency_stop } : {}),
-        },
-        { status: result.status }
-      )
-    if (result.awaiting) {
-      t.comments = [
-        ...(t.comments ?? []),
-        {
-          author: currentRole().email,
-          text: "Approved (1 of 2): a second approver is needed",
-          timestamp: now(),
-        },
-      ]
-      t.updated_at = now()
-      return HttpResponse.json(
-        { ticket: t, enqueued: false, case_id: t.case_id, awaiting_second_approver: true },
-        { status: 202 }
-      )
-    }
-    // An option with a write approves; one without denies (2.23).
-    const chosen = (
-      c as { decision_options?: { options: { id: string; label: string; write?: unknown }[] } }
-    )?.decision_options?.options.find(o => o.id === body.option)
-    const status = chosen
-      ? chosen.write
-        ? TicketStatus.Approved
-        : TicketStatus.Denied
-      : body.action === "denied"
-        ? TicketStatus.Denied
-        : body.action === "replied"
-          ? TicketStatus.Replied
-          : TicketStatus.Approved
-    Object.assign(t, { status, resolution: body.resolution ?? null, updated_at: now() })
-    return HttpResponse.json({ ticket: t, enqueued: true, case_id: t.case_id }, { status: 202 })
   }),
 ]

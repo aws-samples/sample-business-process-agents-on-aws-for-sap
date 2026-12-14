@@ -51,7 +51,7 @@
     },
     "test_data": {
       "$ref": "#/definitions/TestDataMark",
-      "description": "Present when the seeder posted the documents this case is about (the console's test data page or `ops.py seed`): its record of the post, copied by the case's producer or by the seeder, never from a request. Absent on every other case."
+      "description": "Present when the seeder posted the documents this case is about (the app's test data page or `ops.py seed`): its record of the post, copied by the case's producer or by the seeder, never from a request. Absent on every other case."
     },
     "title": {
       "type": "string",
@@ -69,6 +69,10 @@
     },
     "status": {
       "$ref": "#/definitions/CaseStatus"
+    },
+    "open_proposal_id": {
+      "type": "string",
+      "description": "The proposal a run paused on (the platform kit's approvals): the app reads it with GET /proposals/{proposal_id} and decides it there. Server-owned: the invoker writes it when a run pauses on people's approval and removes it when a run starts. A stale id shows a decided proposal; it never approves one."
     },
     "status_reason": {
       "type": [
@@ -92,7 +96,9 @@
     },
     "origin": {
       "type": "string",
-      "enum": ["sap-push"],
+      "enum": [
+        "sap-push"
+      ],
       "description": "Set to `sap-push` when a sender's typed records made the case, so its key and attributes are what the sender said. The run checks never let a pushed amount lift the approval limit. Absent on a case the poller or a nudge read from SAP itself."
     },
     "attributes": {
@@ -106,20 +112,6 @@
           "null"
         ]
       }
-    },
-    "ticket_id": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "description": "Related demo ticket ID while the case awaits a supervised response."
-    },
-    "ticket_response_type": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "description": "The response_type of the ticket in ticket_id, stamped with it by demo_create_ticket (tickets_tool/handler.py), so a list tells a case waiting on an approval from one waiting on an answer without reading its ticket. inquiry_sent_at cannot: it is stamped on every move to awaiting_human_input."
     },
     "inquiry_sent_at": {
       "type": [
@@ -143,10 +135,17 @@
       "description": "DynamoDB TTL (epoch seconds). For seeded synthetic cases only, so they self-clean; a real case never carries one, and the model cannot write it."
     },
     "ratings": {
-      "description": "Human ratings of the resolution, keyed by the rater's `sub`. One per rater; rating again replaces your own. Written only by `PUT /cases/{case_id}/rating`.",
+      "description": "Human ratings of the resolution, keyed by the rater's `sub`: each rater's current rating. Rating again overrides your own, and the event it replaces stays in the rating history (`GET /cases/{case_id}/ratings`). Written only by `PUT /cases/{case_id}/rating`.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/definitions/CaseRating"
+      }
+    },
+    "run_initiators": {
+      "description": "Every run's `initiator` on this case, a DynamoDB string set added to with each trace, so it outlives the trace cap. A person in it may not rate the case. Written only by the agent's trace save.",
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "agent_traces": {
@@ -171,12 +170,26 @@
       "$ref": "#/definitions/LiveRun",
       "description": "The run currently streaming on this case. Written every ~2s while it runs and REMOVEd in the same update that appends the finished trace. Absent means no run is in flight; an updated_at older than 60s means the run was interrupted."
     },
+    "sap_write_started": {
+      "$ref": "#/definitions/SapWriteStarted",
+      "description": "The last SAP write a run started on this case, recorded by the agent before the call (agent/utils/case_persistence.py `record_sap_write`). A redelivered queue message for a case that carries it is parked for a person rather than run again, since its run may have written to SAP before it died. The invoker removes it as a queued run starts."
+    },
     "decision_options": {
       "$ref": "#/definitions/DecisionOptions",
-      "description": "The outcomes a person may choose between while the case waits on a decision, each with the exact write it would make. Written only by update_case_state, in the update that sets awaiting_human_input; any other status write, and the invoker as a run starts, removes it. A decision route takes one option's id and approves that option's write and nothing else (api/layer/python/decision_options.py)."
+      "description": "The outcomes a person may choose between while the case waits on a decision. Written only by update_case_state, in the update that sets awaiting_human_input; any other status write, and the invoker as a run starts, removes it. An option makes no write: the person's choice comes back as a reply, and the agent then makes that outcome's write, which waits for approval when it needs one (api/layer/python/decision_options.py)."
     }
   },
   "definitions": {
+    "SapWriteStarted": {
+      "type": "object",
+      "required": ["run_id", "tool", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": { "type": "string" },
+        "tool": { "type": "string" },
+        "at": { "type": "string", "format": "date-time" }
+      }
+    },
     "PackId": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]*$",
@@ -236,15 +249,15 @@
             "console",
             "ticket"
           ],
-          "description": "Which route recorded the decision."
+          "description": "Which route recorded the decision. `ticket` is an older release's ticket route; nothing records it now."
         },
         "approved_write": {
           "type": "string",
-          "description": "sha256 of the write the approver saw: the chosen option's write, or else the latest proposed_write in the case's traces. Absent when there was none."
+          "description": "sha256 of the write the approver saw: the chosen option's write, or else the latest proposed_write in the case's traces. Absent when there was none. Recorded by an older release's decision route; nothing writes it now."
         },
         "consumed_by_run": {
           "type": "string",
-          "description": "On an approval: the run whose grant carried it, set by the invoker as it writes that grant. An approval authorizes one run, so a second run on it is unapproved."
+          "description": "On an approval: the run whose grant carried it, set by the invoker as it writes that grant. An approval authorizes one run, so a second run on it is unapproved. Recorded by an older release's decision route; nothing writes it now."
         },
         "option": {
           "type": "string",
@@ -256,7 +269,7 @@
         },
         "option_write": {
           "$ref": "#/definitions/ProposedWrite",
-          "description": "That option's write, copied by the decision route as the person saw it; approved_write is its sha256. The invoker builds the run's grant from it. Absent for an option that makes no write."
+          "description": "That option's write, copied by the decision route as the person saw it; approved_write is its sha256. The invoker builds the run's grant from it. Absent for an option that makes no write. Recorded by an older release's decision route; nothing writes it now."
         }
       }
     },
@@ -314,8 +327,10 @@
         },
         "intent": {
           "type": "string",
-          "enum": ["ask"],
-          "description": "`ask` on a conversation turn (`POST /runs` without `intent: process`), which withheld every tool that changes SAP, a case, a ticket or sends mail. Absent on a run that could write: Process, a resume after a decision or a reply, a queued run."
+          "enum": [
+            "ask"
+          ],
+          "description": "`ask` on a conversation turn (`POST /runs` without `intent: process`), which withheld every tool that changes SAP or a case or sends mail. Absent on a run that could write: Process, a resume after a decision or a reply, a queued run."
         },
         "initiator": {
           "type": "string",
@@ -344,6 +359,10 @@
         "estimated_cost_usd": {
           "type": "number",
           "description": "Cost of this invocation alone. `cost_summary` on the case is the running total across invocations."
+        },
+        "cost_unpriced": {
+          "type": "boolean",
+          "description": "True when a model this invocation called has no listed price (agent/utils/agent_metrics.py `_PRICING`). `estimated_cost_usd` is then an upper bound at the highest listed rates, not the cost. Absent otherwise."
         },
         "verifier_calls": {
           "type": "array",
@@ -495,7 +514,7 @@
           "items": {
             "$ref": "#/definitions/EvidenceField"
           },
-          "description": "Field values read or written. The timeline renders these, never model prose."
+          "description": "Field values read or written. The timeline renders these, never model prose. On document_lookup: the `query` and one `document` per hit's location (its URI or URL), never the document's text."
         },
         "authz": {
           "$ref": "#/definitions/EvidenceAuthz"
@@ -521,7 +540,7 @@
         },
         "proposed_write": {
           "$ref": "#/definitions/ProposedWrite",
-          "description": "notification only — the write the agent is asking permission to make. The one model-supplied key in an otherwise deterministic model, so its `current` values are verified client-side against the run's reads rather than trusted."
+          "description": "notification only, on an older release's trace: the write the agent asked permission for in a ticket. Nothing records it now. It was model-supplied, so its `current` values are verified client-side against the run's reads rather than trusted."
         }
       }
     },
@@ -621,6 +640,7 @@
         "sap_read",
         "sap_write",
         "sop_lookup",
+        "document_lookup",
         "case_update",
         "notification",
         "computation"
@@ -783,7 +803,37 @@
         },
         "author": {
           "type": "boolean",
-          "description": "Set when the rater may author the case's pack. Only such a rater's comment on a negative rating becomes a lesson (exemplar builder)."
+          "description": "Set beside a comment when the rater may author the case's pack. Only such a rater's comment on a negative rating is proposed as a lesson, for a second author to approve."
+        },
+        "proposal_id": {
+          "type": "string",
+          "description": "The lesson this rating proposed (GET /lessons), when it proposed one. A newer rating from the same rater withdraws it."
+        },
+        "rating_id": {
+          "type": "string",
+          "description": "The rating event behind this entry, in the rating history. Absent on an entry from before rating history that `ratings-migrate` has not converted."
+        },
+        "roles": {
+          "$ref": "#/definitions/RaterRoles"
+        }
+      }
+    },
+    "RaterRoles": {
+      "type": "object",
+      "description": "The rater's roles in the case's pack when they rated, from their token. A rating counts toward the case's score only with one of them.",
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "type": "boolean",
+          "description": "The author floor and the pack's author groups."
+        },
+        "approver": {
+          "type": "boolean",
+          "description": "The pack's approver groups."
+        },
+        "case_worker": {
+          "type": "boolean",
+          "description": "The case workers group and the pack's process groups."
         }
       }
     },
@@ -803,7 +853,7 @@
         },
         "posted_by": {
           "type": "string",
-          "description": "The console caller's name from their token, or what `ops.py seed` said about itself."
+          "description": "The app caller's name from their token, or what `ops.py seed` said about itself."
         },
         "preset": {
           "type": "string",
@@ -875,7 +925,7 @@
         },
         "write": {
           "$ref": "#/definitions/ProposedWrite",
-          "description": "The exact write this option makes. Absent for an outcome that makes none."
+          "description": "An older release's option write. Nothing writes it now, and a reply choosing an option that carries one is refused (410)."
         }
       }
     }

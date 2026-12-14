@@ -1,9 +1,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""A tripwire on the ag-ui-strands pin.
+"""A tripwire on the ag-ui-strands pin, and the adapter behaviour the runtime relies on.
 
-Three things in this codebase are correct only because of adapter behaviour that is
+Four things in this codebase are correct only because of adapter behaviour that is
 not part of any documented contract:
 
 1. `aguiReducer.applyMessagesSnapshot` ASSIGNS assistant content rather than
@@ -15,32 +15,29 @@ not part of any documented contract:
    captures the tool registry at init and `_create_agent` is what strips the
    `target___` prefix from SAP tool names. Reversing the order exposes prefixed
    names that no longer match the names SOPs reference.
-3. The adapter has NO interrupt handling at all, which is why `SAP_AUTH_INTERRUPT`
-   defaults off and why `HumanInTheLoop` is not wired. An interrupt raised inside the
-   adapter is swallowed and the run reports success. When this stops being true, both
-   decisions are worth revisiting.
+3. A run the turn limit or the run budget stops (`agent.cancel()`) ends in
+   RUN_FINISHED, which `basic_agent` rewrites to the limit's code; and the token
+   ceiling ends in a STRANDS_ERROR whose message `_sanitized_run_error` reads.
+4. The per-thread agent keeps the template's tool executor and conversation window.
 
-A fourth thing is worth knowing when re-verifying: 0.2.3 added frontend-tool result
-reconciliation (a durable wire->native id map plus session-repository rewrites of the
-"Forwarded to client" placeholder). All of it is gated on
-`replay_history_into_strands`, which `basic_agent` sets to False, and we declare no
-AG-UI client tools — so none of it is reachable here. If either changes, that path
-becomes live and needs its own verification.
+Each is driven here through the installed adapter with a stub model, so a re-cut
+wheel or a moved pin fails on the behaviour, not on a string in its source.
 
-None is exercised by our own tests, so the pin is asserted here. Where the
-behaviour is visible in the installed adapter's source, it is also checked directly —
-a pin assertion alone would keep passing if the pinned wheel were ever re-cut, and it
-tells a reader nothing about what to look for when the pin does move. When these fail,
-re-verify both behaviours against the new version and update VERIFIED_VERSION.
+Since 0.4 the adapter publishes Strands interrupts and accepts a resume. This runtime
+raises none: `SAP_AUTH_INTERRUPT` defaults off and `HumanInTheLoop` is not wired, and
+`basic_agent` reads any RUN_FINISHED as complete. Wiring approvals through interrupts
+starts there.
+
+When the pin moves, re-run these and update VERIFIED_VERSION.
 """
 
-import inspect
+import asyncio
 import re
 from pathlib import Path
 
 import pytest
 
-VERIFIED_VERSION = "0.2.3"
+VERIFIED_VERSION = "1.2.0"
 
 _REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements.txt"
 
@@ -58,10 +55,8 @@ def test_ag_ui_strands_is_pinned_to_the_verified_version():
 
     assert pinned is not None, "ag-ui-strands must stay pinned, not floating"
     assert pinned == VERIFIED_VERSION, (
-        f"ag-ui-strands moved {VERIFIED_VERSION} -> {pinned}. Re-verify that the adapter "
-        f"still issues a fresh message id per MESSAGES_SNAPSHOT splice (otherwise "
-        f"aguiReducer.applyMessagesSnapshot truncates assistant text) and that tool "
-        f"renames still survive its per-thread agent clone, then update VERIFIED_VERSION."
+        f"ag-ui-strands moved {VERIFIED_VERSION} -> {pinned}. Re-run this file against "
+        f"the new version and update VERIFIED_VERSION."
     )
 
 
@@ -71,87 +66,171 @@ def test_the_protocol_package_is_pinned_too():
     assert _pinned("ag-ui-protocol") is not None, "ag-ui-protocol must stay pinned"
 
 
-def _adapter_source() -> str:
-    """Source of the installed adapter's agent module.
+def _run(script: list, max_turns: int = 15):
+    """One run through the real adapter: (events, MCP calls, turns hook, adapter).
 
-    Skipped rather than failed when absent: the agent extra is optional, and this
-    file's pin assertions above are the part that must run everywhere.
+    `script` is one `(text, tool name or None, stop reason)` per model call. The
+    template is built the way `_create_agent` builds it: a Gateway tool under its
+    `target___` name, renamed bare before the adapter is constructed.
     """
-    agent_module = pytest.importorskip("ag_ui_strands.agent")
-    return inspect.getsource(agent_module)
+    pytest.importorskip("ag_ui_strands")
+    from ag_ui.core import RunAgentInput, UserMessage
+    from ag_ui_strands import StrandsAgent, StrandsAgentConfig
+    from mcp.types import Tool as MCPTool
+    from strands import Agent, ModelRetryStrategy
+    from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, HookProvider
+    from strands.models.model import Model
+    from strands.tools.mcp.mcp_agent_tool import MCPAgentTool
+    from utils.conversation import MemorySafeSlidingWindow
+    from utils.hooks import MaxTurnsHook
+    from utils.mcp_topology import bare_names
+    from utils.tool_order import CaseWriteOrderedExecutor
 
+    class _Model(Model):
+        def get_config(self):
+            return {}
 
-def test_the_adapter_still_rotates_the_message_id_after_a_snapshot():
-    """Behaviour 1, checked in the installed adapter rather than assumed from the pin.
+        def update_config(self, **kwargs):
+            pass
 
-    Every splice that appends an AssistantMessage and emits a snapshot must also
-    retire the id it just committed, or the next text block reuses it and
-    applyMessagesSnapshot — which assigns, not appends — overwrites the committed
-    text with the newer fragment.
-    """
-    source = _adapter_source()
-    splices = source.count("MessagesSnapshotEvent(")
-    rotations = source.count("message_id = str(uuid.uuid4())")
+        async def structured_output(self, *args, **kwargs):
+            raise NotImplementedError
 
-    assert rotations >= 2, (
-        "the adapter no longer rotates message_id via uuid4 after committing assistant "
-        "text to a snapshot. aguiReducer.applyMessagesSnapshot ASSIGNS content, so a "
-        "reused id silently truncates assistant output to the latest fragment."
+        async def stream(self, messages, tool_specs=None, system_prompt=None, **kw):
+            text, tool_name, stop = script.pop(0)
+            yield {"messageStart": {"role": "assistant"}}
+            if text:
+                yield {"contentBlockStart": {"start": {}}}
+                yield {"contentBlockDelta": {"delta": {"text": text}}}
+                yield {"contentBlockStop": {}}
+            if tool_name:
+                tool_use = {"toolUseId": "tu-1", "name": tool_name}
+                yield {"contentBlockStart": {"start": {"toolUse": tool_use}}}
+                yield {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}}
+                yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": stop}}
+
+    calls: list[str] = []
+
+    class _Gateway:
+        async def call_tool_async(self, *, tool_use_id, name, arguments, **kwargs):
+            calls.append(name)
+            return {
+                "toolUseId": tool_use_id,
+                "status": "success",
+                "content": [{"text": "ok"}],
+            }
+
+    spec = MCPTool(name="sap___get_invoice", inputSchema={"type": "object"})
+    template = Agent(
+        model=_Model(),
+        tools=[MCPAgentTool(spec, _Gateway())],
+        callback_handler=None,
+        retry_strategy=ModelRetryStrategy(max_attempts=4, initial_delay=2),
+        tool_executor=CaseWriteOrderedExecutor(),
+        conversation_manager=MemorySafeSlidingWindow(
+            window_size=120, should_truncate_results=True
+        ),
     )
-    assert splices, (
-        "no MessagesSnapshotEvent emission found — the adapter shape changed"
+    registry = template.tool_registry.registry
+    for old, new in bare_names(list(registry)).items():
+        tool = registry.pop(old)
+        tool._agent_tool_name = new
+        registry[new] = tool
+
+    turns = MaxTurnsHook(max_turns)
+
+    class _Hooks(HookProvider):
+        def register_hooks(self, registry, **kwargs):
+            registry.add_callback(BeforeInvocationEvent, turns.reset)
+            registry.add_callback(BeforeModelCallEvent, turns.check)
+
+    adapter = StrandsAgent(
+        agent=template,
+        name="SAPExceptionAgent",
+        description="test",
+        config=StrandsAgentConfig(
+            session_manager_provider=lambda _: None,
+            emit_messages_snapshot=True,
+            replay_history_into_strands=False,
+        ),
+        hooks=[_Hooks()],
+    )
+    run_input = RunAgentInput(
+        thread_id="thread-1",
+        run_id="run-1",
+        state={},
+        messages=[UserMessage(id="u-1", role="user", content="go")],
+        tools=[],
+        context=[],
+        forwarded_props={},
     )
 
+    async def _collect():
+        return [
+            event.model_dump(mode="json", by_alias=True, exclude_none=True)
+            async for event in adapter.run(run_input)
+        ]
 
-def test_the_adapter_still_has_no_interrupt_handling():
-    """Behaviour 3: the reason two interrupt-based features are deliberately not wired.
+    return asyncio.run(_collect()), calls, turns, adapter
 
-    `SapAuthInterruptTool` is env-gated off and `HumanInTheLoop` is not adopted, both
-    because a Strands interrupt has nowhere to surface through this adapter — no
-    `stop_reason == "interrupt"` mapping, no resume event, so the run appears to finish
-    normally with the demand silently dropped. Upstream PR #1816 would add it.
 
-    Asserted as an absence, which is unusual, because it is the absence that the
-    frontend's replay-a-turn workaround exists to compensate for. When this fails, the
-    adapter grew interrupt support: re-evaluate `SAP_AUTH_INTERRUPT` and the soft-stop
-    approval path (`awaiting_human_input` plus a webhook re-invoke) rather than just
-    deleting the test. A real `tool_context.interrupt` gate becomes possible at that
-    point, which is the change worth making here — the durability half already works.
-    """
-    package = pytest.importorskip("ag_ui_strands")
-    root = Path(package.__file__).parent
+_CHECK_THEN_ANSWER = [
+    ("Checking.", "get_invoice", "tool_use"),
+    ("Done.", None, "end_turn"),
+]
 
-    handling = [
-        f"{path.name}:{number}:{line.strip()}"
-        for path in sorted(root.rglob("*.py"))
-        for number, line in enumerate(path.read_text().splitlines(), 1)
-        if "interrupt" in line.lower()
-        # KeyboardInterrupt in a BaseException comment is not interrupt handling.
-        and "KeyboardInterrupt" not in line
+
+def test_renamed_tools_run_and_each_text_splice_gets_its_own_message_id():
+    """Behaviours 1 and 2: the model's bare name runs the Gateway tool under its full
+    name, and the two assistant texts land in two snapshot messages."""
+    events, calls, _, _ = _run(list(_CHECK_THEN_ANSWER))
+
+    assert calls == ["sap___get_invoice"]
+    starts = [e for e in events if e["type"] == "TOOL_CALL_START"]
+    assert [e["toolCallName"] for e in starts] == ["get_invoice"]
+
+    snapshot = [e for e in events if e["type"] == "MESSAGES_SNAPSHOT"][-1]
+    assistant = [m for m in snapshot["messages"] if m["role"] == "assistant"]
+    ids = [m["id"] for m in assistant]
+    assert len(ids) == len(set(ids)), "an assistant message id was reused"
+    assert [m.get("content") for m in assistant if m.get("content")] == [
+        "Checking.",
+        "Done.",
     ]
-
-    assert not handling, (
-        "ag-ui-strands now mentions interrupts: "
-        + "; ".join(handling)
-        + ". If it can surface stop_reason == 'interrupt' and accept a resume, the "
-        "frontend replay workaround in useAgentChat.ts can become a real resume, "
-        "SAP_AUTH_INTERRUPT can default on, and HumanInTheLoop becomes adoptable."
-    )
+    assert events[-1]["type"] == "RUN_FINISHED"
 
 
-def test_the_adapter_captures_the_tool_registry_at_init():
-    """Behaviour 2: why basic_agent builds StrandsAgent AFTER _create_agent.
+def test_the_thread_agent_keeps_the_templates_executor_and_window():
+    """Behaviour 4: both are forwarded to the per-thread clone."""
+    from utils.conversation import MemorySafeSlidingWindow
+    from utils.tool_order import CaseWriteOrderedExecutor
 
-    The adapter copies the template's tool registry in __init__, so tools registered
-    or renamed after construction never reach the per-thread clone. _create_agent is
-    what strips the `target___` prefix, so reversing the order exposes prefixed names
-    that no longer match the names SOPs reference.
-    """
-    strands_agent = pytest.importorskip("ag_ui_strands").StrandsAgent
-    init_source = inspect.getsource(strands_agent.__init__)
+    _, _, _, adapter = _run(list(_CHECK_THEN_ANSWER))
+    thread_agent = adapter._agents_by_thread["thread-1"]
 
-    assert "tool_registry.registry" in init_source, (
-        "StrandsAgent.__init__ no longer reads the template's tool_registry. Re-check "
-        "whether basic_agent may now construct the adapter before _create_agent, and "
-        "whether the target___ prefix stripping still reaches the per-thread agent."
+    assert isinstance(thread_agent.tool_executor, CaseWriteOrderedExecutor)
+    window = thread_agent.conversation_manager
+    assert isinstance(window, MemorySafeSlidingWindow)
+    assert window.window_size == 120
+
+
+def test_a_cancelled_run_finishes_so_the_route_can_name_the_limit():
+    """Behaviour 3: `basic_agent` rewrites only a RUN_FINISHED to MAX_TURNS_REACHED.
+    A RUN_ERROR here would be sanitized to AGENT_INTERNAL_ERROR and filed a failure."""
+    events, _, turns, _ = _run(list(_CHECK_THEN_ANSWER), max_turns=1)
+
+    assert turns.cancelled
+    assert events[-1]["type"] == "RUN_FINISHED"
+
+
+def test_the_token_ceiling_arrives_as_the_error_the_sanitizer_recognises():
+    """Behaviour 3: `_sanitized_run_error` mints MAX_TOKENS_REACHED from this code and
+    message prefix only."""
+    events, _, _, _ = _run([("Partial", None, "max_tokens")])
+
+    assert events[-1]["type"] == "RUN_ERROR"
+    assert events[-1]["code"] == "STRANDS_ERROR"
+    assert events[-1]["message"].startswith(
+        "Model stopped generating due to maximum token limit."
     )

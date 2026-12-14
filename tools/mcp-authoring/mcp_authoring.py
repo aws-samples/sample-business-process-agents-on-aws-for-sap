@@ -5,13 +5,13 @@
 
 """A stdio MCP server that authors packs and SOPs **as the person using it**.
 
-This is the headless twin of the console's `/packs` screen, not of
+This is the headless twin of the app's `/packs` screen, not of
 the shared `sap_kit/mcp_gateway_proxy.py`. It fronts the use case's **REST API**,
 and the difference is the whole point: the Gateway proxy authenticates with client
 credentials, so its token is a *service* identity carrying no group claim, which
 means the audit trail names the service rather than a person and none of the
 per-pack authorization can be evaluated at all. Every write here travels on a
-user's own ID token from the console client, so the `business-operations-authors`
+user's own ID token from the app client, so the `business-operations-authors`
 floor and each pack's `entitlement.author_groups`/`constant_groups` are enforced
 server-side, per pack, on every call.
 
@@ -72,7 +72,7 @@ from typing import IO, Any
 
 #: Cognito matches `redirect_uri` **exactly** and permits plain HTTP only for the
 #: literal host `localhost` (not `127.0.0.1`), so neither the port nor the path can be
-#: negotiated at runtime: this string and the console client's callback in
+#: negotiated at runtime: this string and the app client's callback in
 #: `business_operations/api.py` (`AUTHORING_REDIRECT_URI`) are one contract, pinned by
 #: `tests/test_business_operations_mcp_clients.py`. 12800 sits
 #: below every ephemeral range (macOS 49152+, Linux 32768+) and clear of the ports a
@@ -83,7 +83,7 @@ REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}/callback"
 #: Listen on the loopback address; send the `localhost` spelling Cognito registered.
 BIND_HOST = "127.0.0.1"
 
-#: What the console asks for when `aws-exports.json` names no scope (`frontend/src/lib/auth.ts`).
+#: What the app asks for when `aws-exports.json` names no scope (the app kit's `oidcConfig`, `@sap-kit/app/shell/auth`).
 DEFAULT_SCOPE = "email openid profile"
 
 #: One file per deployment, so two stacks do not evict each other's sign-in.
@@ -103,14 +103,135 @@ _INTERNAL_ERROR = -32603
 
 PROTOCOL_VERSION = "2024-11-05"
 
-#: `create_pack`'s two enums, copied rather than imported: this file is stdlib-only so it
-#: can be handed to an analyst with no checkout, and `pack_compose` lives in a Lambda layer
-#: and imports pydantic. Pinned to `pack_compose.CREATE_KINDS` and
-#: `pack_compose.ATTRIBUTE_TYPES` by `tests/test_business_operations_mcp_clients.py`. They are
-#: in the schema rather than left to the API's refusal because a model that has to guess
-#: `kind` will guess a word that reads right and earn a 400 the analyst then has to read.
-_CREATE_KINDS = ("filter", "absence", "aging")
-_ATTRIBUTE_TYPES = ("string", "date", "amount", "decimal")
+#: `create_pack`'s spec: `types/pack-spec.schema.json`, inlined, so a host validates what
+#: the API will (enums included: a model that has to guess `kind` guesses a word that reads
+#: right and earns a 400). Embedded rather than read because this file travels alone.
+# BEGIN GENERATED from types/pack-spec.schema.json by `deploy.sh usecase run business-operations types`. Do not edit.
+PACK_SPEC: dict = json.loads(
+    r"""
+{
+  "description": "What a new pack is, in the analyst's words, never pack keys. The server composes `gateway_tools` (the read set, and only the read set), `model_tier`, `process_type_to_sop`, `source` and `fields` itself, so no field here widens what the agent can reach. A key this does not declare is refused rather than ignored, so a submitter who tried to set `gateway_tools` is told it is not theirs to set.",
+  "type": "object",
+  "required": [
+    "display_name",
+    "description",
+    "short_id",
+    "kind",
+    "definition",
+    "process_types"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "display_name": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 2000,
+      "description": "What an operator sees, e.g. `Field Service Parts`."
+    },
+    "description": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 2000,
+      "description": "One or two sentences on what this pack is for."
+    },
+    "short_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,7}$",
+      "description": "2 to 8 characters, lowercase letters and digits, starting with a letter. The prefix of every case id this pack mints, so no two packs may claim the same one: a collision is a 400 naming the pack that holds it."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "filter",
+        "absence",
+        "aging"
+      ],
+      "description": "How the exception is found: `filter` matches a condition on a record, `absence` a record missing an expected counterpart, `aging` one older than `older_than_days`. These are the kinds the poller can execute; `event`, `comparison` and `derived` are authored from a checkout."
+    },
+    "definition": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 2000,
+      "description": "What makes a record an exception, in business language. The composed prompt is written around it and it becomes the text of the `source` marker the survey resolves, so it does the most work of any field here."
+    },
+    "process_types": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$",
+        "description": "Lowercase letters, digits and underscores, starting with a letter."
+      },
+      "description": "One name per situation this pack handles. Each is mapped to `<pack_id>/<process_type>.txt`, so write an SOP per name with `PUT /packs/{pack_id}/sops/{process_type}`. Required, because `process_type_to_sop` is privileged: a pack created without one could never be given one over HTTP."
+    },
+    "attributes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "description": "One attribute a created pack carries. Its SAP path is written as a survey marker.",
+        "required": [
+          "name",
+          "label",
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "description": "May not shadow a property of every case record: the attribute is written into the case's open `attributes` map, so the platform's own column of that name is what a reader would lose."
+          },
+          "label": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 2000,
+            "description": "The column heading, and the name the agent is shown."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "date",
+              "amount",
+              "decimal"
+            ],
+            "description": "What a renderer can do with the value."
+          },
+          "currency_field": {
+            "type": "string",
+            "description": "Required for `amount` and read for nothing else. Must name another attribute this spec declares: a figure without its currency is a bare number."
+          },
+          "panel": {
+            "type": "boolean",
+            "description": "false hides the field from the case detail panel while leaving it available to the agent."
+          }
+        }
+      },
+      "description": "What each case carries, and how it renders. Worth filling in now: `fields` and `field_map` are privileged, so an attribute left out here is a checkout change later. Each SAP path is written as a marker for the survey to resolve, and an empty list composes cases with no attributes."
+    },
+    "constants": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "number"
+      },
+      "description": "The pack's thresholds, by symbol, e.g. `{\"MIN_STOCK_PCT\": 20}`, checked against the ranges every write path enforces."
+    },
+    "older_than_days": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How old a record must be to become a case. Required for `kind: aging` and refused for any other kind."
+    }
+  }
+}
+"""
+)
+# END GENERATED
 
 #: (status, body) — the one HTTP seam, so tests replace a function rather than a socket.
 Request = Callable[..., tuple[int, bytes]]
@@ -567,7 +688,7 @@ def _pack_only(extra: dict[str, Any] | None = None, required=("pack_id",)) -> di
 def _create_body(arguments: dict[str, Any]) -> dict[str, Any]:
     """A create request: the `pack_id` addresses it, everything else is the spec.
 
-    Forwarded as sent rather than filtered to `SPEC_KEYS`, because a submitter who typed
+    Forwarded as sent rather than filtered to the spec's keys, because a submitter who typed
     `gateway_tools` needs to read the API's refusal naming the tier it belongs to — a key
     dropped here would compose a pack that silently does not hold what they asked for.
     """
@@ -688,129 +809,20 @@ TOOLS: tuple[Tool, ...] = (
             "Follow it with put_sop for each process type it maps, then sync_sops."
         ),
         schema={
-            "type": "object",
+            **PACK_SPEC,
             "properties": {
                 "pack_id": {
                     "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$",
                     "description": (
                         "The pack's directory name and its id everywhere — lowercase with "
                         "underscores, e.g. `outbound_delivery_block`. Cannot be changed "
                         "later, and a taken one is a 409."
                     ),
                 },
-                "display_name": {
-                    "type": "string",
-                    "description": "What an operator sees, e.g. `Outbound Delivery Block`.",
-                },
-                "description": {
-                    "type": "string",
-                    "description": "One or two sentences on what this pack is for.",
-                },
-                "short_id": {
-                    "type": "string",
-                    "description": (
-                        "2-8 characters, lowercase letters and digits, starting with a "
-                        "letter. It is the prefix of every case id this pack mints, so "
-                        "another pack claiming it is a 400."
-                    ),
-                },
-                "kind": {
-                    "type": "string",
-                    "enum": list(_CREATE_KINDS),
-                    "description": (
-                        "How the exception is found: `filter` matches a condition on a "
-                        "record, `absence` catches a record missing an expected "
-                        "counterpart, `aging` catches one older than a threshold. Any "
-                        "other kind needs a push integration, so it is authored from a "
-                        "checkout."
-                    ),
-                },
-                "definition": {
-                    "type": "string",
-                    "description": (
-                        "The exception in business language — what makes a record a case "
-                        "this pack should work. This is what the composed prompt is "
-                        "written around, so it does the most work of any field here."
-                    ),
-                },
-                "process_types": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {"type": "string"},
-                    "description": (
-                        "One name per situation this pack handles, lowercase with "
-                        "underscores. Required, not optional: the routing is privileged, "
-                        "so a process type omitted now cannot be added over HTTP later. "
-                        "Each one is mapped to `<pack_id>/<process_type>.txt`, whose "
-                        "text put_sop writes."
-                    ),
-                },
-                "attributes": {
-                    "type": "array",
-                    "description": (
-                        "The case fields this pack carries. Also effectively one-shot — "
-                        "`fields` is privileged, so an attribute left out now is a "
-                        "checkout change. An empty list composes cases with no attributes."
-                    ),
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "description": (
-                                    "Lowercase with underscores. May not shadow a "
-                                    "platform property of every case."
-                                ),
-                            },
-                            "label": {"type": "string"},
-                            "type": {
-                                "type": "string",
-                                "enum": list(_ATTRIBUTE_TYPES),
-                            },
-                            "currency_field": {
-                                "type": "string",
-                                "description": (
-                                    "Required on an `amount`, and must name another "
-                                    "attribute declared here — a figure without its "
-                                    "currency is a bare number."
-                                ),
-                            },
-                            "panel": {
-                                "type": "boolean",
-                                "description": "Show it in the case detail panel.",
-                            },
-                        },
-                        "required": ["name", "label", "type"],
-                        "additionalProperties": False,
-                    },
-                },
-                "constants": {
-                    "type": "object",
-                    "description": (
-                        "The pack's default thresholds, checked against the ranges "
-                        "every write path enforces."
-                    ),
-                    "additionalProperties": {"type": "number"},
-                },
-                "older_than_days": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": (
-                        "Only for `kind: aging`, and required there — how old a record "
-                        "must be to become a case. Refused on any other kind."
-                    ),
-                },
+                **PACK_SPEC["properties"],
             },
-            "required": [
-                "pack_id",
-                "display_name",
-                "description",
-                "short_id",
-                "kind",
-                "definition",
-                "process_types",
-            ],
-            "additionalProperties": False,
+            "required": ["pack_id", *PACK_SPEC["required"]],
         },
         method="POST",
         route=lambda _: "/packs",
@@ -955,8 +967,8 @@ TOOLS: tuple[Tool, ...] = (
         name="validate_sop",
         description=(
             "Check a SOP's text without writing it: the same refusals put_sop would "
-            "give, then the SOP lint's findings (sections in order, the Version line, "
-            "RFC 2119 language, symbols the pack declares, a process type that maps to "
+            "give, then the SOP lint's findings (the Version line, "
+            "RFC 2119 capitals, symbols the pack declares, a process type that maps to "
             "it). `ok` is true when there are none. Run it before put_sop or create_sop "
             "and fix what it names; findings do not stop a write, refusals do."
         ),
@@ -985,7 +997,7 @@ TOOLS: tuple[Tool, ...] = (
 # `delete_sop` is deliberately absent. Deleting a SOP removes its process types from the
 # pack, so every case routed to them stops having a procedure. It is a destructive
 # corpus change with a blast radius no analyst can see from here; it stays on the
-# console's pack pages and in a checkout.
+# app's pack pages and in a checkout.
 
 
 def result(request_id: Any, payload: dict[str, Any]) -> dict[str, Any]:

@@ -47,10 +47,12 @@ from business_operations import (
 )
 from business_operations import alarms as uc_alarms
 from business_operations import api as uc_api
+from business_operations import approvals as uc_approvals
 from business_operations import config as uc_config
-from business_operations import console as uc_console
 from business_operations import data as uc_data
+from business_operations import evaluations as uc_evaluations
 from business_operations import invoker as uc_invoker
+from business_operations import lessons as uc_lessons
 from business_operations import observability as uc_observability
 from business_operations import packs as uc_packs
 from business_operations import persistence as uc_persistence
@@ -59,6 +61,7 @@ from business_operations import runtime as uc_runtime
 from business_operations import sap as uc_sap
 from business_operations import sop_tools as uc_sop_tools
 from business_operations import test_data as uc_test_data
+from business_operations import webapp as uc_webapp
 from business_operations.knowledge import KnowledgeStack
 
 from sap_kit.functions import gateway_lambda_target, uc_function
@@ -135,9 +138,10 @@ TOOLS = [
                         "for a decision with more than one outcome, add "
                         "`decision_options`: 2 to 6 objects "
                         '{"id": snake_case, "label": up to 80 characters, "effect": '
-                        'one line of up to 240, "write": the exact write as in '
-                        "proposed_write, or null for an outcome that makes none}. A "
-                        "person picks one, and only that option's write is approved. "
+                        "one line of up to 240}. An option makes no write: the "
+                        "person's choice comes back as a reply, and you then make "
+                        "that outcome's write, which waits for approval when it "
+                        "needs one. "
                         "Any status written without them removes the last set. Any "
                         "field other than status, title, description, priority, "
                         "disposition and decision_options is not applied and is "
@@ -224,15 +228,16 @@ class BusinessOperationsStack(cdk.Stack):
                 "UsersGroup",
                 user_pool_id=ctx.ssm_value(self, "auth/user-pool-id"),
                 group_name=USERS_GROUP,
-                description=f"{NAME}: every user of the Business Operations console",
+                description=f"{NAME}: every user of the Business Operations app",
             )
 
-        console_url = uc_console.console_url(self, ctx)
-        api = uc_api.create(self, ctx, config, data, cors_origins=[console_url])
+        app_url = uc_webapp.console_url(self, ctx)
+        api = uc_api.create(self, ctx, config, data, cors_origins=[app_url])
         # case_key and the registry reader, for the case tool's id and disposition checks.
         fn.add_layers(api.layer)
         fn.add_environment("REGISTRY_BUCKET", data.registry.bucket_name)
         data.grant(fn, data.registry)
+        uc_lessons.create(self, ctx, config, data, api)
         uc_packs.create(
             self,
             ctx,
@@ -311,6 +316,7 @@ class BusinessOperationsStack(cdk.Stack):
                 f"SAP system(s) {reached}, whose system role is production.",
             )
         invoker = uc_invoker.create(self, ctx, data, api)
+        uc_approvals.attach(self, ctx, data, api, invoker)
         functions, queue, dlq = uc_pipeline.create(
             self, ctx, config, data, api, invoker
         )
@@ -326,8 +332,10 @@ class BusinessOperationsStack(cdk.Stack):
                 functions[k] for k in ("sap_poller", "sap_ingest") if k in functions
             ],
         )
+        judges = {}
         if seeder:
             watched["test_data"] = seeder
+            judges = uc_evaluations.create(self, ctx, config.test_data.judge_model)
         # Built before the alarms, so the function-errors alarm watches it too.
         watched["containment"] = containment.function(self, ctx)
         alarms = uc_alarms.create(
@@ -348,6 +356,20 @@ class BusinessOperationsStack(cdk.Stack):
             ("target-name", TARGET),
             ("tools", json.dumps([t["Name"] for t in TOOLS])),
             ("users-group", USERS_GROUP),
+            *(
+                [
+                    (
+                        "custom-evaluators",
+                        self.to_json_string(
+                            {p: j.evaluator_id for p, j in judges.items()}
+                        ),
+                    ),
+                    # The evals policy grants this model (operator_policy.py).
+                    ("judge-model", config.test_data.judge_model),
+                ]
+                if judges
+                else []
+            ),
         ):
             ssm.StringParameter(
                 self,
@@ -369,9 +391,9 @@ def build(app, ctx: UseCaseContext, config: dict) -> None:
     principals = identity.cedar_principals(ctx, cfg)
     # RuntimeStack builds the same name; checked here for the readable error.
     names.runtime_name(ctx.project, ctx.environment)
-    gateway_run_checks.require_extension(ctx.platform)
-    # The console's URL is the main stack's callback and CORS origin, read from SSM.
-    uc_console.ConsoleStack(
+    gateway_run_checks.require_extension(ctx.platform, cfg)
+    # The app's URL is the main stack's callback and CORS origin, read from SSM.
+    uc_webapp.ConsoleStack(
         app, f"{ctx.prefix}-uc-{NAME}-console", ctx=ctx, env=ctx.cdk_env
     )
     BusinessOperationsStack(
@@ -384,6 +406,10 @@ def build(app, ctx: UseCaseContext, config: dict) -> None:
         cfg=cfg.knowledge,
         sap_enabled=bool(cfg.sap.systems),
         cedar_statement=functools.partial(cedar.scoped_permit, principals=principals),
+        agent_callers=functools.partial(
+            uc_sap.agent_callers, ctx, identity.person_app(ctx, cfg)
+        ),
+        principals=principals,
         env=ctx.cdk_env,
     )
     uc_sap.build(

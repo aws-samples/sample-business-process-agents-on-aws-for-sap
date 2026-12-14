@@ -1,6 +1,6 @@
 UNIT-OF-MEASURE MISMATCH — INVOICE EXCEPTION RESOLUTION
 STANDARD OPERATING PROCEDURE (SOP)
-Version 1.3
+Version 1.4
 
 ================================================================================
 PURPOSE
@@ -86,8 +86,8 @@ STEP 3: APPLY RESOLUTION LOGIC
        route the case as a quantity_variance exception and follow that SOP.
 
 3.3  IF no valid conversion factor exists between the invoice UoM and the PO UoM:
-     - The agent MUST raise a free-text ticket to {{CONTACT_PROCUREMENT}} asking
-       for the correct unit of measure or conversion factor. The ticket MUST
+     - The agent MUST ask {{CONTACT_PROCUREMENT}} on the case for the correct
+       unit of measure or conversion factor. The question MUST
        include PO#, invoice#, the invoice UoM, and the PO UoM.
      - The agent MUST update case state to "awaiting_human_input" and STOP.
      - When procurement responds, the agent MUST re-run STEP 2 with the provided
@@ -124,7 +124,7 @@ ESCALATION RULES
 
 | Trigger                              | Action                               |
 |--------------------------------------|--------------------------------------|
-| No conversion factor available       | Ticket to {{CONTACT_PROCUREMENT}}    |
+| No conversion factor available       | Ask {{CONTACT_PROCUREMENT}}          |
 | Residual quantity difference         | Route as quantity_variance           |
 | SAP write failure                    | Notify {{CONTACT_AP_TEAM}}, set error|
 
@@ -154,3 +154,4 @@ REVISION HISTORY
 | 1.1 | 2026-08-18 | Pack author | GR lookup fixed; dual-limit tolerance |
 | 1.2 | 2026-09-10 | Pack author | 1.4: identical units reprocess as a three-way match |
 | 1.3 | 2026-10-23 | Pack author | Free-text ticket (3.3); duplicate gate pointer (4.0) |
+| 1.4 | 2026-12-10 | Pack author | A question on the case replaces the ticket (3.3) |

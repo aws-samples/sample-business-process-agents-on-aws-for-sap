@@ -18,7 +18,7 @@
  * - `resume` from the same file's second trace (the run after a person's decision);
  * - `refused` from `5100001583-2026.json` (the case read refused, nothing written).
  *
- * Those fixtures elide every value (`<elided 273 chars>`), and the console reads the values:
+ * Those fixtures elide every value (`<elided 273 chars>`), and the app reads the values:
  * tool inputs, results, evidence and the agent's words. So every value here was written by
  * hand from the demo case in `fixtures.ts`, and the rehearsal and the assistant's answer,
  * which no fixture records, were extended by hand from `escalate`'s steps.
@@ -153,7 +153,7 @@ export interface RecordedRun {
 export function escalate(c: WorkItem): RecordedRun {
   const f = facts(c)
   const quote =
-    "The agent MUST raise an approval ticket to Procurement with PO#, invoice#, and the price difference."
+    "The agent MUST ask Procurement on the case, with PO#, invoice#, and the price difference, to choose between the options approve_as_billed and short_pay."
   return {
     sopKey: "finance_ops/price_variance.txt",
     outcome: "awaiting_human_input",
@@ -214,6 +214,8 @@ export function escalate(c: WorkItem): RecordedRun {
       inquiry_sent_at: new Date().toISOString(),
       // The outcomes the SOP allows, recorded in the update that parks the case (2.23).
       decision_options: priceVarianceOptions(f.doc, f.amount),
+      // The proposal the run paused on, which the invoker records on the case.
+      open_proposal_id: `proposal-${crypto.randomUUID()}`,
     } as Partial<WorkItem>,
   }
 }
@@ -411,7 +413,7 @@ export function rehearsal(prompt: string): RecordedRun {
       tool(
         "sap-s4___odata_function_import",
         { service: SAP, function_name: "Release", key: f.key },
-        { withheld: "A rehearsal sends nothing that changes SAP, a case or a ticket." },
+        { withheld: "A rehearsal sends nothing that changes SAP or a case." },
         { status: SegmentStatus.Error }
       ),
       text(

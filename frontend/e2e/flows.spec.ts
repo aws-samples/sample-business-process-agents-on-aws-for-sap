@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test"
 import AxeBuilder from "@axe-core/playwright"
 
 /**
- * What a person does in the console, end to end on mock mode, in both themes, each step
+ * What a person does in the app, end to end on mock mode, in both themes, each step
  * checked with axe: approve with a reason, deny, edit, check and save a SOP, and runs that
  * stream as recorded ones (Process, Rehearse, a question). Mock state lives in the page, so
  * every test starts from the fixtures.
@@ -187,28 +187,6 @@ for (const theme of THEMES) {
 }
 
 for (const theme of THEMES) {
-  test(`a ticket decided in the sheet (${theme})`, async ({ page: p }) => {
-    const errors = await start(p, theme, "approver")
-    await p.goto("/tickets?status=assigned")
-    await p.getByRole("button", { name: "TKT-1001" }).click()
-    const sheet = p.getByRole("dialog")
-    await expect(sheet.getByRole("link", { name: /Open the case/ })).toBeVisible()
-    // Past the sheet's entry animation, which axe would measure half faded.
-    await sheet.evaluate(el =>
-      Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished))
-    )
-    await sheet.getByRole("textbox", { name: /Reason/ }).fill("Price agreed with the supplier.")
-    await noSeriousFindings(p)
-    await p.screenshot({ path: `e2e/.screens/ticket-sheet-${theme}.png` })
-    await sheet.getByRole("button", { name: "Approve as billed" }).click()
-    await expect(p.getByText("Approve as billed: sent")).toBeVisible()
-    await p.keyboard.press("Escape")
-    await expect(p.getByRole("tab", { name: /Approved\s*1/ })).toBeVisible()
-    expect(errors).toEqual([])
-  })
-}
-
-for (const theme of THEMES) {
   test(`a promotion-only stack (${theme})`, async ({ page: p }) => {
     const errors = await start(p, theme, "analyst")
     await p.addInitScript(() => window.localStorage.setItem("mock.stack", "quality"))
@@ -258,7 +236,7 @@ for (const [theme, width] of [
   ["dark", 1440],
   ["light", 1280],
 ] as const) {
-  test(`emergency stop ends a live run and bands the console (${theme}, ${width} px)`, async ({
+  test(`emergency stop ends a live run and bands the app (${theme}, ${width} px)`, async ({
     page: p,
   }) => {
     const errors = await start(p, theme, "operator")

@@ -12,6 +12,7 @@ import {
   fetchCase,
   enqueueCases,
   submitCaseRating,
+  fetchCaseRatings,
   replyToCase,
   withCaseRecord,
 } from "@/services/casesService"
@@ -136,6 +137,24 @@ describe("casesService", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("https://api.test/cases/DOC1-ITEM1")
   })
 
+  it("never lets a case id from the address bar reach another route", async () => {
+    // What react-router hands CasePage for /cases/..%2Fproposals%2Fabc.
+    const traversal = "../proposals/abc"
+    const fetchMock = okJson({ items: [], enqueued: true })
+    vi.stubGlobal("fetch", fetchMock)
+    await fetchCase(traversal, "tok")
+    await fetchCaseRatings(traversal, "tok")
+    await submitCaseRating(traversal, "positive", undefined, "tok")
+    await replyToCase(traversal, "hi", "replied", "tok")
+    const paths = fetchMock.mock.calls.map(([url]) => new URL(url as string).pathname)
+    expect(paths).toEqual([
+      "/cases/..%2Fproposals%2Fabc",
+      "/cases/..%2Fproposals%2Fabc/ratings",
+      "/cases/..%2Fproposals%2Fabc/rating",
+      "/cases/..%2Fproposals%2Fabc/reply",
+    ])
+  })
+
   it("enqueueCases POSTs one request per id with case_id body", async () => {
     const fetchMock = okJson({})
     vi.stubGlobal("fetch", fetchMock)
@@ -152,6 +171,13 @@ describe("casesService", () => {
     await expect(enqueueCases(["a"], "tok")).rejects.toThrow(/duplicate/)
   })
 
+  it("enqueueCases shows the API's 409 in its words, not the status", async () => {
+    const error = "The agent waits on a decision on its proposed SAP change"
+    vi.stubGlobal("fetch", errResponse(409, { error }))
+    await expect(enqueueCases(["a"], "tok")).rejects.toThrow(error)
+    await expect(enqueueCases(["a"], "tok")).rejects.not.toThrow(/\{|409/)
+  })
+
   it("submitCaseRating PUTs rating and comment", async () => {
     const fetchMock = okJson({})
     vi.stubGlobal("fetch", fetchMock)
@@ -160,6 +186,22 @@ describe("casesService", () => {
     expect(url).toBe("https://api.test/cases/DOC1-ITEM1/rating")
     expect(opts.method).toBe("PUT")
     expect(JSON.parse(opts.body)).toEqual({ rating: "positive", comment: "nice" })
+  })
+
+  it("submitCaseRating surfaces a participant's refusal", async () => {
+    const reason = "You took part in a run on this case, so someone else must rate it"
+    vi.stubGlobal("fetch", errResponse(409, { error: reason }))
+    await expect(submitCaseRating("DOC1-ITEM1", "positive", undefined, "tok")).rejects.toThrow(
+      reason
+    )
+  })
+
+  it("fetchCaseRatings GETs the case's rating events", async () => {
+    const items = [{ rating_id: "1", value: "positive", valid: false }]
+    const fetchMock = okJson({ items })
+    vi.stubGlobal("fetch", fetchMock)
+    expect(await fetchCaseRatings("DOC1-ITEM1", "tok")).toEqual(items)
+    expect(fetchMock.mock.calls[0][0]).toBe("https://api.test/cases/DOC1-ITEM1/ratings")
   })
 
   it("replyToCase POSTs the message and the decision, and never a sender", async () => {

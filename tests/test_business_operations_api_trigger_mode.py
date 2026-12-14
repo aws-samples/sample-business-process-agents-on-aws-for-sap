@@ -39,13 +39,12 @@ class FakeSsm:
 
 @pytest.fixture
 def mode_api(monkeypatch):
-    def load(capable="true", ssm=None):
+    def load(ssm=None):
         monkeypatch.setenv("API_ALLOWED_CLIENTS", CONSOLE)
         monkeypatch.setenv("USERS_GROUP", USERS)
         monkeypatch.setenv("ADMINS_GROUP", ADMINS)
         monkeypatch.setenv("TRIGGER_MODE_PREFIX", PREFIX)
         monkeypatch.setenv("CORS_ALLOWED_ORIGINS", TRUSTED)
-        monkeypatch.setenv("AUTONOMOUS_CAPABLE", capable)
         fake = ssm or FakeSsm()
         monkeypatch.setattr(boto3, "client", lambda *a, **k: fake)
         spec = importlib.util.spec_from_file_location(
@@ -85,17 +84,9 @@ def _get_pack(mod, pack_id, groups=(USERS,)):
     return mod.handler(event, None)
 
 
-@pytest.mark.parametrize("raw,expected", [("true", True), ("false", False)])
-def test_capability_is_a_string_comparison(mode_api, raw, expected):
-    mod, _ = mode_api(capable=raw)
-    assert json.loads(_get(mod)["body"])["autonomous-capable"] is expected
-
-
-def test_capability_ships_with_the_mode_even_when_the_mode_is_unreadable(mode_api):
+def test_an_unreadable_mode_reads_as_none(mode_api):
     mod, _ = mode_api(ssm=FakeSsm(value=None))
-    body = json.loads(_get(mod)["body"])
-    assert body["trigger-mode"] is None
-    assert body["autonomous-capable"] is True
+    assert json.loads(_get(mod)["body"])["trigger-mode"] is None
 
 
 def test_a_flip_needs_an_admin(mode_api):
@@ -235,14 +226,11 @@ def test_get_lists_each_packs_mode_and_what_is_in_effect(mode_api, monkeypatch):
     }
 
 
-@pytest.mark.parametrize("switch,capable", [("manual", "true"), ("auto", "false")])
-def test_no_pack_is_in_effect_auto_under_a_manual_or_inert_switch(
-    mode_api, monkeypatch, switch, capable
-):
+def test_no_pack_is_in_effect_auto_under_a_manual_switch(mode_api, monkeypatch):
     ssm = PackSsm(
-        {f"{PREFIX}/trigger-mode": switch, f"{PREFIX}/packs/finance_ops": "auto"}
+        {f"{PREFIX}/trigger-mode": "manual", f"{PREFIX}/packs/finance_ops": "auto"}
     )
-    mod, _ = mode_api(capable=capable, ssm=ssm)
+    mod, _ = mode_api(ssm=ssm)
     _packs(mod, monkeypatch, "finance_ops")
     pack = json.loads(_get(mod)["body"])["packs"]["finance_ops"]
     assert pack["trigger-mode"] == "auto" and pack["effective"] == "manual"
@@ -329,7 +317,6 @@ def test_one_packs_mode_reads_with_the_switch(mode_api, monkeypatch):
             }
         )
     )
-    monkeypatch.setattr(mod, "AUTONOMOUS_CAPABLE", True)
     _packs(mod, monkeypatch, "finance_ops")
     response = _get_pack(mod, "finance_ops")
     assert json.loads(response["body"]) == {

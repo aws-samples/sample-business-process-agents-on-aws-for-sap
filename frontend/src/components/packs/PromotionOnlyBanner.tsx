@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { PackageCheck } from "lucide-react"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
 import { usePromotionOnly } from "@/hooks/usePack"
 
 /**

@@ -115,7 +115,7 @@ export function pulseFrom(activity: AgentActivity, counts: CaseCounts, known: bo
     return {
       // The tool's own name rather than a guess at what it talks to: most of these
       // tools never touch SAP, and claiming a SAP write that isn't happening is the
-      // one lie this console cannot afford.
+      // one lie this app cannot afford.
       label: `Calling ${activity.name}`,
       detail: `Running ${activity.name} right now`,
       live: true,

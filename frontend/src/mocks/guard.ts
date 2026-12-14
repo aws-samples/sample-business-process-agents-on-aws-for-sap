@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Mock mode: the console against made-up data, with a fake sign-in, for building and
+ * Mock mode: the app against made-up data, with a fake sign-in, for building and
  * reviewing screens without AWS or SAP.
  *
  * Two conditions, both required. `import.meta.env.DEV` is false in `npm run build`, so Vite

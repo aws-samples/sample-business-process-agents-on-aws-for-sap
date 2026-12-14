@@ -264,6 +264,16 @@ def test_set_without_pack_still_sets_the_switch():
     assert ssm.puts[0]["Name"] == SWITCH
 
 
+def test_setting_the_switch_to_auto_names_the_packs_still_manual(capsys):
+    # The switch alone starts nothing: each pack has to be auto as well.
+    ssm = _OpsSsm({f"{PACKS}/gl": "auto"})
+    assert _run(ssm, "set", "auto", "--yes", checkout=("finance_ops", "gl")) == 0
+    out = capsys.readouterr().out
+    assert "Still manual, so nothing of theirs runs unattended: finance_ops." in out
+    assert _run(_OpsSsm({}), "set", "auto", "--pack", "finance_ops", "--yes") == 0
+    assert "Still manual" not in capsys.readouterr().out
+
+
 def test_the_pack_mode_grants_follow_the_parameters_the_code_reads():
     """The producers read `packs/<pack_id>` and the route also writes `pack-actors/`,
     so the deployment's grants must reach both (a 403 from SSM reads as `manual`)."""

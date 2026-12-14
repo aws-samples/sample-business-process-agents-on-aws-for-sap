@@ -7,7 +7,7 @@
 
 A start's `intent` decides whether the run may write. `ask`, the default, is a
 conversation turn: the agent reads what it can read today and is given no tool that
-changes SAP, a case, a ticket or sends mail, and its grant carries `ask` so the run checks
+changes SAP or a case or sends mail, and its grant carries `ask` so the run checks
 refuse those tools too. `process` is Process on a case, the SOP run, and needs the
 case's pack's approvers. A client that sends nothing new therefore cannot write.
 
@@ -36,15 +36,18 @@ import registry
 import runtime_session
 from api_http import HttpError, field, json_body, respond, route
 from case_key import (
-    RUNTIME_SESSION_MIN_LENGTH,
     RUNTIME_SESSION_PREFIX,
     CaseKeyError,
+    is_run_session_id,
+    run_channel,
     to_case_key,
     to_runtime_session_id,
 )
 from case_status import SETTLED_STATUSES
 from delegating_token import get_delegating_token
 from entitlement import (
+    AWAITS_DECISION,
+    CASE_AWAITS_DECISION,
     CASE_FORBIDDEN,
     CASE_MISSING,
     CASE_NOT_A_CASE_WORKER,
@@ -119,7 +122,7 @@ def _entitlement_gate(
             raise HttpError(403, _FORBIDDEN["error"])
         return
     verdict = case_pack_verdict(
-        dynamodb.Table(TABLE_NAME), case_key, caller, drive=drive
+        dynamodb.Table(TABLE_NAME), case_key, caller, drive=drive, turn=True
     )
     if verdict == CASE_MISSING:
         raise HttpError(404, "Case not found")
@@ -127,6 +130,8 @@ def _entitlement_gate(
         raise HttpError(403, _FORBIDDEN["error"])
     if verdict == CASE_NOT_A_CASE_WORKER:
         raise HttpError(403, _NOT_A_CASE_WORKER)
+    if verdict == CASE_AWAITS_DECISION:
+        raise HttpError(409, AWAITS_DECISION)
 
 
 def _rehearsal_gate(body: dict, caller: CallerEntitlement) -> None:
@@ -185,18 +190,45 @@ def _browser_session_id(body: dict) -> str:
     id, run inside that case's AgentCore Memory session and pollute its history, and
     never pass the `live_run` claim that a case-bearing request has to win. That
     namespace belongs to the case-bearing path; anything in it is refused here.
+
+    And it must be the UUID the app mints. The run publishes on `/runs/<session_id>`,
+    so a key such as `ap/ap-<case id>` would put a forged run on that case's channel,
+    which everyone following the pack sees. `run_channel` refuses it as well; this
+    refuses it before anything runs.
     """
     session_id = (field(body, "session_id") or "").strip()
-    if len(session_id) < RUNTIME_SESSION_MIN_LENGTH:
-        return ""
     if session_id.startswith(RUNTIME_SESSION_PREFIX):
         return ""
-    return session_id
+    return session_id if is_run_session_id(session_id) else ""
+
+
+def _case_from_subject(body: dict) -> dict:
+    """The body, with the app kit's `subject` read as the case it names.
+
+    The kit's `subject` is what the run is about, never who asks: the invocation's
+    `subject` is still the caller's own `sub` (`_start`). Anything but exactly a case
+    with a non-empty id is a 400, and so is a `case_id` that names another case.
+    """
+    subject = body.get("subject")
+    if subject is None:
+        return body
+    case_id = subject.get("id") if isinstance(subject, dict) else None
+    if not (
+        isinstance(subject, dict)
+        and subject.get("kind") == "case"
+        and isinstance(case_id, str)
+        and case_id.strip()
+    ):
+        raise HttpError(400, 'subject must be {"kind": "case", "id": "<case id>"}')
+    case_id = case_id.strip()
+    if (field(body, "case_id") or case_id) != case_id:
+        raise HttpError(400, "subject and case_id name different cases")
+    return {**body, "case_id": case_id}
 
 
 @route
 def handler(event):
-    body = json_body(event)
+    body = _case_from_subject(json_body(event))
     caller = CallerEntitlement.resolve(event)
     if event.get("resource", "").endswith("/stop"):
         return respond(*_stop(body, caller), event)
@@ -345,6 +377,8 @@ def _start(
     return 202, {
         "run_id": run_id,
         "session_id": session_id,
+        # The channel the browser follows: the app kit learns it from here.
+        "channel": run_channel(case_id, session_id),
         **({"rehearsal": True} if rehearse else {"intent": intent}),
     }
 
@@ -389,7 +423,7 @@ def _stop(body: dict, caller: CallerEntitlement) -> tuple[int, dict]:
         case_key = None
         session_id = _browser_session_id(body)
         if not session_id:
-            raise HttpError(400, "case_id or session_id is required")
+            raise HttpError(400, "case_id, subject or session_id is required")
 
     # Same floor as the start route: an unentitled caller must not be able to cut short
     # a run on a case they cannot see, which is a denial of service on someone else's work.

@@ -28,6 +28,7 @@ export type {
   LiveRun,
   ProposedField,
   ProposedWrite,
+  RaterRoles,
   TraceSegment,
   WorkItem,
 } from "./generated-cases"

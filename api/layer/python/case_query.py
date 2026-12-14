@@ -198,7 +198,7 @@ def list_fields(fields: dict | None) -> tuple[str | None, str | None]:
     """`(amount, party)`: the attributes the Cases table shows beside the fixed columns.
 
     The pack's first `amount` field, and its first plain `string` field that is not a
-    reason, not hidden from the panel and not a currency field: the console's own rule
+    reason, not hidden from the panel and not a currency field: the app's own rule
     (`tableFields` in `frontend/src/lib/caseViews.ts`), so the search matches the column
     a person reads.
     """

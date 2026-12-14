@@ -24,17 +24,16 @@ from __future__ import annotations
 
 import json
 import os
-import re
+from pathlib import Path
 
 import pack_schema
 import pack_tiers
-from contracts import SHORT_ID_PATTERN
 
 #: The kind a create request travels under: not a patch, so `check_patch` never sees it.
 CREATE = pack_tiers.CREATE
 
 #: The `gateway_tools` a created pack holds, full Gateway names, set by the stack from
-#: the use case's own name rules: reads, case state and a ticket, never a SAP write and
+#: the use case's own name rules: reads and case state, never a SAP write and
 #: never `send_notification`. **A real grant**, because the pack document is the agent's
 #: allowlist, which is why the submitter cannot choose it. Unset grants nothing.
 CREATED_TOOLS_ENV = "CREATED_PACK_TOOLS"
@@ -44,15 +43,19 @@ def created_tools() -> list[str]:
     return list(json.loads(os.environ.get(CREATED_TOOLS_ENV) or "[]"))
 
 
-#: The three exception kinds a created pack may declare — `polling_engine.POLLED_KINDS`.
-#: `packs/pack.schema.json` admits three more and none of them belongs here: `event` needs a
-#: push integration nothing in a create form can configure, and `comparison` and `derived`
-#: are named in the schema so `validate_packs.py` can refuse them with the capability they
-#: are waiting on. Accepting one would compose a document the next checkout rejects.
-CREATE_KINDS = ("filter", "absence", "aging")
+#: `types/pack-spec.schema.json`: the spec's shape, in one place. `check_spec` adds only
+#: what a schema cannot state. A symlink here, as `pack.schema.json` is.
+SPEC_SCHEMA: dict = json.loads(
+    (Path(__file__).resolve().parent / "pack-spec.schema.json").read_text(
+        encoding="utf-8"
+    )
+)
 
-#: What a renderer can do with an attribute — `fields.additionalProperties.type`'s enum.
-ATTRIBUTE_TYPES = ("string", "date", "amount", "decimal")
+#: The kinds a created pack may declare, `polling_engine.POLLED_KINDS`. `pack.schema.json`
+#: admits three more and none belongs here: `event` needs a push integration nothing in a
+#: create form can configure, and `comparison` and `derived` are named in the schema so
+#: `validate_packs.py` can refuse them with the capability they are waiting on.
+CREATE_KINDS = tuple(SPEC_SCHEMA["definitions"]["CreateKind"]["enum"])
 
 #: Attribute names a pack may not claim: every property of a case record. An attribute
 #: of the same name is written into the case's open `attributes` map, so the platform's
@@ -77,58 +80,20 @@ RESERVED_ATTRIBUTE_NAMES = frozenset(
         "updated_at",
         "origin",
         "attributes",
-        "ticket_id",
-        "ticket_response_type",
         "inquiry_sent_at",
         "decision_options",
+        "open_proposal_id",
         "action_log",
         "ttl",
         "ratings",
+        "run_initiators",
         "agent_traces",
         "cost_summary",
         "traces_dropped",
         "live_run",
+        "sap_write_started",
     }
 )
-
-#: From the schema, which also checks the composed document: these only make a spec's
-#: refusal name the field the submitter typed.
-_SHORT_ID = re.compile(SHORT_ID_PATTERN)
-_PROCESS_TYPE = re.compile(
-    pack_schema.SCHEMA["properties"]["process_type_to_sop"]["propertyNames"]["pattern"]
-)
-_ATTRIBUTE_NAME = re.compile(
-    pack_schema.SCHEMA["properties"]["fields"]["propertyNames"]["pattern"]
-)
-
-#: A ceiling on every free-text field. The whole pack corpus is inlined into
-#: `registry.json`, which every runtime reads at cold start, so an unbounded `description`
-#: is a cold-start cost paid by every Lambda in the stack — not just a large S3 object.
-_MAX_TEXT = 2000
-#: The same ceiling on the two lists, for the same reason. Five times the largest shipped
-#: pack, so no real pack meets it.
-_MAX_PROCESS_TYPES = 50
-_MAX_ATTRIBUTES = 100
-
-#: What the browser may send. An unknown key is refused rather than ignored, for the same
-#: reason `pack.schema.json` refuses one: a submitter who typed `gateway_tools` here
-#: needs to be told it is not theirs to set, not to have it silently dropped and believe
-#: the pack holds it.
-SPEC_KEYS = frozenset(
-    {
-        "display_name",
-        "description",
-        "short_id",
-        "kind",
-        "definition",
-        "process_types",
-        "attributes",
-        "constants",
-        "older_than_days",
-    }
-)
-
-_REQUIRED = ("display_name", "description", "short_id", "kind", "definition")
 
 
 def marker(what: str) -> str:
@@ -140,192 +105,90 @@ def marker(what: str) -> str:
     return f"{pack_tiers.SURVEY_MARKER[:-1]}: {' '.join(str(what).split())}>"
 
 
-def _text(spec: dict, key: str, errors: list[str]) -> str:
-    """One required free-text field, or "" with the reason appended to `errors`."""
-    value = spec.get(key)
-    if not isinstance(value, str) or not value.strip():
-        errors.append(f"`{key}` must be a non-empty string")
-        return ""
-    if len(value) > _MAX_TEXT:
-        errors.append(f"`{key}` is {len(value)} characters, limit is {_MAX_TEXT}")
-        return ""
-    return value.strip()
-
-
 def check_spec(spec: object) -> list[str]:
     """Every reason this spec may not become a pack. Empty means compose it.
 
     A list rather than a raise, matching `pack_tiers.check_patch`: an author who sent three
     bad attributes should read all three rather than fix them one round trip at a time.
+    The schema states the shape; what follows it is what a schema cannot say.
 
     **Shape only.** Whether the `pack_id` is already taken and whether the `short_id`
     collides with another pack are corpus questions, and only `pack_composer` can see the
     corpus — it checks both against the mirror before it writes.
     """
+    errors = pack_schema.schema_errors(spec, SPEC_SCHEMA, "create")
     if not isinstance(spec, dict):
-        return ["`create` must be a JSON object describing the use case"]
+        return errors
 
-    errors: list[str] = []
-
-    unknown = sorted(set(spec) - SPEC_KEYS)
-    if unknown:
+    unknown = set(spec) - set(SPEC_SCHEMA["properties"])
+    privileged = sorted(unknown & pack_tiers.STRUCTURE_KEYS)
+    if privileged:
         errors.append(
-            f"A new pack's spec may not set {', '.join(unknown)} "
-            f"(it may set: {', '.join(sorted(SPEC_KEYS))})"
-        )
-        privileged = sorted(set(unknown) & pack_tiers.STRUCTURE_KEYS)
-        if privileged:
-            errors.append(
-                f"{', '.join(privileged)} changes what the agent can reach or what it "
-                "costs, so a new pack is composed with values this deployment chose: "
-                "read-only Gateway tools, and every SAP field left as an "
-                f"{pack_tiers.SURVEY_MARKER} marker for the survey to fill. A "
-                "pack-admin widens it in development."
-            )
-
-    for key in _REQUIRED:
-        _text(spec, key, errors)
-
-    short_id = spec.get("short_id")
-    if isinstance(short_id, str) and not _SHORT_ID.match(short_id):
-        errors.append(
-            f"`short_id` {short_id!r} must be 2-8 characters, lowercase letters and "
-            "digits, starting with a letter — it is the prefix of every case id this "
-            "pack mints"
+            f"{', '.join(privileged)} changes what the agent can reach or what it "
+            "costs, so a new pack is composed with values this deployment chose: "
+            "read-only Gateway tools, and every SAP field left as an "
+            f"{pack_tiers.SURVEY_MARKER} marker for the survey to fill. A "
+            "pack-admin widens it in development."
         )
 
     kind = spec.get("kind")
     if isinstance(kind, str) and kind and kind not in CREATE_KINDS:
         errors.append(
-            f"`kind` {kind!r} is not one of: {', '.join(CREATE_KINDS)}. "
             "A pack of another kind needs a push integration or a capability this "
             "deployment does not have, so it is authored from a checkout."
         )
-
-    errors += _check_process_types(spec.get("process_types"))
-    errors += _check_attributes(spec.get("attributes"))
-
     if kind == "aging":
-        days = spec.get("older_than_days")
-        if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+        if spec.get("older_than_days") is None:
             errors.append(
-                "`older_than_days` must be a whole number of days, at least 1 — an "
-                "`aging` pack's exception is defined by how old a record is"
+                "`older_than_days` is required for an `aging` pack — its exception is "
+                "defined by how old a record is"
             )
     elif "older_than_days" in spec:
         errors.append("`older_than_days` is read only for an `aging` pack")
 
-    if "constants" in spec:
-        # The same names, numeric types and ranges `PUT /packs/{pack_id}/controls`
-        # enforces on an
-        # operator's override of the very same symbol.
-        errors += pack_tiers.check_values({"constants": spec["constants"]})
-
+    if isinstance(spec.get("attributes"), list):
+        errors += _check_attributes(spec["attributes"])
+    if isinstance(spec.get("constants"), dict):
+        # The same ranges `PUT /packs/{pack_id}/controls` enforces on an operator's
+        # override of the very same symbol.
+        errors += pack_tiers.constant_errors(spec["constants"])
     return errors
 
 
-def _check_process_types(process_types: object) -> list[str]:
-    """At least one, each a legal `process_type`, no duplicates.
+def _check_attributes(attributes: list) -> list[str]:
+    """What the schema cannot say about the attribute list: a name the platform owns, a
+    name declared twice, and an `amount` whose currency is not one of these attributes.
 
-    Required rather than optional: `process_type_to_sop` is what routes a case to this
-    pack's SOPs, it is privileged, and so a pack created without one could never be given
-    one except from a checkout — which is the situation this module exists to end.
+    **Worth filling in now.** `fields` and `field_map` are privileged, so an attribute
+    this spec does not declare cannot be added over HTTP later — it is a checkout change.
     """
-    if not isinstance(process_types, list) or not process_types:
-        return [
-            (
-                "`process_types` must be a list of at least one name — each one is a "
-                "situation this pack handles, and the SOP you upload for it is what "
-                "routes a case here"
-            )
-        ]
-    if len(process_types) > _MAX_PROCESS_TYPES:
-        return [f"`process_types` names more than {_MAX_PROCESS_TYPES} process types"]
-    errors: list[str] = []
-    for name in process_types:
-        if not isinstance(name, str) or not _PROCESS_TYPE.match(name):
-            errors.append(
-                f"process_type {name!r} must be lowercase letters, digits and "
-                "underscores, starting with a letter"
-            )
-    if len(set(process_types)) != len(process_types):
-        errors.append("`process_types` names the same process type twice")
-    return errors
-
-
-def _check_attributes(attributes: object) -> list[str]:
-    """The attribute list, or the reasons it is not one.
-
-    **Optional, and worth saying why it is worth filling in now.** `fields` and
-    `field_map` are privileged, so an attribute this spec does not declare cannot be added
-    over HTTP later — it is a checkout change. An empty list composes a pack whose cases
-    carry no attributes at all.
-    """
-    if attributes is None:
-        return []
-    if not isinstance(attributes, list):
-        return ["`attributes` must be a list"]
-    if len(attributes) > _MAX_ATTRIBUTES:
-        return [f"`attributes` declares more than {_MAX_ATTRIBUTES} attributes"]
-
-    errors: list[str] = []
-    names: list[str] = []
-    for index, attr in enumerate(attributes):
-        where = f"attributes[{index}]"
-        if not isinstance(attr, dict):
-            errors.append(f"{where} must be a JSON object")
-            continue
-
-        name = attr.get("name")
-        if not isinstance(name, str) or not _ATTRIBUTE_NAME.match(name):
-            errors.append(
-                f"{where}.name must be lowercase letters, digits and underscores, "
-                "starting with a letter"
-            )
-        elif name in RESERVED_ATTRIBUTE_NAMES:
-            errors.append(
-                f"{where}.name {name!r} is a platform property of every case. An "
-                "attribute of that name is written into the case's `attributes` map, so "
-                f"the platform's own {name!r} is what a reader would lose — rename it"
-            )
-        else:
-            names.append(name)
-
-        label = attr.get("label")
-        if not isinstance(label, str) or not label.strip():
-            errors.append(f"{where}.label must be a non-empty string")
-        elif len(label) > _MAX_TEXT:
-            errors.append(f"{where}.label is longer than {_MAX_TEXT} characters")
-
-        if attr.get("type") not in ATTRIBUTE_TYPES:
-            errors.append(f"{where}.type must be one of: {', '.join(ATTRIBUTE_TYPES)}")
-
-        unknown = sorted(
-            set(attr) - {"name", "label", "type", "currency_field", "panel"}
-        )
-        if unknown:
-            errors.append(f"{where} may not set {', '.join(unknown)}")
-
-        if "panel" in attr and not isinstance(attr["panel"], bool):
-            errors.append(f"{where}.panel must be true or false")
-
+    named = {
+        index: attr["name"]
+        for index, attr in enumerate(attributes)
+        if isinstance(attr, dict) and isinstance(attr.get("name"), str)
+    }
+    names = list(named.values())
+    errors = [
+        f"attributes[{index}].name {name!r} is a platform property of every case. An "
+        "attribute of that name is written into the case's `attributes` map, so the "
+        f"platform's own {name!r} is what a reader would lose — rename it"
+        for index, name in named.items()
+        if name in RESERVED_ATTRIBUTE_NAMES
+    ]
     if len(set(names)) != len(names):
         errors.append("`attributes` declares the same name twice")
-
     # A figure rendered without its currency is a number, not money — and the reference
     # has to be to a field this pack declares, which is `validate_packs.py`'s check and
     # not something the schema can express.
-    declared = set(names)
     for index, attr in enumerate(attributes):
         if not isinstance(attr, dict) or attr.get("type") != "amount":
             continue
         currency = attr.get("currency_field")
-        if not isinstance(currency, str) or currency not in declared:
+        if currency is None or (isinstance(currency, str) and currency not in names):
             errors.append(
                 f"attributes[{index}].currency_field must name another attribute this "
                 "pack declares — an `amount` without its currency is a bare number"
             )
-
     return errors
 
 

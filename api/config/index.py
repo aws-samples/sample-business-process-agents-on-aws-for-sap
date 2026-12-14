@@ -107,16 +107,6 @@ def _write_guards(pack_id: str) -> list:
     return list(document.get("write_guards") or [])
 
 
-def _actor(event: dict) -> str:
-    """Identity from the trusted authorizer context, never from the body.
-
-    The shared resolver, not a copy of it: an override written here and an approval
-    recorded by `api/cases` have to name the same operator the same way, and this
-    route reads the API layer already.
-    """
-    return caller_identity(event).display or "unknown"
-
-
 def _validate_contact(key: str, value) -> str | None:
     """Any lower snake-case key: a procedure names a contact by citing it, so nothing
     registers one first."""
@@ -206,7 +196,7 @@ def _transact(event: dict, writes: list) -> dict:
         raise HttpError(
             400, f"Transaction exceeds 100 items ({len(writes)}); split the request"
         )
-    actor, now = _actor(event), datetime.now(UTC).isoformat()
+    actor, now = caller_identity(event).name, datetime.now(UTC).isoformat()
     transact_items = []
     for namespace, key, value in writes:
         if value is None:
@@ -252,7 +242,7 @@ def _registry(event: dict) -> dict:
     )
     for row in rows:
         document = (packs.get(row["id"]) or {}).get("pack") or {}
-        # What this caller may do in each, for the console to badge; each route still
+        # What this caller may do in each, for the app to badge; each route still
         # decides for itself.
         row["access"] = pack_access.access(groups, caller, row["id"], document)
         # Which system the pack writes to, and whether it is production.
@@ -476,6 +466,7 @@ def _controls(event: dict, method: str) -> dict:
                         "write_limit_waiver",
                     )
                 },
+                "limit_currency": registry.limit_currency(pack_id),
                 "may_lower": access["lower_limits"],
             },
             event,

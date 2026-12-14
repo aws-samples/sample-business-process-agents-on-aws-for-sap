@@ -182,13 +182,27 @@ _DISPLAY_CLAIMS = ("email", "preferred_username", "cognito:username", "username"
 
 class CallerIdentity(NamedTuple):
     """`display` is for a person to read (email first); `subject` is the immutable
-    OIDC `sub`, the identity of record. `subject` is "" when absent."""
+    OIDC `sub`, the identity of record. `subject` is "" when absent.
+
+    Every record of who did something takes one of the two forms below, from the
+    authorizer's claims and never from the body, so an override, an approval and a
+    switch flip name the same operator the same way."""
 
     display: str | None
     subject: str
 
+    @property
+    def name(self) -> str:
+        return self.display or "unknown"
 
-#: The one door besides the console: the platform's people Gateway, through this use
+    @property
+    def signed(self) -> str:
+        """Both identities, for a switch whose actor must outlive a rename: an email
+        address in Cognito is mutable, the `sub` is not."""
+        return f"{self.name} ({self.subject or 'no sub'})"
+
+
+#: The one door besides the app: the platform's people Gateway, through this use
 #: case's people target (`api/people/index.py`).
 PEOPLE_DOOR = "people-gateway"
 _DOOR_KEYS = ("via", "client", "by", "display")
@@ -322,10 +336,21 @@ CASE_ALLOWED = "allowed"
 CASE_MISSING = "missing"
 CASE_FORBIDDEN = "forbidden"
 CASE_NOT_A_CASE_WORKER = "not_a_case_worker"
+CASE_AWAITS_DECISION = "awaits_decision"
+#: The 409 for `CASE_AWAITS_DECISION`.
+AWAITS_DECISION = (
+    "The agent waits on a decision on its proposed SAP change, and a new turn would "
+    "cancel it: someone who may decide it approves or denies it on its card."
+)
 
 
 def case_pack_verdict(
-    table, case_key: dict, caller: CallerEntitlement, *, drive: bool = False
+    table,
+    case_key: dict,
+    caller: CallerEntitlement,
+    *,
+    drive: bool = False,
+    turn: bool = False,
 ) -> str:
     """May ``caller`` act on one stored case? Decided by the case's own pack.
 
@@ -334,12 +359,19 @@ def case_pack_verdict(
     run, so starting one takes a case worker (:meth:`CallerEntitlement.may_process`):
     seeing a pack is read-only.
 
+    ``turn`` asks whether the caller may start a turn on its thread. A case whose run
+    paused on a proposal (`open_proposal_id`) waits on people's decision, and a new turn
+    supersedes that proposal, which declines its write; so only someone who may decide
+    it (:meth:`CallerEntitlement.may_approve`, as `run_hooks.on_deny` asks) may.
+
     Missing before forbidden: an unentitled caller who guesses a real case id learns
     it exists. Accepted: case ids are document-derived, and a 404
     for a case that exists is a lie the collection routes may not tell either.
     """
     item = table.get_item(
-        Key=case_key, ProjectionExpression="pack_id", ConsistentRead=True
+        Key=case_key,
+        ProjectionExpression="pack_id, open_proposal_id",
+        ConsistentRead=True,
     ).get("Item")
     if not item:
         return CASE_MISSING
@@ -348,4 +380,6 @@ def case_pack_verdict(
         return CASE_FORBIDDEN
     if drive and not caller.may_process(pack_id):
         return CASE_NOT_A_CASE_WORKER
+    if turn and item.get("open_proposal_id") and not caller.may_approve(pack_id):
+        return CASE_AWAITS_DECISION
     return CASE_ALLOWED

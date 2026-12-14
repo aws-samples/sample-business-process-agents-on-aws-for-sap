@@ -1,25 +1,23 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The REST surface: the console API, with the sample ticketing on it, and SAP push ingest.
+"""The REST surface: the app's API and SAP push ingest.
 
 Every resource is created with the stack as its scope, so a logical id never moves when this module does.
 
 Two RestApis, each with its own stage, access log and authorizer, because each is
-something an adopter changes on its own: the console API (cases, runs, trigger mode,
-config, and `/tickets` while `api.sample_ticketing` is on) and `POST /erp-events`
-(`api.erp_events_endpoint`, which a Direct Connect customer may want private). The sample
-ticketing is a stand-in for a real ITSM; turning the flag off removes its routes and
-function whole, which is all a second RestApi used to buy.
+something an adopter changes on its own: the app's API (cases, runs, trigger mode,
+config, proposals) and `POST /erp-events` (`api.erp_events_endpoint`, which a Direct
+Connect customer may want private).
 
 **Who gets in.** API Gateway's Cognito authorizer proves only that an id token came
 from the shared pool, and any client on it can mint one. Each handler's first call,
-`entitlement.admit`, refuses a token from any client but the console client, and any
+`entitlement.admit`, refuses a token from any client but the app client, and any
 caller outside the `business-operations-users` group; `PUT /deployment/trigger-mode` and a pack's also need
 `business-operations-admins`. Pack-level groups restrict on top (declare to allow).
 
 **The account's API Gateway CloudWatch role** is one setting per account and Region
 (`AWS::ApiGateway::Account`). No RestApi here creates it unless `api.set_account_cloudwatch_role`
-says so, and then only the console API does.
+says so, and then only the app's API does.
 
 **Wiring.** The agent queue, the invoker and `POST /erp-events`'s handler are wired
 through `Api.functions` by invoker.py and pipeline.py (an environment value and a
@@ -48,6 +46,7 @@ from business_operations.data import Data
 from infra_utils.idp_group_guard import MAX_REFRESH_MINUTES
 from infra_utils.log_retention import service_log_retention
 from infra_utils.use_case_context import UseCaseContext
+from sap_kit.approvals import allowed as check_allowed
 from sap_kit.functions import code_with_wheels, log_group, uc_function
 
 API_SRC = Path(__file__).resolve().parents[1] / "api"
@@ -58,7 +57,7 @@ ADMINS_GROUP = f"{NAME}-admins"
 AUTHORS_GROUP = f"{NAME}-authors"
 LIMIT_OWNERS_GROUP = names.LIMIT_OWNERS_GROUP
 CASE_WORKERS_GROUP = names.CASE_WORKERS_GROUP
-#: The console's access and id tokens carry the user's groups, so this is how long a
+#: The app's access and id tokens carry the user's groups, so this is how long a
 #: group change takes to reach a signed-in user (the browser renews before expiry).
 #: 5 minutes is Cognito's minimum.
 CONSOLE_TOKEN_MINUTES = 5
@@ -88,7 +87,7 @@ class Api:
     # case_key and the other shared modules; the Gateway tools use it too.
     layer: _lambda.ILayerVersion
     functions: dict[str, _lambda.Function] = field(default_factory=dict)
-    # For routes another module mounts on the console API (packs.py).
+    # For routes another module mounts on the app's API (packs.py).
     rest_api: apigw.RestApi | None = None
     authorizer: apigw.IAuthorizer | None = None
     env: dict[str, str] = field(default_factory=dict)
@@ -105,7 +104,7 @@ def _group(stack: cdk.Stack, id: str, pool_id: str, name: str, what: str) -> Non
 def _clients(
     stack: cdk.Stack, ctx: UseCaseContext, pool: cognito.IUserPool, origins: list[str]
 ):
-    """The console's user client and the delegating machine client, on the shared pool."""
+    """The app's user client and the delegating machine client, on the shared pool."""
     identity = ctx.platform.identity
     brokered_idp = identity.idp != "cognito"
     # With a brokered IdP the platform lists only that IdP on its own clients, so a
@@ -136,7 +135,7 @@ def _clients(
                 cognito.OAuthScope.EMAIL,
                 cognito.OAuthScope.PROFILE,
             ],
-            # The console signs in and out at its own origin (console.py).
+            # The app signs in and out at its own origin (webapp.py).
             callback_urls=[*origins, AUTHORING_REDIRECT_URI],
             logout_urls=[*origins, AUTHORING_REDIRECT_URI],
         ),
@@ -346,7 +345,7 @@ def _rest_api(
     if cors_origins:
         # The authorizer's 401, an unknown route's 403 and an integration timeout never
         # reach a handler, so without these they carry no CORS header and the browser
-        # reads an expired token as a network failure. One console, so one origin.
+        # reads an expired token as a network failure. One app, so one origin.
         cors = {
             "Access-Control-Allow-Origin": f"'{cors_origins[0]}'",
             "Vary": "'Origin'",
@@ -540,11 +539,26 @@ def create(
     cases = fn(
         "CasesFunction",
         "cases",
-        {"TABLE_NAME": data.cases.table_name, "CONFIG_TABLE": data.config.table_name},
+        {
+            "TABLE_NAME": data.cases.table_name,
+            "CONFIG_TABLE": data.config.table_name,
+            "RATING_EVENTS_TABLE": data.rating_events.table_name,
+        },
     )
     # BatchGetItem: a list page reads its cases whole by id after the query index.
     data.grant_cases(cases, "GetItem", "BatchGetItem", "Query", "UpdateItem")
     data.grant(cases, data.config)
+    # A rating appends an event and marks the one it overrides; nothing deletes one.
+    data.rating_events.grant(
+        cases, "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"
+    )
+    # The event, the override and the case's entry are one transaction.
+    cases.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=["dynamodb:TransactWriteItems"],
+            resources=[data.cases.table_arn, data.rating_events.table_arn],
+        )
+    )
 
     trigger_mode_names = names.trigger_mode_parameters(ssm_prefix)
     trigger_mode_prefix = trigger_mode_names["prefix"]
@@ -555,7 +569,6 @@ def create(
             "TRIGGER_MODE_PREFIX": trigger_mode_prefix,
             "PACK_MODE_PREFIX": trigger_mode_names["packs"],
             "PACK_ACTOR_PREFIX": trigger_mode_names["pack_actors"],
-            "AUTONOMOUS_CAPABLE": "false",
         },
         timeout=10,
     )
@@ -658,10 +671,46 @@ def create(
         )
     )
 
+    # The kit's approvals routes (sap_kit/runs/approvals_api.py) behind this API's own
+    # authorizer: people decide a proposal the agent's ApprovalHook stored. approvals.attach
+    # adds the invoker a decision resumes and the table's policy.
+    approvals_allowed, _ = check_allowed(API_SRC.parent / "business_operations_check")
+    proposals = fn(
+        "ProposalsFunction",
+        "proposals",
+        {
+            "USE_CASE": NAME,
+            "PROPOSALS_TABLE": data.proposals.table_name,
+            "APPROVALS_REQUIRED": "1",
+            # The person whose run proposed a write may approve it in a workshop or a
+            # development deployment, never in production.
+            "SELF_APPROVAL": "false" if ctx.production else "true",
+            "APPROVALS_ALLOWED": json.dumps(approvals_allowed, sort_keys=True),
+            "RUN_HOOKS": "run_hooks",
+            # run_hooks reads the case a proposal names and its pack's dual limit.
+            "TABLE_NAME": data.cases.table_name,
+            "CONFIG_TABLE": data.config.table_name,
+            # The decider's token rides to the resumed run, for an obo SAP system.
+            **(
+                {"FORWARD_USER_TOKEN": "true"}
+                if identity.forwards_person_token(ctx, config)
+                else {}
+            ),
+        },
+        timeout=30,
+    )
+    # Read, find the newest on its subject, decide; never put or delete one.
+    data.proposals.grant(
+        proposals, "dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"
+    )
+    data.cases.grant(proposals, "dynamodb:GetItem")
+    data.config.grant_read_data(proposals)
+    data.grant_key(proposals, ("dynamodb",))
+
     waf = ctx.production
     acl = _web_acl(stack, prefix) if waf else None
 
-    # ── The console API ──
+    # ── The app's API ──
     api = _rest_api(
         stack,
         "Api",
@@ -695,6 +744,7 @@ def create(
     case_r = cases_r.add_resource("{case_id}")
     route(case_r, ["GET"], cases)
     route(case_r.add_resource("rating"), ["PUT"], cases)
+    route(case_r.add_resource("ratings"), ["GET"], cases)
     route(case_r.add_resource("reply"), ["POST"], cases)
     # SQS caps MessageGroupId at 128 characters; a case id outside the codec's shape
     # is a 400 here rather than a botocore 500 later.
@@ -740,6 +790,10 @@ def create(
     runs_r = api.root.add_resource("runs")
     route(runs_r, ["POST"], runs)
     route(runs_r.add_resource("stop"), ["POST"], runs)
+    proposal_r = api.root.add_resource("proposals").add_resource("{proposal_id}")
+    route(proposal_r, ["GET"], proposals)
+    for verb in ("approve", "deny"):
+        route(proposal_r.add_resource(verb), ["POST"], proposals)
 
     functions = {
         "cases": cases,
@@ -747,6 +801,7 @@ def create(
         "config": config_fn,
         "runs": runs,
         "stop": stop,
+        "proposals": proposals,
     }
     outputs = {
         "api-url": api.url,
@@ -762,46 +817,6 @@ def create(
         "api-layer-arn": layer.layer_version_arn,
     }
     cdk.CfnOutput(stack, "ApiUrl", value=api.url)
-
-    # ── The sample ticketing, on the console API ──
-    if config.api.sample_ticketing:
-        tickets = fn(
-            "TicketsFunction",
-            "tickets",
-            {
-                "TICKETS_TABLE_NAME": data.tickets.table_name,
-                "CASES_TABLE_NAME": data.cases.table_name,
-                "CONFIG_TABLE": data.config.table_name,
-            },
-        )
-        data.grant(tickets, data.tickets, write=True)
-        data.grant(tickets, data.config)
-        # Reads a case's pack for every decision, and records the decision on it.
-        data.cases.grant(
-            tickets, "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:UpdateItem"
-        )
-        data.grant_key(tickets)
-        tickets_r = api.root.add_resource("tickets")
-        route(tickets_r, ["GET", "POST"], tickets)
-        ticket_r = tickets_r.add_resource("{id}")
-        route(ticket_r, ["GET", "PUT"], tickets)
-        route(ticket_r.add_resource("action"), ["POST"], tickets)
-        functions["tickets"] = tickets
-        cdk.CfnOutput(
-            stack,
-            "SampleTicketing",
-            value=(
-                "on: /tickets on the console API and the agent's ticket tools are a "
-                "stand-in for a real ITSM; replace them before production"
-            ),
-        )
-        if ctx.production:
-            cdk.Annotations.of(stack).add_warning_v2(
-                f"{NAME}:sample-ticketing",
-                "Sample ticketing is on under deployment.mode: production. It is a "
-                "stand-in for a real ITSM; set use_cases.business-operations.api."
-                "sample_ticketing: false once one is wired.",
-            )
 
     # ── SAP push ingest ──
     if config.api.erp_events_endpoint:
@@ -887,7 +902,7 @@ def pack_resource(api: apigw.RestApi) -> apigw.IResource:
 
 
 def _after_account(main: apigw.RestApi, other: apigw.RestApi) -> None:
-    """Stage logging needs the account's CloudWatch role; when the console API sets
+    """Stage logging needs the account's CloudWatch role; when the app's API sets
     it, every other stage waits for it."""
     account = main.node.try_find_child("Account")
     if account:

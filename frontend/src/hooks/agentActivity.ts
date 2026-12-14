@@ -18,7 +18,7 @@ import { bareToolName } from "@/lib/toolLabel"
  * which the heartbeat polls for directly.
  */
 /**
- * `tool` carries the name of the tool in flight, because the console must not claim
+ * `tool` carries the name of the tool in flight, because the app must not claim
  * SAP work for a case-state write or an SOP lookup. The name comes from the stream,
  * so it needs no tool-name pattern matching and cannot go stale as tools are added.
  */

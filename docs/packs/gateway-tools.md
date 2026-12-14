@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 A tool here is a Lambda function behind a `business-operations-*` target on the shared
 AgentCore Gateway. The platform's own targets are added a different way:
-[docs/GATEWAY_TARGETS.md](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/GATEWAY_TARGETS.md).
+[docs/GATEWAY_TARGETS.md](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/GATEWAY_TARGETS.md).
 
 ## Required changes
 
@@ -37,8 +37,8 @@ Four places, none optional:
 
 Then decide whether the run checks must know about the tool.
 
-- **A tool whose arguments name a case, a ticket, a process type or a pack** belongs in the
-  matching set in `business_operations_check/run_checks.py` (`CASE_ARG_TOOLS`, `TICKET_ARG_TOOLS`,
+- **A tool whose arguments name a case, a process type or a pack** belongs in the
+  matching set in `business_operations_check/run_checks.py` (`CASE_ARG_TOOLS`,
   `PROCESS_TYPE_ARG_TOOLS`, `PACK_ARG_TOOLS`). The run checks pass a tool that is in none of these
   sets unchanged, and check no run grant for it.
 - **A tool that changes data outside the run** goes in `READ_ONLY_DENIED_TOOLS` in the same file,

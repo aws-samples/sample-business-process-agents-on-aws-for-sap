@@ -15,7 +15,7 @@ env:
   # The platform release this use case is tested against. Bump it with the docs links
   # (tests/test_platform_links.py keeps them on the same ref).
   PLATFORM_REPO: aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap
-  PLATFORM_REF: v0.2.1
+  PLATFORM_REF: v0.3.0
   UC: use-cases/business-operations
 
 jobs:
@@ -84,15 +84,34 @@ jobs:
 
   console:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
     steps:
+      # The app installs sap_kit/app-kit from the platform checkout, so it runs in one.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ env.PLATFORM_REF }}
+          path: platform
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: uc
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - run: npm ci --no-audit --no-fund
-      - run: npx vitest --run
+      # The app's job (`console`) has no Python venv, so `usecase add` (which needs the platform's
+      # requirements) is replaced by its effect: the committed files, and nothing else, go in.
+      - name: Install this use case into the platform
+        working-directory: platform
+        run: |
+          rm -rf "$UC"
+          mkdir -p "$UC"
+          git -C "$GITHUB_WORKSPACE/uc" archive HEAD | tar -x -C "$UC"
+      - name: Install the app's dependencies
+        working-directory: platform/${{ env.UC }}/frontend
+        run: npm ci --no-audit --no-fund
+      - name: App tests
+        working-directory: platform/${{ env.UC }}/frontend
+        run: npx vitest --run
       # `npm run build` is `tsc && vite build`: the typecheck and the 500 kB chunk budget.
-      - run: npm run build
+      - name: App build
+        working-directory: platform/${{ env.UC }}/frontend
+        run: npm run build

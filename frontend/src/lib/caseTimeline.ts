@@ -97,6 +97,13 @@ export function rowHeadline(segment: TraceSegment): string {
       const n = Array.isArray(evidence.clauses_retrieved) ? evidence.clauses_retrieved.length : 0
       return n > 0 ? `SOP consulted · ${n} clause${n === 1 ? "" : "s"}` : "SOP consulted"
     }
+    case EvidenceKind.DocumentLookup: {
+      // Locations only: the evidence never holds a document's text.
+      const n = Array.isArray(evidence.fields)
+        ? evidence.fields.filter(f => f?.name === "document").length
+        : 0
+      return n > 0 ? `Company documents searched · ${n} found` : "Company documents searched"
+    }
     case EvidenceKind.CaseUpdate: {
       const status = fieldValue(evidence.fields, "status")
       return status ? `Case status → ${status}` : "Case updated"
@@ -117,7 +124,7 @@ export function rowHeadline(segment: TraceSegment): string {
     }
     default:
       // A kind this build does not know about — a newer agent writing into an older
-      // console. Name the tool rather than inventing a description for it.
+      // app. Name the tool rather than inventing a description for it.
       return fallback
   }
 }

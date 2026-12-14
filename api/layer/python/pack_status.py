@@ -80,7 +80,7 @@ def routes(pack_id: str) -> list[str]:
 
 
 def summary(s3, bucket: str, pack_id: str) -> dict:
-    """What the console's Packs card shows: version, where it came from, whether it
+    """What the app's Packs card shows: version, where it came from, whether it
     routes and why not, and the last refused write with the rule that refused it.
 
     `unroutable` names the reasons the pack itself cannot route: the `source` fields

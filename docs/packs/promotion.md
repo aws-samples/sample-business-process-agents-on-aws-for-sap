@@ -25,7 +25,7 @@ sequenceDiagram
     participant Q as Quality stage
     participant P as Production stage
     Note over D,P: All three stages run published version 3
-    D->>D: Edit in the console: version 4, base 3
+    D->>D: Edit in the app: version 4, base 3
     D->>D: Edit again: version 5, base 3
     D->>D: ops bundle export: version 5 is the published version
     D->>Q: ops bundle import, with --change-ref and --apply

@@ -53,6 +53,9 @@ def execute(client, *, attempts: int = 6, wait: float = 5, **statement) -> dict:
 MAX_DEPTH = 3
 MAX_PRECEDENTS = 3
 
+# `supplier_number` holds the value of the case attribute the pack's `precedent_key`
+# names (`supplier_number` unless the pack names another): the column keeps its first
+# name, since renaming it would migrate every deployed table for a label.
 SCHEMA_DDL = [
     "CREATE SCHEMA IF NOT EXISTS agent_knowledge",
     """
@@ -85,6 +88,8 @@ SCHEMA_DDL = [
     """,
     # The case whose thumbs-down a lesson came from; NULL for a loaded lesson.
     "ALTER TABLE agent_knowledge.lesson ADD COLUMN IF NOT EXISTS source_case text",
+    # The rating events the build counted in `user_rating` (the exemplar builder).
+    "ALTER TABLE agent_knowledge.precedent ADD COLUMN IF NOT EXISTS rating_ids jsonb",
     """
     CREATE TABLE IF NOT EXISTS agent_knowledge.vendor (
       supplier_number text PRIMARY KEY,
@@ -103,8 +108,8 @@ SCHEMA_DDL = [
     """,
 ]
 
-# Keyed, ordered, bounded. `user_rating` is the case's net rating (raters up minus
-# raters down, written by the exemplar builder). coalesce(...) >= 0 drops a precedent
+# Keyed, ordered, bounded. `user_rating` is the case's net rating (eligible raters up
+# minus eligible raters down, written by the exemplar builder with their `rating_ids`). coalesce(...) >= 0 drops a precedent
 # its raters scored below zero: a disposition humans rejected must never come back as
 # guidance. Then the higher rating, then the newer case.
 PRECEDENT_SQL = """
@@ -119,13 +124,13 @@ ORDER BY user_rating DESC NULLS LAST, resolved_at DESC
 LIMIT 3
 """
 
-LESSON_SQL = """
-SELECT lesson_id, lesson, authored_by, scope_vendor
+# `ops.py lessons-migrate`: every lesson of the table runs read before the lessons
+# Memory, each to become a proposed item for review. The table goes in a later release.
+LESSON_EXPORT_SQL = """
+SELECT lesson_id::text AS lesson_id, process_type, coalesce(scope_vendor, '') AS scope_vendor,
+       lesson, authored_by, coalesce(source_case, '') AS source_case
 FROM agent_knowledge.lesson
-WHERE process_type = :process_type
-  AND (scope_vendor IS NULL OR scope_vendor = :supplier_number)
-ORDER BY created_at DESC
-LIMIT 5
+ORDER BY lesson_id
 """
 
 # `path` is returned as evidence: the agent cites the chain rather than
@@ -169,45 +174,29 @@ VALUES (:from_vendor, :to_vendor, :edge_type, :evidence)
 ON CONFLICT (from_vendor, to_vendor, edge_type) DO UPDATE SET evidence = EXCLUDED.evidence
 """
 
-LESSON_INSERT_SQL = """
-INSERT INTO agent_knowledge.lesson (process_type, scope_vendor, lesson, authored_by)
-VALUES (:process_type, NULLIF(:scope_vendor, ''), :lesson, :authored_by)
-ON CONFLICT DO NOTHING
-"""
-
-# The exemplar builder's lessons: an author's comment on a case they rated down.
-# Rewritten per case at every build, so a rating revised or withdrawn takes its
-# lesson with it; a loaded lesson (source_case NULL) is never touched.
-CASE_LESSONS_DELETE_SQL = """
-DELETE FROM agent_knowledge.lesson
-WHERE source_case IN (SELECT jsonb_array_elements_text(CAST(:case_ids AS jsonb)))
-"""
-
-CASE_LESSON_INSERT_SQL = """
-INSERT INTO agent_knowledge.lesson
-  (process_type, scope_vendor, lesson, authored_by, source_case)
-VALUES (:process_type, :scope_vendor, :lesson, :authored_by, :case_id)
-ON CONFLICT DO NOTHING
-"""
-
+# A load file's `lessons` go to the review queue (`ops.py knowledge-load`), not here.
 _REQUIRED = {
     "vendors": ("supplier_number",),
     "vendor_edges": ("from_vendor", "to_vendor", "edge_type", "evidence"),
-    "lessons": ("process_type", "lesson", "authored_by"),
+    "lessons": ("pack_id", "process_type", "lesson"),
 }
 _OPTIONAL = {
     "vendors": ("name", "country"),
     "vendor_edges": (),
-    "lessons": ("scope_vendor",),
+    "lessons": ("scope_vendor", "authored_by"),
 }
 
 
-def load_statements(doc: dict) -> list[tuple[str, dict[str, str]]]:
-    """A load file to (sql, params) pairs, in foreign-key order. Raises ValueError.
+def load_statements(
+    doc: dict,
+) -> tuple[list[tuple[str, dict[str, str]]], list[dict[str, str]]]:
+    """A load file to (sql, params) pairs, in foreign-key order, and its lessons.
+    Raises ValueError.
 
     The file is `{"vendors": [...], "vendor_edges": [...], "lessons": [...]}`,
     every key optional. Values must be strings; unknown keys are refused, so a
-    misspelt column fails the load instead of loading as empty.
+    misspelt column fails the load instead of loading as empty. A lesson names its
+    `pack_id`: it is proposed for review in that pack, never written here.
     """
     if not isinstance(doc, dict) or set(doc) - set(_REQUIRED):
         raise ValueError(f"expected an object with keys {sorted(_REQUIRED)}")
@@ -237,8 +226,7 @@ def load_statements(doc: dict) -> list[tuple[str, dict[str, str]]]:
     return (
         [(VENDOR_UPSERT_SQL, v) for v in vendors.values()]
         + [(EDGE_UPSERT_SQL, e) for e in rows["vendor_edges"]]
-        + [(LESSON_INSERT_SQL, x) for x in rows["lessons"]]
-    )
+    ), rows["lessons"]
 
 
 def shape_precedent(records: list[dict]) -> list[dict]:

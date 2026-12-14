@@ -3,7 +3,7 @@
 This page deploys the platform, the SAP layer and SAP exception handling into one AWS account,
 connects one SAP system, and takes one exception through the business process agent. Each
 step is one action, and each checkpoint says what you just proved. The
-[platform quickstart](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/quickstart.md) is the same path for any use case.
+[platform quickstart](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/quickstart.md) is the same path for any use case.
 
 > **Prefer to have an assistant do it?** Open the repository in an AI coding assistant that
 > reads skills (such as Claude Code or Kiro) and ask it to "deploy this and connect it to SAP".
@@ -22,10 +22,10 @@ step is one action, and each checkpoint says what you just proved. The
 | **AWS account** | Credentials that can create AWS Identity and Access Management (IAM) roles, Amazon Cognito, AWS Lambda, Amazon DynamoDB, Amazon S3, Amazon CloudFront, Amazon API Gateway, AWS AppSync, Amazon SQS, Amazon EventBridge, Amazon ECR, AWS CodeBuild and Amazon Bedrock AgentCore resources |
 | **Region** | One where Amazon Bedrock AgentCore and your models are available |
 | **Lambda concurrency** | An account quota of more than 100 concurrent executions in the Region (the usual default is 1,000). The stack reserves concurrency for some functions, and Lambda refuses a reservation that leaves less than 100 unreserved. A new account can start with a quota of 10, and then the deploy fails. Check with `aws lambda get-account-settings --query AccountLimit.ConcurrentExecutions`, and request an increase in Service Quotas if it is lower |
-| **Model access** | In the Amazon Bedrock console for that Region: the Anthropic Claude Sonnet and Haiku models the platform uses, and **Amazon Titan Text Embeddings V2** (search over the standard operating procedures, or SOPs) |
-| **Your machine** | Python 3.13, Node.js 20.19+, 22.12+ or 24 with npm, AWS CLI v2, bash 4 or newer (macOS ships 3.2: `brew install bash`), git |
-| **SAP** | A **sandbox** client of SAP S/4HANA, with:<br>- SAP's S/4HANA sample data (company code `1710`; without it, step 8 says what to do)<br>- the four OData (Open Data Protocol) services that the shipped pack uses, active<br>- a System service user<br>- an HTTPS endpoint that AWS can reach, with a certificate from a publicly trusted certificate authority (CA)<br>- an open posting period (an accounting period in which SAP accepts postings).<br>Your SAP team's checklist: [SAP setup prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/sap-setup.md#prerequisite-decisions) |
-| **People** | Your email address for the first console user, and someone in your SAP team on call |
+| **Model access** | In the Amazon Bedrock console for that Region: the Anthropic Claude Sonnet and Haiku models the platform uses, and **Amazon Titan Text Embeddings V2** (search over the standard operating procedures, or SOPs). This `platform.yaml` sets no `agents.allowed_models`; if yours does (the platform's production preset does), it must also list the Haiku profile the shipped pack runs on ([Runtime](configuration.md#runtime)) |
+| **Your machine** | Python 3.13 or newer, Node.js 20.19+, 22.12+ or 24 with npm, AWS CLI v2, bash 4.4 or newer (macOS ships 3.2: `brew install bash`), git |
+| **SAP** | A **sandbox** client of SAP S/4HANA, with:<br>- SAP's S/4HANA sample data (company code `1710`; without it, step 8 says what to do)<br>- the four OData (Open Data Protocol) services that the shipped pack uses, active<br>- a System service user<br>- an HTTPS endpoint that AWS can reach, with a certificate from a publicly trusted certificate authority (CA)<br>- an open posting period (an accounting period in which SAP accepts postings).<br>Your SAP team's checklist: [SAP setup prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/sap-setup.md#prerequisite-decisions) |
+| **People** | Your email address for the first user of the Business Operations app, and someone in your SAP team on call |
 
 Other setups work too: ECC, a service that is not published yet, SAP sending events, single
 sign-on to SAP, and Microsoft Entra ID. Each of them needs work from someone in SAP or in your
@@ -37,11 +37,11 @@ This use case installs into a checkout of the platform. Clone the platform, then
 repository to it at a release tag:
 
 ```bash
-git clone --branch v0.2.1 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
+git clone --branch v0.3.0 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
 cd sample-agentcore-enterprise-platform-on-aws-for-sap
 python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.1
+./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.3.0
 ```
 
 `usecase add` copies this repository to `use-cases/business-operations/` and links its skills.
@@ -64,7 +64,7 @@ one stack per account and Region.
 cp use-cases/business-operations/quickstart.platform.yaml platform.yaml
 ```
 
-![Which part owns each block of platform.yaml: the platform's settings, the SAP layer's systems and access, and the use case's own block](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.1/docs/start/platform-yaml-map.drawio.png)
+![Which part owns each block of platform.yaml: the platform's settings, the SAP layer's systems and access, and the use case's own block](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.3.0/docs/start/platform-yaml-map.drawio.png)
 
 Open `platform.yaml` and replace each value marked `CHANGE`:
 
@@ -106,10 +106,10 @@ file. `doctor` runs after it because it also checks that each SAP system's secre
 
 It shows the account, Region and stacks, and asks before it creates anything. The first deploy
 takes the longest. Its summary lists the outputs of each stack. Note `ConsoleUrl`, the address
-of the operator console.
+of the app.
 
 > **Checkpoint: the stacks are up.** *You proved:* the platform, the SAP layer and the use case
-> deployed. *If not:* [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/TROUBLESHOOTING.md) is organized by symptom.
+> deployed. *If not:* [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/TROUBLESHOOTING.md) is organized by symptom.
 
 ## 6. Verify
 
@@ -126,7 +126,7 @@ stacks that this deployment contains.
 > and the agent runtime is ready. *Why it matters:* it shows the guardrails acting on live calls, which a
 > configuration file alone can't show. *If not:* the `FAIL:` line names the cause.
 
-## 7. Create a console user and sign in
+## 7. Create an app user and sign in
 
 ```bash
 ./scripts/deploy.sh usecase run business-operations add-user <your-email> --create --admin --author --case-worker --pack-admin --groups business-operations-ap-manager
@@ -147,9 +147,9 @@ in **Manual review**. Open **Deployment settings** and set each one, or run:
 
 > **Checkpoint: the agent answers.** On **Cases**, press **Briefing**. The agent summarizes the
 > queue in the assistant panel.
-> *You proved:* sign-in works and the console reaches the agent.
+> *You proved:* sign-in works and the app reaches the agent.
 
-![The console after sign-in: the Cases views with their counts, and the agent's briefing in the assistant panel](screenshots/console-briefing.png)
+![The app after sign-in: the Cases views with their counts, and the agent's briefing in the assistant panel](screenshots/app-briefing.png)
 
 ## 8. Create a case
 
@@ -187,7 +187,7 @@ If your client has no sample data, SAP refuses the purchase order. In that case,
 seed. Ask your SAP team to post one supplier invoice with a payment block in the sandbox
 (transaction MIRO), then run only the poll.
 
-> **Checkpoint: SAP reaches the case store.** The case appears in the console as `detected`.
+> **Checkpoint: SAP reaches the case store.** The case appears in the app as `detected`.
 > *You proved:* the poller reads SAP and turns an exception into a case.
 
 ## 9. Run the agent
@@ -203,7 +203,7 @@ client that other deployments also poll, one of them may release the seeded invo
 with the same result. A change above the pack's limit would instead wait for an approver, who sees the exact difference. The case would then be in
 `awaiting_human_input`.
 
-![A done case: the Activity tab lists each SAP read, the release the Gateway permitted and the procedure the run followed; on the right, the rating](screenshots/console-case-run.png)
+![A done case: the Activity tab lists each SAP read, the release the Gateway permitted and the procedure the run followed; on the right, the rating](screenshots/app-case-run.png)
 
 > **Checkpoint: one case, end to end.** *You proved:* the agent follows the procedure against
 > real SAP data, and the controls decide whether its change posts. The case record shows each
@@ -258,7 +258,7 @@ decided.
 3. **Deploy:** `NON_INTERACTIVE=1 ./scripts/deploy.sh deploy > deploy.log 2>&1`, then check the
    log as step 5 says. If a deploy was stopped or lost its connection, it leaves a lock, and the
    next deploy refuses to start:
-   [Another deployment holds the lock](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/TROUBLESHOOTING.md#another-deployment-holds-the-lock).
+   [Another deployment holds the lock](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/TROUBLESHOOTING.md#another-deployment-holds-the-lock).
 4. **Contacts:** the shipped procedures cite four. Until one is set, a case whose procedure
    cites it waits for a person:
 
@@ -270,7 +270,7 @@ decided.
 
 5. **Users:** `NON_INTERACTIVE=1 ./scripts/deploy.sh usecase run business-operations add-user
    <email> --create --admin --author --groups business-operations-ap-clerk` for each person.
-   A user who is in none of a pack's groups cannot load the console. Use
+   A user who is in none of a pack's groups cannot load the app. Use
    `business-operations-ap-manager` instead only for the people who approve the shipped pack's
    SAP writes. Under `NON_INTERACTIVE`, `--pack-admin` is granted without its usual question.
    Add it only for the people who should change the structure of every pack. Amazon Cognito
@@ -295,12 +295,12 @@ secret stays in place.
 ./scripts/deploy.sh destroy
 ```
 
-Close the console first. What to remove beyond the stacks (the SAP secret, retained data, the
+Close the app first. What to remove beyond the stacks (the SAP secret, retained data, the
 SAP side), and what to do if the destroy stops on a bucket:
 [Deployment removal](operating/removal.md#deployment-removal).
 
 ## Next steps
 
 - [Pages by role](roles.md#pages-by-role) for this use case's roles, and
-  [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/next-steps.md) for the platform and SAP roles.
+  [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/next-steps.md) for the platform and SAP roles.
 - Every setting on this page: the [SAP exception handling walkthrough](../walkthrough.md).

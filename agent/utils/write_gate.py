@@ -11,7 +11,7 @@ a model, and so cannot run at the Gateway.
 **The write guards.** On a payment-releasing write, when the case's pack declares
 `write_guards`: deterministic re-reads of SAP for the SOP rules that protect money.
 `write_guards.py` documents them; this module only supplies the case, the pack's
-constants and approvers, and the two tools the checks read with.
+constants, whether people approved this very call, and the read tool the checks use.
 
 **The write verifier.** When the case's pack declares `verifier.enabled`, the same
 writes, and a `Cancel` on the invoice service, which no guard grades, are put to an
@@ -31,7 +31,7 @@ from .case_key import to_case_key, try_normalize_case_id
 from .config_overrides import constant_overrides, resolved_constants
 from .evidence import result_text, tool_failed
 from .mcp_topology import SAP_WRITE_TOOLS
-from .registry import constants, entitlement_map, packs
+from .registry import constants, limit_currency, packs
 
 
 def guards_by_pack() -> dict[str, list[str]]:
@@ -132,18 +132,19 @@ class WriteGateTool(AgentTool):
         case_id: str | None,
         payload: dict | None = None,
         read_tool=None,
-        ticket_tool=None,
         model_tiers: dict | None = None,
         verifier_log: list | None = None,
+        approved=None,
     ):
         super().__init__()
         self._inner = inner
+        # approved(tool_use_id): people approved this call on its proposal (ApprovalHook).
+        self._approved = approved or (lambda _tool_use_id: False)
         self._case_id = case_id
         self._payload = payload or {}
         # The unwrapped-by-scope read tools, captured at wrap time: the guards re-read
         # SAP through exactly the client and Gateway policy the agent's own reads use.
         self._read_tool = read_tool
-        self._ticket_tool = ticket_tool
         # Tier → model id, handed in by basic_agent; and where each verifier call's
         # record goes, which MetricsHook prices into the run and writes to the trace.
         self._model_tiers = model_tiers or {}
@@ -262,34 +263,20 @@ class WriteGateTool(AgentTool):
                 )
                 return rows
 
-            async def get_ticket(ticket_id):
-                if ticket_id not in tickets:
-                    text = await self._call(
-                        self._ticket_tool,
-                        "demo_get_ticket",
-                        {"ticket_id": ticket_id},
-                        invocation_state,
-                    )
-                    tickets[ticket_id] = write_guards.ticket_from(text)
-                return tickets[ticket_id]
-
             # What the guards read, kept for the verifier so it never re-reads SAP. With no
             # guards (a Cancel, or a pack with only a verifier) `check` reads the header.
             reads: list[dict] = []
-            tickets: dict = {}
+            approved = self._approved(tool_use.get("toolUseId", ""))
 
             await write_guards.check(
                 guards,
                 invoice=invoice,
                 fiscal_year=year,
                 case_id=self._case_id,
-                payload=self._payload,
                 constants=_pack_constants(pack),
-                approve_groups=list(
-                    (entitlement_map().get(pack) or {}).get("approve_groups") or []
-                ),
                 read=read,
-                get_ticket=get_ticket,
+                limit_currency=limit_currency(pack),
+                approved=approved,
             )
             if guards:
                 print(
@@ -301,7 +288,7 @@ class WriteGateTool(AgentTool):
                     tool_input,
                     releases,
                     invocation_state,
-                    get_ticket,
+                    approved,
                     reads,
                     guards,
                 )
@@ -310,7 +297,7 @@ class WriteGateTool(AgentTool):
             return refusal
 
     async def _verify(
-        self, spec, tool_input, releases, invocation_state, get_ticket, reads, guards=()
+        self, spec, tool_input, releases, invocation_state, approved, reads, guards=()
     ):
         """Raise VerifierRefusal unless the verifier model agrees with this write.
 
@@ -325,7 +312,7 @@ class WriteGateTool(AgentTool):
             write = "CANCEL"
         try:
             record = await self._ask(
-                spec, tool_input, invocation_state, get_ticket, reads, guards
+                spec, tool_input, invocation_state, approved, reads, guards
             )
         except Exception as e:  # noqa: BLE001 - a question that cannot be asked refuses
             record = {
@@ -359,21 +346,9 @@ class WriteGateTool(AgentTool):
             raise VerifierRefusal(record["reason"])
 
     async def _ask(
-        self, spec, tool_input, invocation_state, get_ticket, reads, guards=()
+        self, spec, tool_input, invocation_state, approved, reads, guards=()
     ) -> dict:
         """Build the checker's question and put it; the call's record."""
-        # Whatever the decision was: a denial or a reply is what a wrong write ignores.
-        resumed = (
-            (self._payload.get("payload") or {}).get("ticket_id")
-            if self._payload.get("trigger") == "ticket-action"
-            else None
-        )
-        ticket = None
-        if resumed:
-            try:
-                ticket = await get_ticket(str(resumed))
-            except write_guards.GuardRefusal as e:
-                print(f"[WRITE-VERIFIER] ticket {resumed} not read: {e.detail}")
         agent = (invocation_state or {}).get("agent")
         said = write_verifier.rationale(agent)
         prompt = write_verifier.build_prompt(
@@ -385,7 +360,8 @@ class WriteGateTool(AgentTool):
             ),
             said=said,
             reads=reads,
-            ticket=write_verifier.ticket_facts(ticket, self._payload),
+            # Whatever was decided: a reply is what a wrong write ignores.
+            decision=write_verifier.decision_facts(self._payload, approved),
             checks_passed=list(guards or []),
             guidance=str(spec.get("guidance") or ""),
         )
@@ -400,19 +376,21 @@ class WriteGateTool(AgentTool):
         print(f"[WRITE-GUARD] Refused {self.tool_name}: {guard.reason}")
         _trace_refusal(guard)
         next_step = guard.next_step or write_guards._MANUAL_REVIEW
+        text = (
+            # Recognised by approval_gate.Needs: the same call again waits for people.
+            f"Write held — {guard.reason}. This is {guard.source}. {next_step}"
+            if guard.needs_people
+            else (
+                f"Write refused — {guard.reason}. This is {guard.source}, "
+                f"not an error — do not retry, and do not try another "
+                f"tool that writes to SAP. {next_step}"
+            )
+        )
         yield ToolResultEvent(
             {
                 "toolUseId": tool_use.get("toolUseId", ""),
                 "status": "error",
-                "content": [
-                    {
-                        "text": (
-                            f"Write refused — {guard.reason}. This is {guard.source}, "
-                            f"not an error — do not retry, and do not try another "
-                            f"tool that writes to SAP. {next_step}"
-                        )
-                    }
-                ],
+                "content": [{"text": text}],
             }
         )
 
@@ -422,17 +400,19 @@ def wrap_write_gate_tools(
     payload: dict,
     model_tiers: dict | None = None,
     verifier_log: list | None = None,
+    approved=None,
 ) -> int:
     """Replace the SAP write tools in the agent's registry with guarded wrappers.
 
     Call AFTER the Gateway `target___` rename. Returns the number of tools wrapped,
-    which is 0 when no pack declares a write guard or an enabled verifier.
+    which is 0 when no pack declares a write guard or an enabled verifier. `approved`
+    is the ApprovalHook's, so a guard counts people's approval of the call.
     """
     if not (guards_by_pack() or verifiers_by_pack()):
         return 0
     registry = agent.tool_registry.registry
     case_id = try_normalize_case_id(payload.get("case_id"))
-    read_tool, ticket_tool = registry.get("odata_read"), registry.get("demo_get_ticket")
+    read_tool = registry.get("odata_read")
     wrapped = 0
     for name in list(registry):
         # By its bare name, so a write that kept its target (two SAP systems on one
@@ -443,9 +423,9 @@ def wrap_write_gate_tools(
                 case_id,
                 payload,
                 read_tool,
-                ticket_tool,
                 model_tiers,
                 verifier_log,
+                approved,
             )
             wrapped += 1
     return wrapped

@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""`ops.py contacts`: scripted setup writes the rows the console's routes write, in the
+"""`ops.py contacts`: scripted setup writes the rows the app's routes write, in the
 deployment's namespace or a pack's, and refuses a bad pair before writing any."""
 
 from __future__ import annotations

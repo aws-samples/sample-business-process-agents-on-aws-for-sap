@@ -35,7 +35,7 @@ To send a pull request:
 2. Install this repository into a platform checkout, as [Development](README.md#development)
    describes, and make the change there.
 3. Run the checks CI runs (`.github/workflows/ci.yml`): the use case's tests, the synth parity
-   check, the platform's docs and structure checks, the agent's tests, and the console's tests
+   check, the platform's docs and structure checks, the agent's tests, and the Business Operations app's tests
    and build.
 4. Commit with a [Conventional Commits](https://www.conventionalcommits.org/) message: an
    imperative subject, and a body that explains what changed and why.

@@ -56,44 +56,67 @@ def test_the_grant_secret_travels_on_the_headers_the_run_checks_and_invoker_name
     assert gateway not in _constant(layer, "AUDIT_HEADERS")
 
 
-def test_the_gateway_client_sends_the_grant_secret(monkeypatch):
+def _capture_client(monkeypatch):
+    """The kit's Gateway client with MCPClient and the transport replaced."""
     monkeypatch.setenv("GATEWAY_CREDENTIAL_PROVIDER_NAME", "p")
     monkeypatch.setenv("GATEWAY_URL", "https://gw")
-    from utils import gateway_client, mcp_topology
+    import mcp.client.streamable_http as transport
+    import strands.tools.mcp as strands_mcp
 
     made = {}
     monkeypatch.setattr(
-        gateway_client, "MCPClient", lambda factory, **_: made.setdefault("f", factory)
+        strands_mcp,
+        "MCPClient",
+        lambda factory, **kw: made.update(f=factory, filters=kw["tool_filters"]),
     )
     monkeypatch.setattr(
-        gateway_client,
+        transport,
         "streamablehttp_client",
         lambda url, headers, **kw: {**headers, "_timeout": kw.get("sse_read_timeout")},
     )
-    gateway_client.create_gateway_client(
+    return made
+
+
+def test_the_gateway_client_is_the_kits(monkeypatch):
+    from utils import gateway
+
+    link = Path(gateway.__file__)
+    assert link.is_symlink()
+    assert (
+        link.resolve() == (USE_CASE.parents[1] / "sap_kit/agent/gateway.py").resolve()
+    )
+
+
+def test_the_gateway_client_sends_the_grant_secret(monkeypatch):
+    from utils import mcp_topology
+
+    made = _capture_client(monkeypatch)
+    mcp_topology.create_gateway_client(
         [], {"correlation_id": "run-1"}, bearer="b", run_grant="s"
     )
     headers = made["f"]()
     assert headers[mcp_topology.GATEWAY_GRANT_HEADER] == "s"
     assert headers["x-audit-correlation-id"] == "run-1"
+    assert headers["Authorization"] == "Bearer b"
     assert headers["_timeout"] == 120  # a hung SAP call ends the turn in 2 minutes
 
 
-def test_a_read_only_client_is_never_offered_a_write(monkeypatch):
-    monkeypatch.setenv("GATEWAY_CREDENTIAL_PROVIDER_NAME", "p")
-    monkeypatch.setenv("GATEWAY_URL", "https://gw")
-    from utils import gateway_client
+def test_without_a_grant_no_grant_header_is_sent(monkeypatch):
+    from utils import mcp_topology
 
-    made = {}
-    monkeypatch.setattr(
-        gateway_client,
-        "MCPClient",
-        lambda factory, **kw: made.setdefault("filters", kw["tool_filters"]),
-    )
+    made = _capture_client(monkeypatch)
+    mcp_topology.create_gateway_client([], {"correlation_id": "run-1"}, bearer="b")
+    assert mcp_topology.GATEWAY_GRANT_HEADER not in made["f"]()
+
+
+def test_a_read_only_client_is_never_offered_a_write(monkeypatch):
+    from utils import mcp_topology
+
+    made = _capture_client(monkeypatch)
     write = "sap-s4___odata_function_import"
     for read_only in (False, True):
         made.clear()
-        gateway_client.create_gateway_client([write], read_only=read_only)
+        mcp_topology.create_gateway_client([write], read_only=read_only)
         (permit,) = made["filters"]["allowed"]
         tool = type("_T", (), {"mcp_tool": type("_S", (), {"name": write})()})()
         assert permit(tool) is not read_only

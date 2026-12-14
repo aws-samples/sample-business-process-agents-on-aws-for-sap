@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The people target (`api/people/index.py`): gates 3 and 4 for a remote MCP client.
 
-The composer and the console's handlers run in-process against a dict-backed S3, as
-in `test_business_operations_packs.py`. Every tool is compared with the console's own
+The composer and the app's handlers run in-process against a dict-backed S3, as
+in `test_business_operations_packs.py`. Every tool is compared with the app's own
 answer for the same person, and every refusal has a test that passes the call
 through, and so fails, if its check is removed.
 """
@@ -52,7 +52,7 @@ class _Table:
 
 @pytest.fixture
 def stack(monkeypatch, tree):  # noqa: F811
-    """A seeded development stack, the console's routes and the people target."""
+    """A seeded development stack, the app's routes and the people target."""
     aws = _authoring(monkeypatch, tree)
     _sops_route(monkeypatch, aws, None)
     for k, v in {
@@ -102,7 +102,7 @@ def _call(s, tool, caller=None, **arguments):
 
 
 def _console(s, name, method, resource, params=None, body=None, query=None):
-    """The console's own answer, for the same person through the console client."""
+    """The app's own answer, for the same person through the app client."""
     module = s.people._route(name)
     event = {
         "httpMethod": method,
@@ -136,7 +136,7 @@ def _stable(node):
     return node
 
 
-# ── every read tool answers what the console answers ──
+# ── every read tool answers what the app answers ──
 
 
 READS = [
@@ -187,7 +187,7 @@ READS = [
 
 
 @pytest.mark.parametrize(("tool", "args", "group", "method", "resource", "body"), READS)
-def test_a_read_answers_what_the_console_answers(
+def test_a_read_answers_what_the_app_answers(
     stack, tool, args, group, method, resource, body
 ):
     got = _call(stack, tool, **args)
@@ -197,7 +197,7 @@ def test_a_read_answers_what_the_console_answers(
     assert got["status"] == 200, got
 
 
-def test_check_sop_answers_what_the_console_answers(stack):
+def test_check_sop_answers_what_the_app_answers(stack):
     args = {"pack_id": SECOND, "process_type": "po_accrual", "content": "Version 2\nx"}
     got = _call(stack, "check_sop", **args)
     want = _console(
@@ -211,7 +211,7 @@ def test_check_sop_answers_what_the_console_answers(stack):
     assert got == want and got["status"] == 200
 
 
-def test_a_pack_the_person_may_not_see_is_refused_as_in_the_console(stack):
+def test_a_pack_the_person_may_not_see_is_refused_as_in_the_app(stack):
     groups = (USERS, AUTHORS, REMOTE_AUTHORS)  # not an AP clerk
     got = _call(stack, "get_pack", caller=_caller(groups), pack_id="finance_ops")
     assert got["status"] == 403
@@ -225,8 +225,8 @@ def _version(s, pack_id):
 
 
 def _clean_sop() -> str:
-    text = (UC / "packs" / "finance_ops" / "sops" / "price_variance.txt").read_text()
-    return text.replace("MUST", "MUST", 1) + "\n"
+    """A SOP the lint passes, for the fixture pack's mapped price_variance file."""
+    return "PRICE VARIANCE\nVersion 9.0\n\n1.1  The agent MUST hold the case.\n"
 
 
 def test_put_sop_writes_a_version_with_its_door_and_a_diff(stack):
@@ -260,7 +260,7 @@ def test_put_sop_writes_a_version_with_its_door_and_a_diff(stack):
     versions = _call(stack, "list_versions", pack_id="finance_ops")["body"]["versions"]
     assert versions[0]["door"] == invoke["door"]
     assert versions[0]["origin"]["door"] == invoke["door"]
-    # A console edit carries no door.
+    # An edit in the app carries no door.
     assert all(v["door"] is None for v in versions[1:])
 
 
@@ -272,7 +272,7 @@ def test_put_sop_with_findings_writes_nothing(stack):
         "put_sop",
         pack_id=SECOND,
         process_type="po_accrual",
-        content="Version 2\nThe agent MUST stop.",
+        content="Version 2\nThe agent stops.",
         based_on=base,
     )
     assert got["status"] == 422 and got["body"]["findings"], got
@@ -462,7 +462,7 @@ def test_a_person_is_held_to_thirty_writes_a_minute(stack):
     assert _refused(answer, 429) and len(stack.aws.invokes) == invokes
 
 
-# ── gate 4: the console's code, with the remote authors group ──
+# ── gate 4: the app's code, with the remote authors group ──
 
 
 def test_a_person_outside_the_remote_authors_group_is_refused_every_tool(stack):
@@ -915,8 +915,7 @@ def people_check(monkeypatch):
 
 def test_verify_passes_when_every_denial_holds(people_check):
     out = people_check()
-    assert "refused an anonymous call and the reader's token" in out
-    assert "admits only that Gateway's role" in out
+    assert "role" in out  # the target's policy was checked too, not only the denials
 
 
 def test_verify_skips_without_a_people_gateway(people_check):

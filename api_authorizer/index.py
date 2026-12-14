@@ -3,15 +3,15 @@
 """The REST API's authorizer under the platform's direct Entra mode (a TOKEN authorizer).
 
 A REST API takes a Cognito authorizer or a Lambda one, and in direct mode there is no
-pool, so this verifies the console's Entra access token itself:
+pool, so this verifies the app's Entra access token itself:
 
 * RS256 only, with a key from the tenant's JWKS, fetched over https from the issuer's
   discovery document.
 * `iss` is the tenant's v2 issuer, or its v1 form (`https://sts.windows.net/<tid>/`),
   which an app left at the default token version emits from the same keys.
 * `aud` is the platform app (`AUDIENCE`): an access token for another API in the same
-  tenant, or an id token (whose `aud` is the console app), is refused.
-* `azp` (`appid` on a v1 token) is the console app (`ALLOWED_CLIENTS`). `entitlement`
+  tenant, or an id token (whose `aud` is the app client), is refused.
+* `azp` (`appid` on a v1 token) is the app client (`ALLOWED_CLIENTS`). `entitlement`
   checks it again in every handler.
 * `exp` and `nbf`, with a minute of skew.
 

@@ -10,8 +10,9 @@ This is its own Git repository (Business Process Agents on AWS for SAP). It runs
 checkout of the platform, the
 [Agentic Business Platform Accelerator for SAP on AWS](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap),
 at `use-cases/business-operations/`. Its imports (`infra_utils`, `sap_kit`, `sap_layer`,
-`stacks`), its symlinks into `../../layers/sap/` and `../../sap_kit/`, and its tests resolve
-from there, so a plain clone of this repository alone does not build or test.
+`stacks`, and `knowledge_layer` when `knowledge.enterprise_documents` names a base), its
+symlinks into `../../layers/sap/` and `../../sap_kit/`, and its tests resolve from there, so a
+plain clone of this repository alone does not build or test.
 
 - Clone it into a platform checkout, as `README.md#development` shows, and commit from inside
   `use-cases/business-operations/`. The platform's root is "the repo root" below.
@@ -32,14 +33,14 @@ from there, so a plain clone of this repository alone does not build or test.
 | `agent/` | The business process agent's runtime image, with its own tests in `agent/tests/` |
 | `tests/`, `fixtures/contract/` | The use case's tests, collected with the platform suite, and the `platform.yaml` fixtures `scripts/check-contract.sh` synthesizes. The fixtures check that the platform works with this use case turned off (rule 1 in the root `AGENTS.md`) |
 | `api/<route>/index.py` | REST handlers, one directory per route group, each wrapped in `api_http.route`. `api/layer/` is the shared Lambda layer, and the only way a Lambda gets shared code. A module that the agent image needs too is in `agent/utils/`, and the layer links to it with a symlink. `openapi.yaml` is the REST contract |
-| `case_management/`, `sop_tools/`, `knowledge_search/`, `notification/`, `tickets_tool/`, `agent_knowledge/` | Gateway target Lambdas |
+| `case_management/`, `sop_tools/`, `knowledge_search/`, `notification/`, `agent_knowledge/` | Gateway target Lambdas |
 | `pipeline/` | Ingest and workers: the SAP poller, ERP event intake, batch runner, exemplar builder |
-| `invoker/`, `pack_composer/`, `run_events_auth/` | The queue consumer that invokes the agent; the only writer of pack documents, the registry and standard operating procedures (SOPs); and the run-channel subscribe authorizer |
-| `test_data/` | The seeder. It posts one pack's exception into SAP for a demo, and records each seed. `ops.py seed <pack>` invokes it over IAM, and `api/test_data/` (the console's test data page) invokes it asynchronously |
+| `invoker/`, `pack_composer/` | The queue consumer that invokes the agent; the only writer of pack documents, the registry and standard operating procedures (SOPs) |
+| `test_data/` | The seeder. It posts one pack's exception into SAP for a demo, and records each seed. `ops.py seed <pack>` invokes it over IAM, and `api/test_data/` (the Business Operations app's test data page) invokes it asynchronously |
 | `packs/<pack_id>/` | Use case packs: `pack.json`, `base_prompt.txt`, `sops/`. `packs/pack.schema.json` is authoritative for `pack.json`. A leading underscore means "not a pack" (`_platform_prompt.txt`, `_seed/`) |
-| `types/*.schema.json` | Runtime data contracts. The console's TypeScript copies and `agent/utils/contracts.py` (statuses, id patterns, the live-run window) are generated from them |
-| `frontend/` | The operator console (React, vitest) |
-| `tools/`, `packages/` | Model Context Protocol (MCP) servers for desktop MCP clients, and the run client package |
+| `types/*.schema.json` | Runtime data contracts. The app's TypeScript copies and `agent/utils/contracts.py` (statuses, id patterns, the live-run window) are generated from them, and the authoring MCP's `create_pack` schema from `pack-spec.schema.json` |
+| `frontend/` | The Business Operations app (React, vitest) |
+| `tools/`, `packages/` | Model Context Protocol (MCP) servers for desktop MCP clients, and the run client's Node example, on the app kit's `run/` |
 | `evals/` | Regression evals against a deployed agent |
 | `skills/<name>/SKILL.md` | Skills for coding agents, which deploy this use case and author its packs and SOPs. Coding agents find them through symlinks at the platform's root: `.claude/skills/<name>`, `.agents/skills/<name>` and `.kiro/skills/<name>`. `usecase add` creates the links; after adding a skill, run `python scripts/check_repository_structure.py --fix` from the repo root (`tests/test_business_operations_skills.py` checks all three) |
 | `verify.py`, `ops.py`, `walkthrough.md` | The check of the deployed stack that `deploy.sh verify` runs, the operator commands, and the getting-started walkthrough |
@@ -65,7 +66,7 @@ from there, so a plain clone of this repository alone does not build or test.
   `pack_tiers.edit_refusal` refuses every pack and SOP write over HTTP, so a pack arrives there
   only by an import with a change reference. `POST /packs` creates a pack in development only.
 - Pack entitlement groups start with the use case's prefix, because the user pool is shared.
-- Docs, skills and the console name a pack's contents by its five parts: intake, procedures,
+- Docs, skills and the app name a pack's contents by its five parts: intake, procedures,
   controls, agent configuration and evaluations (`docs/packs.md#pack-parts`). They name people by
   the roles in `docs/roles.md` and `../../docs/start/roles.md`. Use those names, and update the
   pages when a key, a group or an owner changes.
@@ -76,7 +77,7 @@ from there, so a plain clone of this repository alone does not build or test.
 |------|---------|
 | Use case unit tests | `python -m pytest -q use-cases/business-operations/tests` (part of the full suite) |
 | Agent image tests | `python -m pytest -q use-cases/business-operations/agent/tests`, with `agent/requirements.txt` installed |
-| Console | `npm ci`, `npx vitest --run` and `npm run build` (also the typecheck) in `frontend/` |
+| App | `npm ci`, `npx vitest --run` and `npm run build` (also the typecheck) in `frontend/` |
 | Generated TypeScript copies | `scripts/deploy.sh usecase run business-operations types --check` |
 | Deployed stack | `scripts/deploy.sh verify` runs this use case's `verify.py` |
 
@@ -84,5 +85,6 @@ from there, so a plain clone of this repository alone does not build or test.
 
 - `packs/*/sops/`: SOPs are written in RFC 2119 language (MUST, SHOULD, MAY). Revise one
   deliberately and keep that form.
-- `frontend/src/types/generated-*.ts`: edit the schema under `types/`, then run
+- `frontend/src/types/generated-*.ts` and the GENERATED block in
+  `tools/mcp-authoring/mcp_authoring.py`: edit the schema under `types/`, then run
   `scripts/deploy.sh usecase run business-operations types`.

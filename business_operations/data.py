@@ -43,7 +43,11 @@ class Data:
     cases: dynamodb.Table
     config: dynamodb.Table
     run_grants: dynamodb.Table
-    tickets: dynamodb.Table
+    rating_events: dynamodb.Table
+    lesson_proposals: dynamodb.Table
+    #: The kit's proposal items (sap_kit/runs/approval_store.py): one per SAP write that waits
+    #: for people, decided on the app's approvals routes.
+    proposals: dynamodb.Table
     sops: s3.Bucket
     registry: s3.Bucket
     exemplars: s3.Bucket
@@ -55,7 +59,10 @@ class Data:
             "cases-table": self.cases.table_name,
             "config-table": self.config.table_name,
             "run-grants-table": self.run_grants.table_name,
-            "tickets-table": self.tickets.table_name,
+            "rating-events-table": self.rating_events.table_name,
+            "lesson-proposals-table": self.lesson_proposals.table_name,
+            # The kit's name for it: sap_kit/approvals.py grant_agent reads this key.
+            "proposals-table": self.proposals.table_name,
             "sops-bucket": self.sops.bucket_name,
             "registry-bucket": self.registry.bucket_name,
             "exemplars-bucket": self.exemplars.bucket_name,
@@ -200,7 +207,7 @@ def create(stack: cdk.Stack, ctx: UseCaseContext) -> Data:
         ),
         projection_type=dynamodb.ProjectionType.ALL,
     )
-    # The console's case list (`GET /cases`, `api/layer/python/case_query.py`) and the
+    # The app's case list (`GET /cases`, `api/layer/python/case_query.py`) and the
     # done summary: one pack and status in time order. A multi-attribute partition key,
     # so no writer derives a key and DynamoDB indexes existing cases itself. It projects
     # only what a query filters, sorts and sums on, so an entry is about 1 KB where a
@@ -258,14 +265,36 @@ def create(stack: cdk.Stack, ctx: UseCaseContext) -> Data:
     # Written by the invoker before each run, read by the run checks on every
     # Gateway call; a grant lives minutes, so TTL clears it.
     run_grants = table("RunGrants", "run_id", ttl="expires_at")
-    # The sample ticketing system, kept apart from cases as if external.
-    tickets = table("Tickets", "ticket_id")
-    tickets.add_global_secondary_index(
-        index_name="status-index",
+    # Every rating of a case, oldest to newest by `rating_id` (`<created_at>#<uuid>`).
+    # Append-only: the rating route overrides an event by marking it invalid, and no
+    # role of the use case holds DeleteItem on it. PITR recovers an edit made outside it.
+    rating_events = table("RatingEvents", "case_id", "rating_id")
+    # The lesson review queue: every proposed lesson in every state, keyed by its id
+    # (`api/layer/python/lesson_queue.py`). Approved ones are also records in the
+    # lessons Memory, which runs read; this table decides which of those count.
+    lesson_proposals = table("LessonProposals", "proposal_id")
+    # `GET /lessons`: one pack's items in one state.
+    lesson_proposals.add_global_secondary_index(
+        index_name="pack-status-index",
         partition_key=dynamodb.Attribute(
-            name="status", type=dynamodb.AttributeType.STRING
+            name="pack_id", type=dynamodb.AttributeType.STRING
         ),
+        sort_key=dynamodb.Attribute(name="status", type=dynamodb.AttributeType.STRING),
         projection_type=dynamodb.ProjectionType.ALL,
+    )
+    # A SAP write waiting for people, as the agent's ApprovalHook stores it; its policy
+    # (business_operations/approvals.py) lets only the agent put one and only the approvals
+    # route and the invoker decide one.
+    proposals = table("Proposals", "proposal_id")
+    proposals.add_global_secondary_index(
+        index_name="subject-index",
+        partition_key=dynamodb.Attribute(
+            name="subject_key", type=dynamodb.AttributeType.STRING
+        ),
+        sort_key=dynamodb.Attribute(
+            name="created_at", type=dynamodb.AttributeType.NUMBER
+        ),
+        projection_type=dynamodb.ProjectionType.KEYS_ONLY,
     )
 
     # The authored SOP corpus. Versioned so each run can record the VersionId
@@ -298,12 +327,34 @@ def create(stack: cdk.Stack, ctx: UseCaseContext) -> Data:
             )
         ],
     )
-    # Machine-written exemplars, regenerated from case history, so unversioned.
-    # Their own bucket because a knowledge-base data source ingests a whole
-    # bucket: here they can never surface as an authored SOP.
-    exemplars = bucket("Exemplars", False, [])
+    # Machine-written exemplars, regenerated daily from case history. Their own
+    # bucket because a knowledge-base data source ingests a whole bucket: here they
+    # can never surface as an authored SOP. Versioned so the document a run read
+    # can still be inspected after the next build overwrites it; ninety days, as
+    # the registry, since each version is a day's rebuild.
+    exemplars = bucket(
+        "Exemplars",
+        True,
+        [
+            s3.LifecycleRule(
+                id="expire-noncurrent",
+                noncurrent_version_expiration=cdk.Duration.days(90),
+            )
+        ],
+    )
 
-    return Data(cases, config, run_grants, tickets, sops, registry, exemplars, key_arn)
+    return Data(
+        cases,
+        config,
+        run_grants,
+        rating_events,
+        lesson_proposals,
+        proposals,
+        sops,
+        registry,
+        exemplars,
+        key_arn,
+    )
 
 
 def _deny_version_deletes(stack: cdk.Stack, b: s3.Bucket, retain: bool) -> None:

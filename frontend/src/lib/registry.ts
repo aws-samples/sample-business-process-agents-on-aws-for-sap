@@ -4,6 +4,15 @@
 import type { WorkItem } from "@/types/cases"
 import { attrDate, attrNumber, attrString, caseAttributes } from "@/lib/caseAttributes"
 import { timeAgo } from "@/lib/timeAgo"
+import type { UseCasePack } from "@/types/generated-api"
+
+export type { UseCasePack }
+export type PackField = UseCasePack["fields"][number]
+/** What a renderer can do with a value. Mirrors `type` in `packs/<pack>/pack.json`'s `fields`. */
+export type FieldType = PackField["type"]
+export type PackSop = NonNullable<UseCasePack["sops"]>[number]
+export type SopKind = PackSop["kind"]
+export type PackAccess = NonNullable<UseCasePack["access"]>
 
 /**
  * The use case corpus as `GET /registry` serves it, and everything the UI derives
@@ -20,111 +29,21 @@ import { timeAgo } from "@/lib/timeAgo"
  * table and the detail panel.
  */
 
-/** What a renderer can do with a value. Mirrors `type` in `packs/<pack>/pack.json`'s `fields`. */
-export type FieldType = "string" | "date" | "amount" | "decimal"
-
-/** One attribute a pack declares, joined to the SAP path it was read from. */
-export interface PackField {
-  /** The key inside a case's `attributes` map. */
-  attribute: string
-  label: string
-  type: FieldType
-  /** Empty for an attribute the poller derives rather than reads from a SAP path. */
-  sap_field: string
-  /** On an `amount`: the attribute holding the currency to render it in. */
-  currency_field?: string
-  /** What this attribute means to a reader beyond its label. `reason` is why the case is an exception. */
-  role?: "reason"
-  /** Present, and false, when the field is deliberately kept out of the detail panel. */
-  panel?: boolean
-}
-
-export interface UseCasePack {
-  id: string
-  display_name: string
-  description?: string
-  /** What to call this pack's queue of cases. */
-  label: string
-  /** The prefix every `case_id` from this pack starts with. Empty if it has no source. */
-  short_id: string
-  process_types: string[]
-  /**
-   * Its `source` still carries a survey marker, so nothing polls it and no case routes to
-   * it. Published by the registry, which is the one place that looks for the marker.
-   */
-  incomplete?: boolean
-  source: {
-    kind?: string
-    service?: string
-    entity?: string
-    /**
-     * The natural key's field names, in the order the pack's `source` block declared them.
-     *
-     * A case carries the same names as a *map*, and DynamoDB does not preserve a map's
-     * key order — so this array, not that map, is what says which value comes first.
-     * Empty on a pack with no source, and on any stack that has not published since
-     * this was added; `caseHeadline` falls back to arrival order either way.
-     */
-    key?: string[]
-  }
-  /** Declaration order, which is the column order a table should render. */
-  fields: PackField[]
-  /** One row per process type the pack maps, with the part its SOP plays. */
-  sops?: PackSop[]
-  /** The SAP system the pack reads and writes, with its system role; null when it names none
-   *  and the use case reaches more than one. */
-  sap_system?: { name: string; system_role: string } | null
-  /** What the signed-in caller may do in this pack, by part. For badges and disabled
-   *  controls only: every route makes its own decision. */
-  access?: PackAccess
-}
-
-/**
- * The part a SOP plays: `triage` is where every case starts, an `exception` SOP resolves one
- * exception type, a `shared` one is loaded from another SOP, and an `alias` is a second
- * process type for the same file (`alias_of` names the first).
- */
-export type SopKind = "triage" | "exception" | "shared" | "alias"
-
-export interface PackSop {
-  process_type: string
-  kind: SopKind
-  /** Bucket key, `<pack_id>/<file>`. */
-  sop: string
-  alias_of?: string
-}
-
-export interface PackAccess {
-  see: boolean
-  edit: {
-    intake: boolean
-    procedures_text: boolean
-    rule_values: boolean
-    procedures_structure: boolean
-    controls: boolean
-    agent_configuration: boolean
-    /** The seed recipe, which is structure. */
-    evaluations: boolean
-    /** Example cases, which are content. */
-    example_cases?: boolean
-  }
-  lower_limits: boolean
-  set_trigger_mode: boolean
-  approve: boolean
-  /**
-   * Process and Start runs on a case: the case workers group, narrowed by the pack's
-   * `entitlement.process_groups` (round seven, 7.1). Deciding keeps `approve`.
-   */
-  process: boolean
-  rehearse: boolean
-}
-
 /**
  * Whether the caller may start the agent on the pack's cases. With no `access` at all the
- * console does not guess, and the route decides.
+ * app does not guess, and the route decides.
  */
 export function mayProcess(pack: UseCasePack | undefined): boolean {
   return !pack?.access || pack.access.process
+}
+
+/**
+ * Whether the caller authors the pack: the author floor and the pack's author grant
+ * (`access.rehearse` is that rule). An author reviews the pack's lessons, and an author's
+ * thumbs-down comment is proposed as one.
+ */
+export function mayAuthor(pack: UseCasePack | undefined): boolean {
+  return !!pack?.access?.rehearse
 }
 
 /** True when the caller may edit any part of the pack. */

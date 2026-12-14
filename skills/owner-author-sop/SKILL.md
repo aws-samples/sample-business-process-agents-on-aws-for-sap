@@ -1,6 +1,6 @@
 ---
 name: owner-author-sop
-description: Use when writing or revising a standard operating procedure (SOP) for a business-operations pack (`use-cases/business-operations/packs/<pack_id>/sops/`), or when asked to "write the SOP for <process type>", "add a step to the procedure" or "change what the agent does for <exception>". Enforces RFC 2119 language, the section structure, and {{SYMBOL}} / {{CONTACT_*}} placeholders instead of literal values, lints the SOP before anything is written, then writes it through the checkout, the console, the REST API or the authoring Model Context Protocol (MCP) server.
+description: Use when writing or revising a standard operating procedure (SOP) for a business-operations pack (`use-cases/business-operations/packs/<pack_id>/sops/`), or when asked to "write the SOP for <process type>", "add a step to the procedure" or "change what the agent does for <exception>". Enforces RFC 2119 language, the Version line, and {{SYMBOL}} / {{CONTACT_*}} placeholders instead of literal values, recommends the section structure, lints the SOP before anything is written, then writes it through the checkout, the Business Operations app, the REST API or the authoring Model Context Protocol (MCP) server.
 ---
 
 # Author an SOP
@@ -24,7 +24,7 @@ ops() { ./scripts/deploy.sh usecase run business-operations "$@"; }
   `UC/packs/` or a deploy. The server signs in as the person in the browser, so every write is
   theirs.
 
-Someone with neither edits the procedure on the console's Packs screen. The person is usually
+Someone with neither edits the procedure on the Business Operations app's Packs screen. The person is usually
 the process owner, who knows the rule and its exceptions but not the file format. Ask about the
 business, and handle the format yourself.
 
@@ -90,8 +90,9 @@ business, and handle the format yourself.
 
 ## Structure
 
-The headings are fixed, in this order. The router reads the `Version` line and records it on
-every run's trace.
+Use these headings, in this order. The lint fails a procedure with no `Version` line (the
+router reads it and records it on every run's trace) or with no MUST or SHALL; other headings,
+or the same ones in another order, only get a `WARN:`.
 
 ```
 <TITLE IN CAPITALS>
@@ -165,7 +166,7 @@ change, and add a history row.
    |---|---|---|
    | New procedure file, or a new mapping | Checkout, then `ops bundle import packs/<pack_id>` (dry run), then the same with `--apply`. Or, in the deployed stack, the authoring MCP server's `create_sop {pack_id, process_type, content}` or `POST /packs/{pack_id}/sops`. That writes the file and its mapping in one version, and also needs `business-operations-pack-admins`. Development stacks only | At once |
    | Text of a mapped procedure, reviewed in git | Same as above | At once |
-   | Text of a mapped procedure, edited in the deployed stack | Console `/packs`, procedure editor; or the authoring MCP server's `put_sop {pack_id, process_type, content}`; or `PUT /packs/{pack_id}/sops/{process_type} {content}` with a console id token | Next run |
+   | Text of a mapped procedure, edited in the deployed stack | The app's `/packs`, procedure editor; or the authoring MCP server's `put_sop {pack_id, process_type, content}`; or `PUT /packs/{pack_id}/sops/{process_type} {content}` with an app ID token | Next run |
 
    The authoring MCP server (`UC/tools/mcp-authoring/`, host config from `ops mcp-config`)
    signs in as you. So the write is recorded against you, and passes the authors check. It
@@ -193,13 +194,14 @@ python3 <this skill's directory>/lint_sop.py /tmp/<file>.txt --pack-json UC/pack
 ```
 
 Save the draft under the procedure's own file name (`<file>.txt`), because the lint builds the
-key from it. It prints `OK:` or one `FAIL:` per problem. The write path checks the symbols again,
-and refuses what the lint missed.
+key from it. It prints one `FAIL:` per problem, a `WARN:` where the headings differ from the
+structure above, and `OK:` when nothing failed. The write path checks the symbols again, and
+refuses what the lint missed.
 
 With no checkout, the same lint runs on the server:
 
 - the authoring MCP server's `validate_sop {pack_id, process_type, content}`;
-- the console's procedure editor, which runs the check as you type;
+- the app's procedure editor, which runs the check as you type;
 - `POST /packs/{pack_id}/sops/{process_type}/check`.
 
 Each one returns the refusals that a save would give, then the findings, and writes nothing.

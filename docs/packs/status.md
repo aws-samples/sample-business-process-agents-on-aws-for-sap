@@ -38,9 +38,9 @@ before they reach the composer, such as an author without the grant, or any edit
 development. Such a refusal goes back to the caller but is not recorded. Those routes may not
 write to the registry bucket. Only the composer writes there.
 
-## Console view
+## App view
 
-The console shows the short form from `GET /packs/status`: the active version on the packs index,
+The Business Operations app shows the short form from `GET /packs/status`: the active version on the packs index,
 and the version and the last refused write on each pack's Overview.
 
 ## Versions
@@ -55,7 +55,7 @@ first, a page at a time. Anyone who may see the pack may call it. For each versi
 - how it became active here, from the same audit records as the status line.
 
 A version made from a remote MCP (Model Context Protocol) client has `door` (`via: people-gateway`,
-the client, the person). `door` is `null` for a version made in the console or imported
+the client, the person). `door` is `null` for a version made in the app or imported
 ([People Gateway](../security.md#people-gateway)). `GET /packs/{pack_id}/versions/{version}`
 returns one version's whole content as sealed. Both routes only read what the composer stored.
 `ops bundle export` and `rollback` are still the ways to move a version.

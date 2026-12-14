@@ -15,20 +15,16 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import aws_cdk as cdk
+import bo_sap_helper
 import boto3
 import pytest
-from aws_cdk.assertions import Template
 from botocore.exceptions import ClientError
-
-from infra_utils.platform_config import load_platform_config
-from infra_utils.use_case_context import UseCaseContext
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
 sys.path.insert(0, str(UC))
 
-from business_operations import config as uc_config
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 from business_operations import names
 
 REGISTRY = {
@@ -166,30 +162,7 @@ def test_the_evidence_records_the_loaded_sops_key_and_version(tool):
 
 
 def test_the_target_is_in_the_main_stack_with_a_read_scoped_permit():
-    spec = importlib.util.spec_from_file_location("bo_stack_sops", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    platform = load_platform_config(
-        REPO
-        / "use-cases"
-        / "business-operations"
-        / "fixtures"
-        / "contract"
-        / "business-operations.yaml"
-    )
-    ctx = UseCaseContext(
-        project="p",
-        environment="dev",
-        platform=platform,
-    )
-    stack = mod.BusinessOperationsStack(
-        cdk.App(),
-        "p-dev-uc-business-operations",
-        ctx=ctx,
-        config=uc_config.load({}),
-        env=cdk.Environment(account="111111111111", region="us-east-1"),
-    )
-    resources = Template.from_stack(stack).to_json()["Resources"]
+    resources = bo_sap_helper.template()["Resources"]
     targets = [
         r["Properties"]
         for r in resources.values()
@@ -209,5 +182,5 @@ def test_the_target_is_in_the_main_stack_with_a_read_scoped_permit():
     assert "uc-business-operations/read" in json.dumps(permit)
     # The created packs and the shipped ones name the tool on the target that serves it.
     assert action in names.created_pack_tools()
-    finance = json.loads((UC / "packs" / "finance_ops" / "pack.json").read_text())
+    finance = json.loads((FIXTURE_PACKS / "finance_ops" / "pack.json").read_text())
     assert action in finance["gateway_tools"]

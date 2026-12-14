@@ -17,15 +17,10 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-import aws_cdk as cdk
 import bo_sap_helper
 import boto3
 import pytest
-from aws_cdk.assertions import Template
 from botocore.exceptions import ClientError
-
-from infra_utils.platform_config import load_platform_config
-from infra_utils.use_case_context import UseCaseContext
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
@@ -35,6 +30,7 @@ for p in (str(UC), str(LAYER)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 from business_operations import config as uc_config
 from business_operations import packs as uc_packs
 from business_operations import validate_packs
@@ -45,10 +41,7 @@ AUTHORS = "business-operations-authors"
 
 
 def _case_tools() -> list[dict]:
-    spec = importlib.util.spec_from_file_location("bo_stack_packs", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.TOOLS
+    return bo_sap_helper.stack_module().TOOLS
 
 
 def _known(settings: dict | None = None) -> set[str]:
@@ -112,7 +105,7 @@ def test_a_pack_naming_an_unconfigured_sap_system_warns_but_synthesizes():
 @pytest.fixture
 def tree(tmp_path):
     root = tmp_path / "packs"
-    shutil.copytree(UC / "packs", root, ignore=shutil.ignore_patterns("_seed"))
+    shutil.copytree(FIXTURE_PACKS, root, ignore=shutil.ignore_patterns("_seed"))
     second_pack(root)
     return root
 
@@ -184,6 +177,10 @@ def test_a_precedent_tool_on_a_pack_with_no_supplier_is_refused(tree):
     errors = validate_packs.validate(_known(), tree)
     assert errors and all(SECOND in e for e in errors), errors
     assert "supplier_number" in errors[0]
+    # A pack keyed on another counterparty names it, and is held to producing that.
+    _edit(tree, SECOND, gateway_tools=[tool], precedent_key="customer")
+    errors = validate_packs.validate(_known(), tree)
+    assert errors and "keyed on customer" in errors[0], errors
 
 
 def test_a_sap_writing_pack_must_declare_a_case_document_check(tree):
@@ -198,6 +195,23 @@ def test_a_sap_writing_pack_must_declare_a_case_document_check(tree):
     assert errors and "['InvoiceNumber']" in errors[0], errors
     _edit(tree, "finance_ops", case_document_check=finance["case_document_check"])
     assert validate_packs.validate(_known(), tree) == []
+    # The rule form: finance_ops' map, scoped to the invoice service, is as valid.
+    rule = {"service": "API_SUPPLIERINVOICE_PROCESS_SRV", "params": {}}
+    rule["params"] = finance["case_document_check"]
+    _edit(tree, "finance_ops", case_document_check=[rule])
+    assert validate_packs.validate(_known(), tree) == []
+    _edit(tree, "finance_ops", case_document_check=[{**rule, "params": {"X": "Nope"}}])
+    errors = validate_packs.validate(_known(), tree)
+    assert errors and "['Nope']" in errors[0], errors
+    _edit(tree, "finance_ops", case_document_check=[{**rule, "amount_field": "Amt"}])
+    errors = validate_packs.validate(_known(), tree)
+    assert errors and "declare it once" in errors[0], errors
+    _edit(tree, "finance_ops", case_document_check=[{**rule, "params": {}}])
+    errors = validate_packs.validate(_known(), tree)
+    assert errors and "maps no parameter" in errors[0], errors
+    _edit(tree, "finance_ops", case_document_check=[{"params": {}}])
+    errors = validate_packs.validate(_known(), tree)
+    assert errors and "service is required" in " ".join(errors), errors
 
 
 def _drop(root: Path, pack: str, *keys: str, constant: str | None = None):
@@ -263,22 +277,17 @@ def test_a_sop_citing_an_undeclared_constant_is_refused_at_synth(tree):
     assert "CONTACT_NOBODY" not in errors[0]
 
 
-def test_the_shipped_sops_cite_only_declared_constants():
-    from pack_tiers import undeclared_symbols
-
-    for sop in (UC / "packs").glob("[!_]*/sops/*"):
-        pack = json.loads((sop.parents[1] / "pack.json").read_text())
-        key = f"{sop.parents[1].name}/{sop.name}"
-        assert undeclared_symbols(key, sop.read_text(), pack.get("constants")) is None
-
-
 def test_the_symbol_check_reads_the_pattern_the_agent_substitutes():
     import re
 
     from pack_tiers import SYMBOL_RE
 
-    agent = (UC / "agent" / "utils" / "config_overrides.py").read_text()
-    assert f'_PLACEHOLDER_RE = re.compile(r"{SYMBOL_RE.pattern}")' in agent
+    spec = importlib.util.spec_from_file_location(
+        "bo_config_overrides_symbols", UC / "agent" / "utils" / "config_overrides.py"
+    )
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+    assert agent._PLACEHOLDER_RE.pattern == SYMBOL_RE.pattern
     assert re.compile(SYMBOL_RE.pattern).findall("{{A_1}} {{a}} {{CONTACT_X}}") == [
         "A_1",
         "CONTACT_X",
@@ -933,12 +942,12 @@ def test_a_check_lints_like_a_write_and_writes_nothing(monkeypatch, tree):
         return mod.handler(event, None)
 
     before = len(_versions(aws, SECOND))
-    resp = check("Version 1.0\nThe agent MUST stop.")
+    resp = check("Version 1.0\nThe agent stops.")
     assert resp["statusCode"] == 200, resp
     body = json.loads(resp["body"])
     # A type not mapped yet checks the file a create would write.
     assert body["key"] == key and body["ok"] is False
-    assert any(f.startswith("sections ") for f in body["findings"])
+    assert any("MUST" in f for f in body["findings"])
     # Nothing stored, no version minted, no index job.
     assert ("sops", key) not in aws.objects
     assert len(_versions(aws, SECOND)) == before and not aws.jobs
@@ -1206,23 +1215,7 @@ def test_only_the_import_invoker_and_the_composer_read_the_import_proof():
 
 
 def _stack(fixture="business-operations.yaml") -> dict:
-    spec = importlib.util.spec_from_file_location("bo_stack_packs2", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    platform = load_platform_config(FIXTURES / fixture)
-    production = platform.deployment.mode == "production"
-    ctx = UseCaseContext(
-        project="p", environment="dev", platform=platform, production=production
-    )
-    ctx, config = bo_sap_helper.load(ctx, {})
-    stack = mod.BusinessOperationsStack(
-        cdk.App(),
-        "p-dev-uc-business-operations",
-        ctx=ctx,
-        config=config,
-        env=cdk.Environment(account="111111111111", region="us-east-1"),
-    )
-    return Template.from_stack(stack).to_json()
+    return bo_sap_helper.template(fixture=fixture)
 
 
 @pytest.mark.parametrize(

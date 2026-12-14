@@ -19,7 +19,9 @@ from pathlib import Path
 import pytest
 
 UC = Path(__file__).resolve().parents[1]
-LOCKS = sorted(p.parent for p in UC.glob("*/requirements.in"))
+LOCKS = sorted(
+    p.parent for p in (*UC.glob("*/requirements.in"), *UC.glob("api/*/requirements.in"))
+)
 REQUIREMENT = re.compile(r"^([A-Za-z0-9_.-]+)(\[[^\]]*\])?==\S+")
 
 
@@ -37,7 +39,12 @@ def _pins(text: str) -> dict[str, list[str]]:
 
 
 def test_the_bundled_functions_have_locks():
-    assert {p.name for p in LOCKS} >= {"api_authorizer", "pipeline"}
+    assert {p.name for p in LOCKS} >= {
+        "api_authorizer",
+        "pipeline",
+        "lessons",
+        "agent_knowledge",
+    }
 
 
 @pytest.mark.parametrize("folder", LOCKS, ids=lambda p: p.name)

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Packs and SOPs
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 A pack contains everything for one SAP process. For each kind of exception in it, the business
 process agent follows a written standard operating procedure (SOP), not a prompt alone. After
@@ -24,6 +24,7 @@ packs. The `dev-new-sap-process`, `dev-author-pack` and `owner-author-sop` skill
 | [Pack promotion](packs/promotion.md) | Import order, version chains, import checks, upgrading |
 | [Pack status](packs/status.md) | Every fact `ops pack status` prints, and refusal records |
 | [Gateway tools](packs/gateway-tools.md) | Adding a Gateway tool to this use case |
+| [A second SAP process](#a-second-sap-process) | What the shared code assumes of a pack, and what a new process sets or changes |
 
 ## Pack parts
 
@@ -33,11 +34,11 @@ The [roles](roles.md) page says which group grants each owner's access.
 
 | Part | What it contains | In the files | Owner | Changes |
 |---|---|---|---|---|
-| **Intake** | Which SAP documents become cases, the key that names each case, the fields a case shows, the SAP system and entities the agent reads, and the one document it may write | `source`, `fields`, `case_document_check`, `sap_service`, `sap_system` | SAP functional consultant and AI engineer, with the process owner | When SAP or the process changes |
+| **Intake** | Which SAP documents become cases, the key that names each case, the fields a case shows, the SAP system and entities the agent reads, and the one document it may write | `source`, `fields`, `case_document_check`, `sap_service`, `sap_system`, `precedent_key` | SAP functional consultant and AI engineer, with the process owner | When SAP or the process changes |
 | **Procedures** | The general instructions, the procedures, the rules they cite, and the outcomes a case may close with | `display_name`, `description`, `base_prompt.txt`, `sops/`, `process_type_to_sop`, `shared_sops`, `constants` except the two limits, `dispositions` | Process owner and process analysts | Weekly to monthly |
-| **Controls** | The write limits, who works the cases and who approves, the write guards (checks that read SAP again before a payment write) and the verifier (a second model that must agree before a payment write) | `AUTO_WRITE_LIMIT_USD`, `DUAL_APPROVAL_LIMIT_USD`, `entitlement`, `write_guards`, `verifier`, `write_amount_field`, `write_limit_waiver` | Control owner | Yearly, or after an audit |
-| **Agent configuration** | The model tier, the turn and spend budgets, the effort, and the Gateway tools the agent may call | `model_tier`, `max_turns`, `run_budget`, `model_effort`, `context_editing`, `gateway_tools`, `verifier.model_tier` | AI engineer | When cost is tuned or a tool is added |
-| **Evaluations** | Example cases with the outcome each must reach, and the recipe that seeds an exception in a sandbox SAP system | `evals.json`, `seed` | Process analysts, with the AI engineer | With each procedure change |
+| **Controls** | The write limits and the currency they are in (`USD` when unset; a case in another currency always waits for an approver), who works the cases and who approves, the write guards (checks that read SAP again before a payment write) and the verifier (a second model that must agree before a payment write) | `AUTO_WRITE_LIMIT_USD`, `DUAL_APPROVAL_LIMIT_USD`, `limit_currency`, `entitlement`, `write_guards`, `verifier`, `write_amount_field`, `write_limit_waiver` | Control owner | Yearly, or after an audit |
+| **Agent configuration** | The model tier, the turn and spend budgets, the effort, the temperature (sent only to a model that accepts one), and the Gateway tools the agent may call | `model_tier`, `max_turns`, `run_budget`, `model_effort`, `temperature`, `context_editing`, `gateway_tools`, `verifier.model_tier` | AI engineer | When cost is tuned or a tool is added |
+| **Evaluations** | Example cases with the outcome each must reach, and the recipe that seeds an exception in a sandbox SAP system | `evals.json`, `seed`, `judge.txt` | Process analysts, with the AI engineer | With each procedure change |
 
 Edit rights follow the split between content and structure, not the parts. In Procedures, these
 are content: the procedure text, the general instructions, the name, the description and a
@@ -101,7 +102,7 @@ These are set per deployment, take effect at once, and are not versioned with th
 
 | Setting | Where | Owner |
 |---|---|---|
-| The deployment's contact addresses | Deployment settings in the console (`PUT /deployment/settings`), or `ops.py contacts set` | Operator (`business-operations-admins`) |
+| The deployment's contact addresses | Deployment settings in the Business Operations app (`PUT /deployment/settings`), or `ops.py contacts set` | Operator (`business-operations-admins`) |
 | A pack's own contact addresses, which win over the deployment's | The Contacts card on the pack's Overview (`PUT /packs/{pack_id}/contacts`), or `ops.py contacts set --pack <pack_id>` | The pack's authors |
 | A limit lowered below the pack's | `PUT /packs/{pack_id}/controls` | Operator |
 | Trigger mode, one for the deployment and one for each pack. A case is queued without a person starting it only when both are `auto`. A pack with no trigger mode set is `manual` | `PUT /deployment/trigger-mode`, `PUT /packs/{pack_id}/trigger-mode` for a pack, or `ops.py trigger-mode set [--pack <pack_id>]` | Operator |
@@ -114,7 +115,7 @@ stays `manual`.
 
 ## Pack files
 
-![Concept nesting: the platform holds the use cases and the SAP layer; the SAP exception handling use case holds its packs; the finance_ops pack holds its general instructions and its process types, each mapped to one procedure](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.1/docs/start/concept-nesting.drawio.png)
+![Concept nesting: the platform holds the use cases and the SAP layer; the SAP exception handling use case holds its packs; the finance_ops pack holds its general instructions and its process types, each mapped to one procedure](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.3.0/docs/start/concept-nesting.drawio.png)
 
 What each file contains, and who may change it in development. Content needs the pack's
 `entitlement.author_groups`; structure needs `business-operations-pack-admins`
@@ -130,7 +131,8 @@ packs/finance_ops/
 │                              content (pack author): display_name, description, and rule
 │                              values (these also need the pack's constant_groups)
 ├── base_prompt.txt            content (pack author): the general instructions
-├── evals.json                 evaluations (pack author, in the console): example cases
+├── evals.json                 evaluations (pack author, in the app): example cases
+├── judge.txt                  evaluations: the custom judge's rubric, read at synth
 └── sops/                      content (pack author): the procedure text;
     │                          adding or removing a file is structure (pack admin)
     ├── invoice_matching.txt   triage procedure
@@ -150,18 +152,21 @@ A pack lives in `packs/<pack_id>/`:
 - `base_prompt.txt`: the pack's base prompt, its general instructions.
 - `sops/`: the triage, exception and shared procedures.
 - `evals.json`: the example cases that the evaluation runs check. In development the pack's
-  authors can also change them in the console, one case at a time. Each change is a version
-  ([Evaluation runs](operating/evals.md#results-in-the-console)).
+  authors can also change them in the app, one case at a time. Each change is a version
+  ([Evaluation runs](operating/evals.md#results-in-the-app)).
+- `judge.txt`, optional: the rubric of the pack's custom judge, which `evals-run` adds to the
+  built-in judges for that pack's cases only ([Evaluation runs](operating/evals.md)). It is not
+  part of a bundle: the stack reads it from the checkout at synth, so a change takes a deploy.
 
 ## Changes that need a deploy
 
-After a stack's first deploy, no pack change needs a deploy. Packs change through the console,
+After a stack's first deploy, no pack change needs a deploy. Packs change through the app,
 REST, MCP (Model Context Protocol) or `bundle import`. In development, a deploy also imports any
 checkout pack that changed since the last deploy. The deploy fails if the same pack was also
-edited in the console. Quality and production take a pack only by `bundle import`. For the
+edited in the app. Quality and production take a pack only by `bundle import`. For the
 details, and how to resolve a conflict, see [Pack import at deploy](packs/deploy-import.md).
 
-## Authoring in the console or an MCP client
+## Authoring in the app or an MCP client
 
 Edits happen in development only. Quality and production stacks refuse every pack and procedure
 write over HTTP.
@@ -181,9 +186,13 @@ write over HTTP.
 For the exact rules, and what a created pack may do, see [Edit rights](packs/edit-rights.md).
 For where each value that a procedure cites is kept, see [SOP-cited values](packs/sop-values.md).
 
-![How SOPs reach the agent: authors write to a versioned bucket, and the agent loads or searches them](diagrams/knowledge-flow.png)
+![Procedures on the platform: authors save procedures in the Business Operations app, every version is kept and indexed for search, the invoker hands the agent the case's procedure when the run starts, the agent searches procedures through the Gateway, and optional company documents reach it through the knowledge layer](diagrams/knowledge-flow.drawio.png)
 
-([Animated version](diagrams/knowledge-flow.gif))
+1. A pack author saves a procedure in the app. Every version is kept.
+2. Each saved procedure is indexed for search.
+3. When a run starts, the agent gets the case's procedure whole, with its values filled in.
+4. Mid-run, the agent can search for another procedure, or load one, through the Gateway.
+5. Optional company documents reach the agent through the knowledge layer.
 
 ## Pack rehearsal
 
@@ -202,17 +211,17 @@ the pack works any real case. It is the only way to try out an incomplete pack.
 
 What the code does:
 
-- The console sends `POST /runs` with `rehearse: true`, a `process_type`, a prompt and a session
+- The app sends `POST /runs` with `rehearse: true`, a `process_type`, a prompt and a session
   id, and no case.
 - The route refuses a `case_id` beside `rehearse`. It finds the pack from the process type
   (incomplete packs included). The caller must be in `business-operations-authors` and, when the
   pack sets `author_groups`, in one of them.
 - The runtime adds a note saying that this is a rehearsal. It does not offer any tool that
-  changes data (SAP writes, `update_case_state`, `demo_create_ticket`, `send_notification`).
+  changes data (SAP writes, `update_case_state`, `send_notification`).
 - The run grant includes `rehearsal`, and with it the run checks refuse the same tools.
 - With no case, nothing is written to a case row.
 - The transcript is not stored. It goes only to the run channel (the live stream to the
-  console), which is why the authoring MCP server offers no rehearsal.
+  app), which is why the authoring MCP server offers no rehearsal.
 
 ## Promotion between stacks
 
@@ -265,8 +274,72 @@ one per line. The command only reads.
 finance_ops: v4 from import 2026-11-10T09:30 by arn:aws:sts::111111111111:assumed-role/Deployer/ana (CHG0042); routes price_variance, qty_variance; checkout matches; search current; trigger mode auto (deployment manual); no refusals
 ```
 
-For what each fact means, see [Pack status](packs/status.md). The console shows the version on
+For what each fact means, see [Pack status](packs/status.md). The app shows the version on
 the packs index, and the version and last refusal on each pack's Overview.
+
+## A second SAP process
+
+`finance_ops` (Accounts Payable on the S/4HANA supplier invoice service) is the one shipped pack.
+The shared code reads every pack the same way, and a new process sets the keys below to its own
+documents. The `dev-new-sap-process` skill walks through it.
+
+- **General instructions.** `packs/_platform_prompt.txt` is the mechanics every pack reads
+  (tools, OData literals, the ticket protocol) and names no pack's entities; a test holds it to
+  that. A process's service names, its entity-name pitfalls, its function imports and what a
+  Deny means on its tickets go in its own `base_prompt.txt`, as `finance_ops`' do.
+- **Gateway tool names.** `gateway_tools` lists full Gateway names, `sap-<system>___<tool>` for an
+  SAP tool, and nothing derives them from `sap_system`: the agent's allowlist, the registry, the
+  bundle's tool list, the run grant, the synth's check of the systems packs name and
+  `validate_packs.py` all read the names as written. A pack on another SAP system writes that
+  system's target into its tool names and sets `sap_system` to the same key. `finance_ops` names
+  `sap-s4___…`, which is why the quickstart keeps the system key `s4`; a deployment that names its
+  system otherwise edits `finance_ops`' `gateway_tools` too (the synth warns `pack-sap-system`).
+- **The document a write may touch** (`case_document_check`). As a map it covers every SAP write,
+  which suits a pack that writes one document, as `finance_ops` does. A pack that writes several
+  documents declares a list of rules instead, one per service, each with its own `params` and,
+  when only some entity sets or functions are the case's document, its `entities`. For a pack
+  whose `source.key` names both documents:
+
+  ```json
+  "case_document_check": [
+    {"service": "API_SUPPLIERINVOICE_PROCESS_SRV", "entities": ["Release", "Post", "Cancel"],
+     "params": {"SupplierInvoice": "SupplierInvoice", "FiscalYear": "FiscalYear"}},
+    {"service": "API_PURCHASEORDER_PROCESS_SRV", "entities": ["A_PurchaseOrder"],
+     "params": {"PurchaseOrder": "purchase_order"}, "amount_field": "NetAmount"}
+  ]
+  ```
+
+  The run checks refuse a write that no rule covers. `service` is compared with the call's
+  `service_name` exactly. Every `params` value must be a `source.key` field.
+- **The amount a write posts.** `write_amount_field` holds that field on every create and update.
+  A pack with rules may name it per rule instead, as `amount_field`, for the writes that rule
+  covers; it declares one or the other.
+- **Precedent** (`precedent_key`). `get_precedent` and `check_vendor_risk` read rows keyed on a
+  counterparty the case shares with comparable cases, the case attribute `precedent_key` names.
+  Unset, it is `supplier_number`. Both tools still take the value in their `supplier_number`
+  argument, and the tables keep that column name, so the pack's base prompt says which case
+  attribute to pass.
+- **Write guards** (`write_guards`). The four guards are a closed list, and all four check one
+  service: they read the supplier invoice, its purchase order and its goods receipt, before any
+  write to `API_SUPPLIERINVOICE_PROCESS_SRV` except `Cancel` (`agent/utils/write_guards.py`,
+  `releasing_invoice`). On that service, while the case's pack declares a guard or a verifier, a
+  write that is neither a function import nor an `odata_update` is refused as
+  `unguardable_write`, because it names no existing invoice to check. Writes to any other service
+  pass the guards unchecked, so a pack on another service declares `write_guards: []`. A fork
+  that needs a guard for its own process changes three places, and their tests in
+  `agent/tests/test_write_guards.py`:
+  1. `agent/utils/guard_rules.py`: the guard's name in `GUARDS`, and the constants it reads in
+     `GUARD_SYMBOLS`;
+  2. `agent/utils/write_guards.py`: the check itself, and which writes it gates;
+  3. `packs/pack.schema.json`: the name in the `write_guards` enum.
+- **The custom judge** (`judge.txt`). Without one, the pack's cases are scored by the built-in
+  judges alone. The rubric names the pack's constants in capitals and holds none of their values.
+- **Seed data** (`seed`). `finance_ops`' `seed.steps` post a purchase order, a goods receipt and a
+  blocked invoice on the S/4HANA Fully-Activated Appliance's sample data: supplier `USSU-VSF04`,
+  material `MZ-RM-R300-01`, company code and plant `1710`, cost center `17100100` and storage
+  location `171A`. Another system, or another process, replaces them with its own sandbox's
+  master data; an ECC system or a customer's configuration rejects them.
+- **Rule values** are bounded by the end of their name ([SOP-cited values](packs/sop-values.md#bounds)).
 
 ## Gateway tools
 

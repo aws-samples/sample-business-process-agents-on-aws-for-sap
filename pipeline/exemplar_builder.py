@@ -1,65 +1,70 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 """
-Exemplar Builder — generates condensed resolution examples from successful cases.
+Exemplar Builder — records how recent successful cases of each process type ran.
 
 Runs daily via EventBridge. For each process_type with completed cases:
   1. Queries DDB status-index for status=complete cases from last 30 days
   2. Ranks them (`_pick_best`): rated-down cases out, then net rating, trace length, recency
   3. Picks the top N
-  4. Uses Amazon Bedrock to condense agent traces into clean step sequences
-  5. Writes {pack_id}/{process_type}_exemplars.md to EXEMPLAR_BUCKET, which no
-     knowledge base ingests — see exemplar_s3_key
+  4. Reads each one's structure off its traces, with no model call (`_example`): the
+     ordered tool names, the disposition, the SOP version, the segment count
+  5. Writes that as JSON (`exemplars.document`) to {pack_id}/{process_type}_exemplars.md
+     in EXEMPLAR_BUCKET, which no knowledge base ingests — see exemplar_s3_key
+  6. Writes the build's manifest, builds/<build time>.json in the same bucket: per
+     process type, the picked case ids, their scores and the rating ids each counted
 
-Ratings are per rater (`ratings.<sub>` on the case, written by `PUT /cases/{id}/rating`);
-a case's score is its positive raters minus its negative ones. A case scored below zero
-is never an exemplar, and its precedent row carries the negative score so `get_precedent`
-drops it too.
+No text a run read or wrote reaches the document: not a tool result, not a thought.
+The skill router appends it to later runs' system prompts, fenced as data. A model used
+to condense the first 200 characters of each tool result and thought into it, so a
+field planted in SAP or a person's reply could become an instruction there.
+
+Ratings are per rater (`ratings.<sub>` on the case, written by `PUT /cases/{id}/rating`,
+each entry naming its event in `RatingEvents`). A case's score is its positive raters
+minus its negative ones, counting only `rating_events.eligible_ratings`: a rater who held
+a role in the pack when they rated, and who did not start, approve or answer a run on the
+case. A case scored below zero is never an exemplar, and its precedent row carries the
+negative score and the rating ids behind it, so `get_precedent` drops it too.
 
 The skill router loads these at agent start time — zero runtime cost.
 
 With agent knowledge on, the same pass writes the Aurora rows `get_precedent` reads: a
-precedent per completed case, and a lesson per comment a pack author left on a
-thumbs-down (`lessons_from_ratings`).
+precedent per completed case. Lessons are not the builder's: an author's thumbs-down
+comment is proposed by the rating route and read from the lessons Memory once a second
+author approves it (`api/layer/python/lesson_queue.py`).
 
-Everything above is pack-agnostic: a trace is a trace. The one AP-specific part
-is the precedent table, which keys on a supplier — see _has_precedent_key.
+Everything above is pack-agnostic: a trace is a trace. The precedent table keys on
+each pack's counterparty, its `precedent_key` — see _has_precedent_key.
 """
 
 import json
 import logging
 import os
+import re
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import boto3
+import exemplars
+import rating_events
 import registry
 from boto3.dynamodb.conditions import Key
 from ddb_paginate import paginate
 
 # The precedent reader (`get_precedent`) keys on this same function; a copy here that
 # drifted would silently return no precedents. Bundled beside this file at synth.
-from queries import (
-    CASE_LESSON_INSERT_SQL,
-    CASE_LESSONS_DELETE_SQL,
-    amount_band,
-    execute,
-)
+from queries import amount_band, execute
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 dynamodb = boto3.resource("dynamodb")
 s3 = boto3.client("s3")
-bedrock = boto3.client(
-    "bedrock-runtime", region_name=os.environ.get("AWS_REGION", "us-east-1")
-)
 
 TABLE_NAME = os.environ["CASES_TABLE"]
 # Not the SOP bucket: everything there is ingested by the SOPs knowledge base, and
-# these condensed traces must never come back as `search_sap_sops` results.
+# these machine-written records must never come back as `search_sap_sops` results.
 EXEMPLAR_BUCKET = os.environ["EXEMPLAR_BUCKET"]
-MODEL_ID = os.environ["MODEL_ID"]
 MAX_EXEMPLARS = 3
 LOOKBACK_DAYS = 30
 
@@ -72,26 +77,19 @@ AGENT_KNOWLEDGE_PARAMETER_PREFIX = os.environ.get(
 PRECEDENT_UPSERT = """
 INSERT INTO agent_knowledge.precedent
   (case_id, process_type, supplier_number, amount_band, disposition,
-   tool_sequence, sop_version, user_rating, resolved_at)
+   tool_sequence, sop_version, user_rating, rating_ids, resolved_at)
 VALUES
   (:case_id, :process_type, :supplier_number, :amount_band, :disposition,
    CAST(:tool_sequence AS jsonb), :sop_version, :user_rating,
-   CAST(:resolved_at AS timestamptz))
+   CAST(:rating_ids AS jsonb), CAST(:resolved_at AS timestamptz))
 ON CONFLICT (case_id) DO UPDATE SET
   disposition   = EXCLUDED.disposition,
   tool_sequence = EXCLUDED.tool_sequence,
   sop_version   = EXCLUDED.sop_version,
   user_rating   = EXCLUDED.user_rating,
+  rating_ids    = EXCLUDED.rating_ids,
   resolved_at   = EXCLUDED.resolved_at
 """
-
-CONDENSE_PROMPT = """Condense this agent trace into a numbered step sequence.
-Each step should be ONE line: the tool/action name and what it accomplished.
-Strip PO numbers, dollar amounts, and timestamps — keep only the pattern.
-Output ONLY the numbered steps, nothing else.
-
-Agent trace:
-{history}"""
 
 
 def _process_type_pack_map() -> dict[str, str]:
@@ -112,7 +110,7 @@ def exemplar_s3_key(process_type: str) -> str | None:
 def _query_successful_cases() -> list[dict]:
     """Query all completed cases from the last N days."""
     table = dynamodb.Table(TABLE_NAME)
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)).isoformat()
+    cutoff = (datetime.now(UTC) - timedelta(days=LOOKBACK_DAYS)).isoformat()
 
     # Every page: a filtered query pages on what it *scanned*, so a lookback window
     # with more than 1 MB of completed cases behind it returns a short first page and
@@ -138,12 +136,21 @@ def _group_by_process_type(cases: list[dict]) -> dict[str, list[dict]]:
 
 
 def rating_score(case: dict) -> int:
-    """Positive raters minus negative raters; 0 for an unrated case."""
-    ratings = case.get("ratings") or {}
+    """Positive raters minus negative raters, eligible ones only; 0 for an unrated case."""
     return sum(
-        {"positive": 1, "negative": -1}.get((r or {}).get("rating"), 0)
-        for r in ratings.values()
+        {"positive": 1, "negative": -1}.get(r.get("rating"), 0)
+        for r in rating_events.eligible_ratings(case).values()
     )
+
+
+def rating_ids(case: dict) -> list[str]:
+    """The rating events `rating_score` counted. An entry from before rating history that
+    `ratings-migrate` has not converted counts with no id."""
+    return [
+        str(r["rating_id"])
+        for r in rating_events.eligible_ratings(case).values()
+        if r.get("rating_id")
+    ]
 
 
 def _segments(case: dict) -> int:
@@ -262,18 +269,24 @@ def _agent_knowledge_enabled() -> bool:
     return bool(_agent_knowledge_target())
 
 
-def _has_precedent_key(case: dict) -> bool:
+def precedent_key(process_type: str) -> str:
+    """The case attribute the owning pack keys precedent on (`precedent_key`)."""
+    pack_id = _process_type_pack_map().get(process_type)
+    pack = (registry.packs().get(pack_id) or {}).get("pack") or {}
+    return pack.get("precedent_key") or "supplier_number"
+
+
+def _has_precedent_key(case: dict, key: str) -> bool:
     """Whether this case can be recorded as a precedent at all.
 
-    The precedent table is AP's, not the platform's: both of its read paths
-    (`get_precedent` and `check_vendor_risk` in agent_knowledge/queries.py) key on
-    `supplier_number`, and only a pack whose `field_map` produces one can fill it.
-    A row written with an empty supplier would be matched by every later lookup for
-    an empty supplier, so a pack that has no supplier records nothing here — it
-    simply does not list those tools in its `gateway_tools`. Generalising the table
-    would mean inventing a supplier for packs that have no such concept.
+    Both of the precedent table's read paths (`get_precedent` and `check_vendor_risk`
+    in agent_knowledge/queries.py) key on the column `supplier_number`, which holds
+    the case attribute the pack's `precedent_key` names, and only a pack whose
+    `field_map` produces it can fill it. A row written with an empty key would be
+    matched by every later lookup for an empty one, so a pack whose case lacks it
+    records nothing here — or does not list those tools in its `gateway_tools`.
     """
-    return bool(str(_attribute(case, "supplier_number") or "").strip())
+    return bool(str(_attribute(case, key) or "").strip())
 
 
 def _write_precedent(case: dict, process_type: str) -> None:
@@ -286,7 +299,7 @@ def _write_precedent(case: dict, process_type: str) -> None:
     params = {
         "case_id": str(case.get("case_id") or ""),
         "process_type": process_type,
-        "supplier_number": str(_attribute(case, "supplier_number") or ""),
+        "supplier_number": str(_attribute(case, precedent_key(process_type)) or ""),
         "amount_band": amount_band(_attribute(case, "amount")),
         "disposition": recorded or disposition_from_traces(traces),
         "tool_sequence": json.dumps(tool_sequence_from_traces(traces)),
@@ -305,120 +318,61 @@ def _write_precedent(case: dict, process_type: str) -> None:
         parameters=[
             *({"name": k, "value": {"stringValue": v}} for k, v in params.items()),
             {"name": "user_rating", "value": {"longValue": rating_score(case)}},
+            {
+                "name": "rating_ids",
+                "value": {"stringValue": json.dumps(rating_ids(case))},
+            },
         ],
     )
 
 
-def lessons_from_ratings(case: dict) -> list[dict[str, str]]:
-    """The lessons one case teaches: each pack author's comment on their thumbs-down.
+# `disposition_from_traces` reads `op` off the evidence, which sets only these.
+_TRACE_DISPOSITION = re.compile(
+    r"^(create|update|function_import)(:[A-Za-z0-9_]{1,64})?$|^no_sap_write$"
+)
+UNRECORDED = "unrecorded"
 
-    Only a rater the rating route marked `author` counts. A lesson is text every later
-    run for this supplier reads, so it takes the groups that may write a SOP, not just
-    the right to see the case. A positive rating's comment is praise, not a lesson.
+
+def _pack_dispositions(process_type: str) -> list[str]:
+    """The labels the owning pack declares; update_case_state refuses any other."""
+    pack_id = _process_type_pack_map().get(process_type)
+    pack = (registry.packs().get(pack_id) or {}).get("pack") or {}
+    declared = pack.get("dispositions")
+    return (
+        [d for d in declared if isinstance(d, str)]
+        if isinstance(declared, list)
+        else []
+    )
+
+
+def _disposition(case: dict, declared: list[str]) -> str:
+    """The case's recorded label if its pack declares it, else what the trace shows the
+    run did to SAP if that is one of the known shapes, else `UNRECORDED`.
+
+    A pack with no `dispositions` accepts any label, so its recorded one is free text
+    and is not used. The trace's entity is a SAP name the model passed, so it is held
+    to an identifier.
     """
-    return [
-        {"lesson": r["comment"].strip(), "authored_by": str(r.get("name") or sub)}
-        for sub, r in sorted((case.get("ratings") or {}).items())
-        if (r or {}).get("rating") == "negative"
-        and r.get("author") is True
-        and isinstance(r.get("comment"), str)
-        and r["comment"].strip()
-    ]
+    recorded = "_".join(str(case.get("disposition") or "").lower().split())
+    if recorded in declared:
+        return recorded
+    derived = disposition_from_traces(case.get("agent_traces", []))
+    return derived if _TRACE_DISPOSITION.match(derived) else UNRECORDED
 
 
-def _write_lessons(cases: list[dict], process_type: str) -> int:
-    """Replace these cases' lessons with what their ratings say now. Raises.
-
-    Delete first, so a thumbs-down withdrawn, or its comment cleared, stops teaching
-    at the next build, the way a rated-down exemplar is removed.
-    """
-    rds_data = boto3.client("rds-data")
-    target = _agent_knowledge_target()
-
-    def run(sql: str, params: dict[str, str]) -> None:
-        execute(
-            rds_data,
-            resourceArn=target["cluster"],
-            secretArn=target["secret"],
-            database=target["database"],
-            sql=sql,
-            parameters=[
-                {"name": k, "value": {"stringValue": v}} for k, v in params.items()
-            ],
-        )
-
-    run(
-        CASE_LESSONS_DELETE_SQL,
-        {"case_ids": json.dumps([str(c.get("case_id") or "") for c in cases])},
-    )
-    written = 0
-    for case in cases:
-        for lesson in lessons_from_ratings(case):
-            run(
-                CASE_LESSON_INSERT_SQL,
-                {
-                    "process_type": process_type,
-                    # Scoped to the supplier: one reviewer's note on one vendor's case
-                    # is not a rule for every case of the process type.
-                    "scope_vendor": str(_attribute(case, "supplier_number")).strip(),
-                    "case_id": str(case.get("case_id") or ""),
-                    **lesson,
-                },
-            )
-            written += 1
-    return written
-
-
-def _condense_trace(traces: list[dict]) -> str:
-    """Use Amazon Bedrock to condense agent traces into clean steps."""
-    lines = []
-    for trace in traces:
-        for seg in trace.get("segments", []):
-            if seg.get("type") == "tool" and seg.get("tool_name"):
-                result_preview = (seg.get("tool_result") or "")[:200]
-                lines.append(f"- {seg['tool_name']}: {result_preview}")
-            elif seg.get("type") == "text" and seg.get("content"):
-                lines.append(f"- thought: {seg['content'][:200]}")
-
-    history_text = "\n".join(lines)
-
-    resp = bedrock.invoke_model(
-        modelId=MODEL_ID,
-        contentType="application/json",
-        accept="application/json",
-        body=json.dumps(
-            {
-                "anthropic_version": "bedrock-2023-05-31",
-                # No `temperature` (Sonnet 5.5 rejects it) and no `thinking`:
-                # Sonnet 5.5 returns a 400 on `{"type": "disabled"}`, so the call
-                # runs the model's default adaptive thinking. Thinking tokens count
-                # against max_tokens, so the ceiling is set well above the short
-                # step list wanted; at 500, thinking could crowd the list out.
-                "max_tokens": 4000,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": CONDENSE_PROMPT.format(history=history_text),
-                    }
-                ],
-            }
-        ),
-    )
-    result = json.loads(resp["body"].read())
-    # A thinking block can precede the text, so content[0] is not always it.
-    return next(b["text"] for b in result["content"] if b.get("type") == "text").strip()
-
-
-def _build_exemplar_doc(process_type: str, condensed: list[str]) -> str:
-    """Build the exemplar markdown document."""
-    lines = [f"## Recent Successful Resolutions: {process_type}\n"]
-    for i, steps in enumerate(condensed, 1):
-        lines.append(f"### Example {i}\n{steps}\n")
-    lines.append(
-        f"_Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d')} "
-        f"from {len(condensed)} successful case(s)._\n"
-    )
-    return "\n".join(lines)
+def _example(case: dict, declared: list[str]) -> dict:
+    """One case as the exemplar document holds it: structure only, deterministic."""
+    traces = case.get("agent_traces", [])
+    version = sop_version_from_traces(traces)
+    return {
+        "case_id": str(case.get("case_id") or ""),
+        "tools": exemplars.tool_names(tool_sequence_from_traces(traces)),
+        "disposition": _disposition(case, declared),
+        "sop_version": version
+        if exemplars.SOP_VERSION.match(version)
+        else "unversioned",
+        "segments": _segments(case),
+    }
 
 
 def handler(event: dict, context: object) -> dict:
@@ -436,26 +390,38 @@ def handler(event: dict, context: object) -> dict:
     generated = []
     failures: list[str] = []
     picked: dict[str, list[str]] = {}
+    built = datetime.now(UTC)
+    manifest_key = f"builds/{built.strftime('%Y%m%dT%H%M%SZ')}.json"
+    manifest: dict[str, list[dict]] = {}
 
     for process_type, pt_cases in grouped.items():
         best = _pick_best(pt_cases, MAX_EXEMPLARS)
         picked[process_type] = [str(c.get("case_id")) for c in best]
+        manifest[process_type] = [
+            {
+                "case_id": str(c.get("case_id")),
+                "score": rating_score(c),
+                "rating_ids": rating_ids(c),
+            }
+            for c in best
+        ]
         scores = [(c.get("case_id"), rating_score(c), _segments(c)) for c in best]
         logger.info(
             f"{process_type}: {len(pt_cases)} candidates, picked {len(best)} "
             f"(case, rating, segments) — {scores}"
         )
 
-        # The precedent store supersedes the condensed exemplar where it applies,
-        # which is why this branch ends in `continue`. It only applies to a pack that
-        # has a supplier — see _has_precedent_key — so a pack with none falls through
-        # to the exemplar path rather than producing nothing at all.
+        # The precedent store supersedes the exemplar where it applies,
+        # which is why this branch ends in `continue`. It only applies to a pack
+        # whose cases carry its precedent key — see _has_precedent_key — so one with
+        # none falls through to the exemplar path rather than producing nothing at all.
         if _agent_knowledge_enabled():
             # Every candidate, not just `best`: a row is the only place a later
             # thumbs-down reaches `get_precedent`, which ranks and filters by rating.
             # ponytail: one Data API call per case in the window; batch_execute_statement
             # if the window grows past a few hundred cases.
-            eligible = [c for c in pt_cases if _has_precedent_key(c)]
+            key = precedent_key(process_type)
+            eligible = [c for c in pt_cases if _has_precedent_key(c, key)]
             if eligible:
                 written = 0
                 for case in eligible:
@@ -472,55 +438,65 @@ def handler(event: dict, context: object) -> dict:
                 logger.info(
                     f"{process_type}: wrote {written} of {len(eligible)} precedent row(s)"
                 )
-                try:
-                    lessons = _write_lessons(eligible, process_type)
-                    logger.info(f"{process_type}: wrote {lessons} lesson(s)")
-                except Exception as e:  # noqa: BLE001 - the precedents above still stand
-                    logger.warning(f"Lesson write failed for {process_type}: {e}")
-                    failures.append(f"{process_type} lessons: {type(e).__name__}: {e}")
                 if written:
                     generated.append(process_type)
                 continue
             logger.info(
                 f"{process_type}: no case carries a supplier, so the precedent table "
-                f"has no key for this pack — condensing an exemplar instead"
+                f"has no key for this pack — writing an exemplar instead"
             )
 
+        key = exemplar_s3_key(process_type)
+        if not key:
+            logger.warning(
+                f"No skill owns process_type {process_type!r} — skipping "
+                f"exemplar write; nothing would ever read it back"
+            )
+            continue
         if not best:
             # Every candidate was rated down: yesterday's document may still teach one.
-            key = exemplar_s3_key(process_type)
-            if key:
-                s3.delete_object(Bucket=EXEMPLAR_BUCKET, Key=key)
-                logger.info(f"{process_type}: every case rated down; removed {key}")
+            s3.delete_object(Bucket=EXEMPLAR_BUCKET, Key=key)
+            logger.info(f"{process_type}: every case rated down; removed {key}")
             continue
-
-        condensed = []
+        declared = _pack_dispositions(process_type)
+        examples = []
         for case in best:
-            try:
-                steps = _condense_trace(case["agent_traces"])
-                condensed.append(steps)
-            except Exception as e:  # noqa: BLE001 - one case's attrition, counted below
-                logger.warning(f"Failed to condense case {case.get('case_id')}: {e}")
-                failures.append(f"{process_type} condense: {type(e).__name__}: {e}")
-
-        if condensed:
-            key = exemplar_s3_key(process_type)
-            if not key:
-                logger.warning(
-                    f"No skill owns process_type {process_type!r} — skipping "
-                    f"exemplar write; nothing would ever read it back"
+            example = _example(case, declared)
+            if exemplars.valid(example):
+                examples.append(example)
+            else:
+                failures.append(
+                    f"{process_type}: case id {example['case_id']!r} unusable"
                 )
-                continue
-            doc = _build_exemplar_doc(process_type, condensed)
-            s3.put_object(Bucket=EXEMPLAR_BUCKET, Key=key, Body=doc.encode())
+        if examples:
+            today = datetime.now(UTC).strftime("%Y-%m-%d")
+            doc = exemplars.document(process_type, examples, today, manifest_key)
+            s3.put_object(
+                Bucket=EXEMPLAR_BUCKET,
+                Key=key,
+                Body=doc.encode(),
+                ContentType="application/json",
+            )
             logger.info(f"Wrote {key} to {EXEMPLAR_BUCKET}")
             generated.append(process_type)
+
+    # Which ratings this build counted, whatever it went on to write: the record a
+    # later reader of an exemplar or a precedent follows back to the ratings.
+    s3.put_object(
+        Bucket=EXEMPLAR_BUCKET,
+        Key=manifest_key,
+        Body=json.dumps(
+            {"generated": built.isoformat(), "process_types": manifest}, indent=1
+        ).encode(),
+        ContentType="application/json",
+    )
+    logger.info(f"Wrote {manifest_key} to {EXEMPLAR_BUCKET}")
 
     # A run that found candidates and produced nothing is a failure, and until now it
     # returned `{"status": "ok", "generated": []}` — a scheduled invocation, so nobody
     # reads that value and every per-case `except` had already downgraded the cause to a
-    # warning. The builder was denied `bedrock:InvokeModel` for months and reported
-    # success on every run. Raising is the whole signal: `exemplar-builder` Errors is on
+    # warning. The builder, which then called a model, was denied it for months and
+    # reported success on every run. Raising is the whole signal: `exemplar-builder` Errors is on
     # the dashboard's Lambda Errors graph and inside the `-lambda-errors` alarm summed
     # across the four pipeline functions, so this needs no alarm of its own. The schedule
     # retries twice before giving up — which is also that alarm's threshold arithmetic:
@@ -543,4 +519,9 @@ def handler(event: dict, context: object) -> dict:
             f"{'; '.join(failures)}"
         )
 
-    return {"status": "ok", "generated": generated, "picked": picked}
+    return {
+        "status": "ok",
+        "generated": generated,
+        "picked": picked,
+        "manifest": manifest_key,
+    }

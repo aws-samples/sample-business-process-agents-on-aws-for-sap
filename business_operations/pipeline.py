@@ -41,7 +41,6 @@ from business_operations import ASSET_EXCLUDE, names
 from business_operations.api import Api
 from business_operations.config import BusinessOperationsConfig
 from business_operations.data import Data
-from business_operations.runtime import model_ids
 from infra_utils.use_case_context import UseCaseContext
 from sap_kit.functions import uc_function
 
@@ -159,15 +158,14 @@ def create(
     # policy refuses every other sender, whatever IAM grants elsewhere in the account.
     senders: list[str] = []
 
-    # The console's enqueue and reply routes and the ticket decisions queue too.
-    for key in ("cases", "tickets"):
+    # The app's enqueue and reply routes.
+    for key in ("cases",):
         fn = api.functions.get(key)
         if fn:
             fn.add_environment("AGENT_QUEUE_URL", queue.queue_url)
             queue.grant_send_messages(fn)
             data.grant_key(fn, ("sqs",))
             senders.append(fn.role.role_arn)
-    api.functions["trigger_mode"].add_environment("AUTONOMOUS_CAPABLE", "true")
 
     common = {
         "CASES_TABLE": data.cases.table_name,
@@ -340,28 +338,15 @@ def create(
     producer(rerun, reads_mode=False)
     functions["operator_rerun"] = rerun
 
-    # ── Exemplar builder ──
-    model = _exemplar_model(ctx, config)
+    # ── Exemplar builder: reads structure off traces, so it calls no model ──
     exemplar = function(
         "ExemplarBuilder", "exemplar_builder.handler", 300, memory_size=512
     )
     exemplar.add_environment("EXEMPLAR_BUCKET", data.exemplars.bucket_name)
-    exemplar.add_environment("MODEL_ID", model)
     exemplar.add_environment("AGENT_KNOWLEDGE_PARAMETER_PREFIX", f"{own}/")
     data.grant(exemplar, data.cases, data.registry)
     data.exemplars.grant_write(exemplar)
     data.grant_key(exemplar)
-    foundation = model.split(".", 1)[1] if model.split(".", 1)[0] in _GEO else model
-    exemplar.add_to_role_policy(
-        iam.PolicyStatement(
-            actions=["bedrock:InvokeModel"],
-            resources=[
-                # A cross-Region profile routes to the model in whichever Region it picks.
-                f"arn:{stack.partition}:bedrock:*::foundation-model/{foundation}",
-                f"arn:{stack.partition}:bedrock:*:{stack.account}:inference-profile/{model}",
-            ],
-        )
-    )
     exemplar.add_to_role_policy(
         iam.PolicyStatement(
             actions=["ssm:GetParameter"],
@@ -390,16 +375,6 @@ def create(
     for key, fn in functions.items():
         _out(stack, own, f"{key.replace('_', '-')}-function", fn.function_name)
     return functions, queue, dlq
-
-
-_GEO = {"us", "eu", "apac", "global", "jp", "au", "ca", "us-gov"}
-
-
-def _exemplar_model(ctx: UseCaseContext, config: BusinessOperationsConfig) -> str:
-    """The cheaper tier: condensing a trace into steps needs no more. No pack names
-    this model, so where the deployment serves no haiku tier the sonnet one does it."""
-    tiers = model_ids(ctx, config)
-    return tiers.get("haiku", tiers["sonnet"])
 
 
 def _out(stack: cdk.Stack, own: str, key: str, value: str) -> None:

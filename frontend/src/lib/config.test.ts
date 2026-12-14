@@ -21,22 +21,13 @@ describe("getConfig", () => {
   it("fetches aws-exports.json and strips the API's trailing slash", async () => {
     stubExports({
       apiUrl: "https://api.test/",
-      ticketingEnabled: true,
       adminsGroup: "business-operations-admins",
     })
     const { getConfig } = await import("@/lib/config")
     const cfg = await getConfig()
     expect(fetch).toHaveBeenCalledWith("/aws-exports.json")
     expect(cfg.apiUrl).toBe("https://api.test")
-    expect(cfg.ticketingEnabled).toBe(true)
     expect(cfg.adminsGroup).toBe("business-operations-admins")
-  })
-
-  it("reads ticketing as off when the flag is absent", async () => {
-    stubExports({ apiUrl: "https://api.test/" })
-    const { getConfig } = await import("@/lib/config")
-    const cfg = await getConfig()
-    expect(cfg.ticketingEnabled).toBe(false)
   })
 
   it("caches the result — fetch is called only once across calls", async () => {

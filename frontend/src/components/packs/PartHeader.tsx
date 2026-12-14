@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ReactNode } from "react"
-import { Badge } from "@/components/ui/badge"
+import { Badge } from "@sap-kit/app/ui/badge"
 import { editScope, mayEditPart, PART_OWNER, type PartTab } from "@/lib/packParts"
 import type { UseCasePack } from "@/lib/registry"
 

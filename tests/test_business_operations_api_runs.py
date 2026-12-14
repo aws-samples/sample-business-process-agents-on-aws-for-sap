@@ -24,7 +24,7 @@ from test_business_operations_api import CONSOLE, UC, USERS, _event
 
 CASE = derive_case_id("ap", "ap", {"SupplierInvoice": "5100001976"})
 ORIGIN = "https://app.test"
-BROWSER_SESSION = "browser-session-0000000000000000x"
+BROWSER_SESSION = "0b6f3c1e-2a4d-4e8f-9c71-5d2e8a9b0c13"
 AUTHORS = "business-operations-authors"
 WORKERS = "business-operations-case-workers"
 
@@ -116,7 +116,7 @@ def test_the_subject_and_pack_set_are_never_taken_from_the_body(runs):
             {
                 "case_id": CASE,
                 "prompt": "p",
-                "subject": "attacker",
+                "subject": {"kind": "case", "id": CASE},
                 "visible_packs": ["hr"],
                 "trigger": "poller",
             },
@@ -124,6 +124,7 @@ def test_the_subject_and_pack_set_are_never_taken_from_the_body(runs):
         )
     payload = _payload(runs)
     assert payload["subject"] == "sub-1"  # `sub`, not the username, not the body
+    assert payload["case_id"] == CASE
     assert payload["visible_packs"] == ["ap", "tax"]
 
 
@@ -149,6 +150,10 @@ def test_a_missing_case_is_a_404(runs):
         {"prompt": "hello", "session_id": "short"},
         # A case's own session id: a case-less run cannot borrow its Memory.
         {"prompt": "hello", "session_id": to_runtime_session_id(CASE)},
+        # Long enough, but not a UUID: the run's channel would be that case's.
+        {"prompt": "hello", "session_id": f"ap/{CASE}"},
+        {"prompt": "hello", "session_id": "browser-session-0000000000000000x"},
+        {"prompt": "hello", "session_id": BROWSER_SESSION.upper()},
     ],
 )
 def test_a_bad_request_is_400_before_the_claim(runs, body):
@@ -237,6 +242,20 @@ def test_a_reader_may_ask_about_a_case_but_not_process_it(runs, monkeypatch):
     # And the case-less conversation, whose grant names no case to write.
     chat = {"prompt": "hi", "session_id": BROWSER_SESSION}
     assert _call(runs, "/runs", chat, groups=(USERS, "ap-clerk"))[0] == 202
+
+
+def test_only_a_decider_asks_about_a_case_waiting_on_its_proposal(runs, monkeypatch):
+    # The turn would supersede the proposal the case's run paused on, which declines its
+    # write: a reader who may not decide it is refused before the claim.
+    approvers = {"ap": {"groups": ["ap-clerk", "ap-mgr"], "approve_groups": ["ap-mgr"]}}
+    monkeypatch.setenv("ENTITLEMENT_MAP", json.dumps(approvers))
+    _case(runs, pack_id="ap", open_proposal_id="p-1")
+    ask = {"case_id": CASE, "prompt": "why held?"}
+    with mock.patch.object(runs, "claim_live_run") as claim:
+        status, body = _call(runs, "/runs", ask, groups=(USERS, "ap-clerk"))
+        assert status == 409 and "decide" in body["error"]
+        claim.assert_not_called()
+        assert _call(runs, "/runs", ask, groups=(USERS, "ap-mgr"))[0] == 202
 
 
 # ── intent ──
@@ -560,3 +579,107 @@ def test_a_rehearsal_that_cannot_be_resolved_is_400(
 def test_a_field_of_the_wrong_type_is_400_not_500(runs, body):
     status, reply = _call(runs, "/runs", body)
     assert status == 400 and "must be" in reply["error"]
+
+
+# ── the app kit's subject and channel ──
+
+
+def test_a_case_subject_is_the_case_and_the_202_names_its_channel(runs):
+    subject = {"kind": "case", "id": CASE, "label": "This case"}
+    with mock.patch.object(runs, "claim_live_run") as claim:
+        status, body = _call(
+            runs,
+            "/runs",
+            {"prompt": "p", "session_id": BROWSER_SESSION, "subject": subject},
+        )
+    assert status == 202
+    assert claim.call_args.args[1] == {"case_id": CASE}
+    assert body["channel"] == f"/runs/ap/{CASE}"
+    assert _payload(runs)["session_id"] == to_runtime_session_id(CASE)
+
+
+def test_a_case_less_run_names_its_sessions_channel(runs):
+    status, body = _call(runs, "/runs", {"prompt": "hi", "session_id": BROWSER_SESSION})
+    assert (status, body["channel"]) == (202, f"/runs/{BROWSER_SESSION}")
+
+
+def test_a_session_key_that_names_a_case_channel_runs_nothing(runs):
+    # `/runs/<short>/<case id>` is that case's channel, followed by everyone in the pack.
+    # A three-letter short id makes the key long enough for the runtime's minimum.
+    case = derive_case_id("goods_receipt", "grn", {"MaterialDocument": "5000000001"})
+    forged = f"grn/{case}"
+    assert len(forged) >= 33
+    with mock.patch.object(runs, "claim_live_run") as claim:
+        status, body = _call(runs, "/runs", {"prompt": "hi", "session_id": forged})
+    assert status == 400
+    assert "channel" not in body
+    claim.assert_not_called()
+    runs.lambda_client.invoke.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "attacker",
+        {"kind": "vendor", "id": CASE},
+        {"kind": "case"},
+        {"kind": "case", "id": ""},
+        {"kind": "case", "id": 7},
+    ],
+)
+def test_any_other_subject_is_400_before_the_claim(runs, subject):
+    with mock.patch.object(runs, "claim_live_run") as claim:
+        status, body = _call(runs, "/runs", {"prompt": "p", "subject": subject})
+    assert status == 400
+    assert body["error"] == 'subject must be {"kind": "case", "id": "<case id>"}'
+    claim.assert_not_called()
+
+
+def test_a_subject_and_a_case_id_that_differ_are_400(runs):
+    other = derive_case_id("ap", "ap", {"SupplierInvoice": "5100009999"})
+    status, body = _call(
+        runs,
+        "/runs",
+        {"prompt": "p", "case_id": other, "subject": {"kind": "case", "id": CASE}},
+    )
+    assert status == 400
+    assert body["error"] == "subject and case_id name different cases"
+
+
+def test_a_stop_takes_the_kits_subject(runs):
+    _case(runs, pack_id="ap", live_run={"run_id": "run-9"})
+    with (
+        mock.patch.object(runs, "_stop_runtime_session", return_value=True) as stop,
+        mock.patch.object(runs, "release_live_run"),
+    ):
+        status, body = _call(
+            runs, "/runs/stop", {"subject": {"kind": "case", "id": CASE}}
+        )
+    assert (status, body) == (202, {"stopped": True})
+    stop.assert_called_once_with(to_runtime_session_id(CASE))
+
+
+def test_a_null_subject_is_absent(runs):
+    with mock.patch.object(runs, "claim_live_run") as claim:
+        status, body = _call(
+            runs,
+            "/runs",
+            {"prompt": "hi", "session_id": BROWSER_SESSION, "subject": None},
+        )
+    assert (status, body["channel"]) == (202, f"/runs/{BROWSER_SESSION}")
+    claim.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "subject", ["x", {"kind": "vendor", "id": CASE}, {"kind": "case"}]
+)
+def test_a_malformed_subject_on_a_stop_is_400_and_stops_nothing(runs, subject):
+    with (
+        mock.patch.object(runs, "_stop_runtime_session") as stop,
+        mock.patch.object(runs, "release_live_run") as release,
+    ):
+        status, body = _call(runs, "/runs/stop", {"subject": subject})
+    assert status == 400
+    assert body["error"].startswith("subject must be")
+    stop.assert_not_called()
+    release.assert_not_called()

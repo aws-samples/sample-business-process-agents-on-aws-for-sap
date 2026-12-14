@@ -74,7 +74,7 @@ describe("Rehearse", () => {
     signInAs("analyst")
     open("/packs/finance_ops/rehearse")
     expect(
-      await screen.findByText(/tools that change SAP, a case or a ticket are withheld/)
+      await screen.findByText(/tools that change SAP or a case are withheld/)
     ).toBeInTheDocument()
   })
 

@@ -9,10 +9,10 @@ import { toast } from "sonner"
 import { useApi } from "@/hooks/useApi"
 import { useDeploymentSettings } from "@/hooks/usePack"
 import { AGENT_PULSE_KEY } from "@/hooks/useCaseCounts"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button, buttonVariants } from "@sap-kit/app/ui/button"
 import { cn } from "@/lib/utils"
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { Field, FieldDescription, FieldLabel } from "@sap-kit/app/ui/field"
+import { Input } from "@sap-kit/app/ui/input"
 import { ReasonButton } from "@/components/ReasonButton"
 import { When } from "@/components/When"
 import {
@@ -23,7 +23,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
+} from "@sap-kit/app/ui/alert-dialog"
 import { fetchViewCounts } from "@/services/casesService"
 import { clearStop, stopDeployment, type DeploymentStop } from "@/services/deploymentService"
 
@@ -31,7 +31,7 @@ import { clearStop, stopDeployment, type DeploymentStop } from "@/services/deplo
  * The emergency stop (`POST /deployment/stop`): the deployment's trigger mode to manual, every run's grant
  * revoked, and each case that was being worked parked for a person, in one action with a
  * reason. Beside the trigger mode on Deployment settings, and gated as it is. Until an
- * administrator clears it, nothing new starts and a band across the console says who stopped
+ * administrator clears it, nothing new starts and a band across the app says who stopped
  * it, when and why.
  */
 
@@ -86,7 +86,12 @@ export function EmergencyStop({ disabledReason }: { disabledReason: string | nul
     onSuccess: async ({ stop: result }) => {
       close()
       const runs = `${plural(result.runs_total, "run was", "runs were")} stopped`
-      if (!result.trigger_mode_set)
+      if (result.grants_listed === false)
+        toast.error("The stop stands, but no run was stopped", {
+          description:
+            "The run grants could not be listed, so runs under way may still reach SAP. Stop again.",
+        })
+      else if (!result.trigger_mode_set)
         toast.error("Runs stopped, but the trigger mode may still be auto", {
           description: `${runs}. The trigger mode could not be written: set it to manual here.`,
         })
@@ -139,7 +144,7 @@ export function EmergencyStop({ disabledReason }: { disabledReason: string | nul
                   : running === 0
                     ? "No case has a run in progress now."
                     : `${plural(running, "case has a run", "cases have a run")} in progress now, and will wait in Manual review for a person.`}{" "}
-              Nothing new starts, by itself or from the console, until an administrator clears the
+              Nothing new starts, by itself or from the app, until an administrator clears the
               stop here.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -156,7 +161,7 @@ export function EmergencyStop({ disabledReason }: { disabledReason: string | nul
             <FieldDescription>
               {reason && problem
                 ? problem
-                : "One line. Shown to everyone in the console while the stop stands, and kept with the stop."}
+                : "One line. Shown to everyone in the app while the stop stands, and kept with the stop."}
             </FieldDescription>
           </Field>
           <AlertDialogFooter>
@@ -175,7 +180,7 @@ export function EmergencyStop({ disabledReason }: { disabledReason: string | nul
   )
 }
 
-/** The band across the console while a stop stands. */
+/** The band across the app while a stop stands. */
 export function StopBand() {
   const settings = useDeploymentSettings()
   const stop = settings.data?.last_stop
@@ -203,7 +208,7 @@ export function StopBand() {
 }
 
 /**
- * Clear the stop (`POST /deployment/stop/clear`, 7.2): runs may start again, from the console
+ * Clear the stop (`POST /deployment/stop/clear`, 7.2): runs may start again, from the app
  * and from SAP. The trigger mode stays manual; set it back to auto beside it.
  */
 export function ClearStop({ disabledReason }: { disabledReason: string | null }) {

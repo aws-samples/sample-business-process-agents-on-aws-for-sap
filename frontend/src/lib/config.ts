@@ -18,14 +18,12 @@ export interface AppConfig {
   scope: string
   automaticSilentRenew: boolean
   awsRegion: string
-  /** The console API, `/tickets` included when sample ticketing is on. */
+  /** The app's API. */
   apiUrl: string
   /** AppSync Events HTTP domain. Doubles as the WebSocket handshake's host header. */
   runEventsHttpDomain?: string
   /** AppSync Events realtime domain. Absent means this deployment has no push channel. */
   runEventsRealtimeDomain?: string
-  /** True when the sample ticketing routes are mounted. Gates the Tickets UI. */
-  ticketingEnabled: boolean
   /** The group whose members see the monitoring links. */
   adminsGroup: string
   /** The use case's CloudWatch dashboard, linked from the rail for admins. */
@@ -38,9 +36,9 @@ export interface AppConfig {
    * id token. Absent: the id token, as on Cognito.
    */
   apiToken?: "access"
-  /** Console feature flags from the use case's config. A flag shows a view; it grants nothing. */
-  features?: { test_data?: boolean }
-  /** What the console calls itself (`console.brand`); `src/brand.ts` when absent. */
+  /** App feature flags from the use case's config. A flag shows a view; it grants nothing. */
+  features?: { test_data?: boolean; lessons?: boolean }
+  /** What the app calls itself (`app.brand`); `src/brand.ts` when absent. */
   brand?: { name: string; subtitle: string; monogram?: string | null }
 }
 
@@ -62,7 +60,6 @@ export function getConfig(): Promise<AppConfig> {
       cached = {
         ...raw,
         apiUrl: strip(raw.apiUrl) ?? "",
-        ticketingEnabled: Boolean(raw.ticketingEnabled),
         metadataUrl: raw.metadata_url ?? raw.metadataUrl,
       }
       return cached!

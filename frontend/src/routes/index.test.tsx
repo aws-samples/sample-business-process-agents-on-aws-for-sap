@@ -31,17 +31,15 @@ vi.mock("@/hooks/useAgentChat", () => ({
 }))
 vi.mock("@/routes/CasesPage", () => ({ default: () => <div>cases-stub</div> }))
 vi.mock("@/routes/CasePage", () => ({ default: () => <div>case-stub</div> }))
-vi.mock("@/routes/TicketsPage", () => ({ default: () => <div>tickets-stub</div> }))
 vi.mock("@/routes/PacksIndexPage", () => ({ default: () => <div>packs-stub</div> }))
 vi.mock("@/routes/PackPage", () => ({ default: () => <div>pack-stub</div> }))
 vi.mock("@/routes/DeploymentSettingsPage", () => ({ default: () => <div>deployment-stub</div> }))
-vi.mock("@/hooks/useDemoEnabled", () => ({
-  useDemoFeatures: vi.fn(() => ({ ticketing: false })),
-}))
+vi.mock("@/routes/LessonsPage", () => ({ default: () => <div>lessons-stub</div> }))
+const lessons: { enabled: boolean | undefined } = { enabled: false }
+vi.mock("@/hooks/useLessonsEnabled", () => ({ useLessonsEnabled: () => lessons.enabled }))
 
 import AppRoutes from "@/routes"
-import { TooltipProvider } from "@/components/ui/tooltip"
-import { useDemoFeatures } from "@/hooks/useDemoEnabled"
+import { TooltipProvider } from "@sap-kit/app/ui/tooltip"
 
 function Where() {
   const { pathname, search } = useLocation()
@@ -66,7 +64,26 @@ describe("AppRoutes", () => {
     cleanup()
     localStorage.clear()
     send.mockClear()
-    vi.mocked(useDemoFeatures).mockReturnValue({ ticketing: false })
+  })
+
+  it("gates /lessons on knowledge.lessons, holding until the config says", async () => {
+    try {
+      lessons.enabled = undefined
+      renderAt("/lessons")
+      expect(screen.queryByText("cases-stub")).toBeNull()
+      expect(screen.queryByText("lessons-stub")).toBeNull()
+      cleanup()
+      lessons.enabled = false
+      renderAt("/lessons")
+      expect(await screen.findByText("cases-stub")).toBeTruthy()
+      expect(screen.queryByText("lessons-stub")).toBeNull()
+      cleanup()
+      lessons.enabled = true
+      renderAt("/lessons")
+      expect(await screen.findByText("lessons-stub")).toBeTruthy()
+    } finally {
+      lessons.enabled = false
+    }
   })
 
   it("lands on Cases: there is no Home page (decision 19)", async () => {
@@ -92,36 +109,9 @@ describe("AppRoutes", () => {
     expect(await screen.findByText("deployment-stub")).toBeTruthy()
   })
 
-  it("gates /tickets on sample ticketing", async () => {
+  it("sends an old /tickets link to Cases", async () => {
     renderAt("/tickets")
     expect(await screen.findByText("cases-stub")).toBeTruthy()
-    cleanup()
-    vi.mocked(useDemoFeatures).mockReturnValue({ ticketing: true })
-    renderAt("/tickets")
-    expect(await screen.findByText("tickets-stub")).toBeTruthy()
-  })
-
-  it("holds a cold load of /tickets until the config says whether ticketing is on", async () => {
-    // Before the config loads, the catch-all would send /tickets to Cases; with
-    // ticketing on, the page then has to be the one the link named.
-    vi.mocked(useDemoFeatures).mockReturnValue({ ticketing: false, known: false })
-    const view = renderAt("/tickets")
-    expect(screen.getByLabelText("location").textContent).toBe("/tickets")
-    expect(screen.queryByText("cases-stub")).toBeNull()
-
-    vi.mocked(useDemoFeatures).mockReturnValue({ ticketing: true, known: true })
-    view.rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter initialEntries={["/tickets"]}>
-          <TooltipProvider>
-            <AppRoutes />
-            <Where />
-          </TooltipProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    )
-    expect(await screen.findByText("tickets-stub")).toBeTruthy()
-    expect(screen.getByLabelText("location").textContent).toBe("/tickets")
   })
 
   it("wraps every route in the sidebar and the header", async () => {

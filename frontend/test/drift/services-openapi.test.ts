@@ -5,37 +5,27 @@
  * Every API call a service makes, by path and method, is one `openapi.yaml` declares. The
  * chat's feedback buttons once posted to a `/feedback` route that was never mounted, and every
  * click failed in the browser as "Failed to fetch" with nothing to say why. The API's own
- * tests check the contract against the mounted routes; this checks the console against the
+ * tests check the contract against the mounted routes; this checks the app against the
  * contract.
  *
  * A path parameter in a service call (`${packId}`) matches only a templated segment in the
  * contract (`{pack_id}`), never a literal one, so `/packs/${packId}` cannot pass by matching
  * `/packs/status`.
+ *
+ * The contract's routes are `API_ROUTES`, generated from `openapi.yaml` with the service
+ * types; `tests/test_business_operations_types.py` fails when that file is stale.
  */
 
 import { describe, it, expect } from "vitest"
 import * as fs from "fs"
 import * as path from "path"
+import { API_ROUTES } from "@/types/generated-api"
 
 const SERVICES = path.resolve(__dirname, "../../src/services")
-const OPENAPI = path.resolve(__dirname, "../../../openapi.yaml")
 
-/** `"/packs/{pack_id}" → Set { "GET", "PATCH" }`, from the paths block's indentation. */
+/** `"/packs/{pack_id}" → Set { "GET", "PATCH" }`. */
 function declared(): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>()
-  let current: Set<string> | null = null
-  for (const line of fs.readFileSync(OPENAPI, "utf8").split("\n")) {
-    const p = line.match(/^ {2}(\/\S*):\s*$/)
-    if (p) {
-      current = new Set()
-      out.set(p[1], current)
-      continue
-    }
-    if (/^\S/.test(line)) current = null
-    const m = line.match(/^ {4}(get|put|post|patch|delete):\s*$/)
-    if (m && current) current.add(m[1].toUpperCase())
-  }
-  return out
+  return new Map(Object.entries(API_ROUTES).map(([p, methods]) => [p, new Set<string>(methods)]))
 }
 
 interface Call {
@@ -45,9 +35,18 @@ interface Call {
   segments: (string | null)[]
 }
 
+/** Calls the app makes from the app kit's `useRunChat`, not from `src/services`, so
+ *  the scan below cannot see them. */
+const KIT_CALLS: Call[] = ["/runs", "/runs/stop"].map(p => ({
+  file: "@sap-kit/app/chat/useRunChat.ts",
+  path: p,
+  method: "POST",
+  segments: p.split("/"),
+}))
+
 /** Each `${apiUrl}/…` template and the `method:` in the same call (GET when none is given). */
 function called(): Call[] {
-  const out: Call[] = []
+  const out: Call[] = [...KIT_CALLS]
   for (const file of fs
     .readdirSync(SERVICES)
     .filter(f => f.endsWith(".ts") && !f.includes(".test."))) {
@@ -81,12 +80,12 @@ function matches(call: Call, contract: string): boolean {
 
 /**
  * Routes the backend track has shaped in its contract note and built on its branch, which the
- * console calls (mock mode serves them) before they land in this `openapi.yaml`. Each entry
+ * app calls (mock mode serves them) before they land in this `openapi.yaml`. Each entry
  * goes once the route lands; the test then holds it to the contract like any other.
  */
 const PENDING: Record<string, string[]> = {}
 
-describe("console services and the REST contract", () => {
+describe("app services and the REST contract", () => {
   const contract = declared()
   for (const [p, methods] of Object.entries(PENDING))
     if (!contract.has(p)) contract.set(p, new Set(methods))

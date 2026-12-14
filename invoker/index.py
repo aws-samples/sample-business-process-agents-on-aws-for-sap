@@ -9,8 +9,9 @@ Amazon Bedrock AgentCore agent. SQS event source mapping maxConcurrency
 controls how many agents run in parallel (default 5).
 
 What queues a run: the SAP poller, `POST /erp-events`, the SAP ingest queue's
-consumer, the batch sweeper, the operator re-run, and the console's `/cases`
-(enqueue, reply) and `/tickets` (decision) routes. `/runs` invokes this function
+consumer, the batch sweeper, the operator re-run, and the app's `/cases`
+(enqueue, reply) routes. A decision on a proposal resumes its run here too
+(`_handle_decision`). `/runs` invokes this function
 directly instead, for a run it has already claimed (`_handle_direct`).
 
 Each message contains:
@@ -38,15 +39,17 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC
 
+import approval_store
 import boto3
 import emergency_stop
-from botocore.exceptions import ClientError
+import run_events
 
 # Canonical case identity codec, from the API layer.
 from case_key import (
     CaseKeyError,
+    run_channel,
     to_case_key,
     to_runtime_session_id,
     try_normalize_case_id,
@@ -54,9 +57,9 @@ from case_key import (
 from case_status import (
     PARKED_ON_PERSON_STATUSES,
     RUN_TERMINAL_STATUSES,
+    RUNNING_STATUSES,
     SETTLED_STATUSES,
 )
-from decisions import approvals_of, proposed_write_with_digest, write_digest
 from delegating_token import get_delegating_token
 from live_run_claim import AlreadyRunning, claim_live_run, release_live_run
 
@@ -73,6 +76,8 @@ TABLE_NAME = os.environ.get("CASES_TABLE", "")
 # The Gateway interceptor's run grants. Without one the run checks refuse the run's calls, so
 # a missing table stops the run before it starts.
 RUN_GRANTS_TABLE = os.environ.get("RUN_GRANTS_TABLE", "")
+# The agent's proposals (`approval_store.py`): a decision resumes the run paused on one.
+PROPOSALS_TABLE = os.environ.get("PROPOSALS_TABLE", "")
 AGENT_CLIENT_ID = os.environ.get("AGENT_CLIENT_ID", "")
 #: The only client a `verify_grant` names: the use case's read-scoped `reader`.
 VERIFY_CLIENT_ID = os.environ.get("VERIFY_CLIENT_ID", "")
@@ -85,6 +90,16 @@ USER_TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-User-Token"
 # and the run checks match it against the grant's hash. Never in the payload or a response,
 # so the run id, which the browser does hold, is not enough to use a grant.
 RUN_GRANT_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Grant"
+# The Events API's HTTP domain, in SSM and read per closing frame: the runtime stack that
+# owns the API deploys after this one. Unset, the invoker publishes nothing.
+RUN_EVENTS_DOMAIN_PARAMETER = os.environ.get("RUN_EVENTS_DOMAIN_PARAMETER", "")
+# What the app reads for a run whose stream ended without RUN_FINISHED or RUN_ERROR:
+# the kit's own invoker publishes the same (sap_kit/runs/run_invoker.py).
+NOT_FINISHED = {
+    "type": "RUN_ERROR",
+    "code": "RUN_NOT_FINISHED",
+    "message": "The agent stopped before it finished. Ask again.",
+}
 
 
 def _grant_secret() -> tuple[str, str]:
@@ -97,7 +112,7 @@ def person_key(token: str) -> str:
     """The run checks' caller key for a person's token: `user:<oid>`.
 
     business_operations_check._client_id derives the same key from the same token at
-    the Gateway, so the grant names this person and no one else holding the console
+    the Gateway, so the grant names this person and no one else holding the app
     app's `azp`. Read unverified: the token came from POST /runs, behind the API's
     authorizer, and a wrong key only fails closed at the run checks.
     """
@@ -117,8 +132,12 @@ _IDLE_TIMEOUT_SECONDS = 60
 # read, because the deadline is checked *before* a read that can hold for the whole
 # idle timeout: a smaller margin cannot win that race and the run is killed mid-read
 # with nothing recorded. The queue's 16-minute visibility timeout already sits above
-# the 15-minute function timeout, so widening this costs nothing.
-_DEADLINE_MARGIN_SECONDS = _IDLE_TIMEOUT_SECONDS + 15
+# the 15-minute function timeout, so widening this costs nothing. It also covers the
+# closing frame a run without a terminal gets: an SSM read and one publish, bounded
+# by the publisher's own timeout.
+_DEADLINE_MARGIN_SECONDS = (
+    _IDLE_TIMEOUT_SECONDS + 15 + run_events.PUBLISH_TIMEOUT_SECONDS + 5
+)
 _MIN_RUN_BUDGET_SECONDS = 30
 # The function's own timeout (business_operations/invoker.py TIMEOUT_SECONDS, which a test
 # pins to this). Only used to derive
@@ -130,10 +149,6 @@ _FALLBACK_RUN_BUDGET_SECONDS = _FUNCTION_TIMEOUT_SECONDS - _DEADLINE_MARGIN_SECO
 # A grant must outlive the run it authorizes. The run cannot outlive this function: on its
 # deadline `_invoke_agent` stops the orphaned Runtime session. The margin covers that stop.
 _GRANT_TTL_SECONDS = _FUNCTION_TIMEOUT_SECONDS + 300
-# How long a recorded approval stays the one this resume acts on: an hour, and not a
-# forged message a day later. Single-use as well (`_consume_approval`), so a redelivery
-# or a replay inside the hour runs unapproved.
-_APPROVAL_MAX_AGE_SECONDS = 3600
 _READ_CHUNK_BYTES = 65536
 # A terminal event is a type, a code and a short sanitized message. A line longer than
 # this is some other event (a tool result can be megabytes), so it is dropped unparsed
@@ -162,6 +177,20 @@ _REASON_MAX = 500
 # the subset of this one that is not merely parked on a person.
 _BUSINESS_TERMINAL_STATUSES = RUN_TERMINAL_STATUSES
 
+
+#: A RUN_FINISHED whose outcome is an interrupt: the run paused a SAP write on people's
+#: approval (`agent/utils/approvals.py`), and the case waits on their decision.
+INTERRUPTED = "INTERRUPTED"
+AWAITING_DECISION = (
+    "A SAP write waits for people's approval on its proposal; the agent resumes it once "
+    "they decide"
+)
+
+RESUME_FAILED = (
+    "The run that resumed after the decision on its proposal stopped before it recorded "
+    "an outcome. Check SAP for the write it was approved to make before you run the case "
+    "again."
+)
 
 #: The `intent` of a direct start that may write: Process on a case. Any other, or none,
 #: is a conversation turn, which reads only (`_handle_direct`).
@@ -242,7 +271,9 @@ def _handle_direct(event: dict, context) -> dict:
         # a claim nobody will write to again reads as a busy case. A deliberate stop
         # (_DELIBERATE_STOP_CODES) is included for the same reason — the queued path
         # treats those specially only to skip a retry, and there is no retry here.
-        if result["terminal"] != "RUN_FINISHED":
+        if result["terminal"] == INTERRUPTED:
+            _await_decision(case_id, "manual")
+        elif result["terminal"] != "RUN_FINISHED":
             raise RuntimeError(
                 f"agent run did not complete: terminal={result['terminal']}"
             )
@@ -265,6 +296,289 @@ def _handle_direct(event: dict, context) -> dict:
     return {}
 
 
+def _open_proposal(case_id: str) -> str | None:
+    """The newest proposal on the case (the agent's subject `case/<id>`), for the app to
+    open; None when there is none or it cannot be read. The approvals route decides on the
+    proposal itself, so a stale id here shows a decided proposal, never approves one."""
+    if not (PROPOSALS_TABLE and case_id):
+        return None
+    try:
+        items = (
+            dynamodb.Table(PROPOSALS_TABLE)
+            .query(
+                IndexName="subject-index",
+                KeyConditionExpression="subject_key = :s",
+                ExpressionAttributeValues={":s": f"case/{case_id}"},
+                ScanIndexForward=False,
+                Limit=1,
+            )
+            .get("Items")
+            or []
+        )
+    except Exception as error:  # noqa: BLE001 - the app reads the case without it
+        logger.warning(f"[RUN] proposal of {case_id} not read: {type(error).__name__}")
+        return None
+    pid = items[0].get("proposal_id") if items else None
+    return pid if isinstance(pid, str) else None
+
+
+def _await_decision(case_id: str, trigger: str) -> None:
+    """Park a case whose run paused on people's approval. Best-effort: the proposal is
+    stored and the app shows it either way."""
+    if TABLE_NAME and case_id:
+        _update_status(
+            dynamodb.Table(TABLE_NAME),
+            to_case_key(case_id),
+            "awaiting_human_input",
+            trigger,
+            reason=AWAITING_DECISION,
+            proposal_id=_open_proposal(case_id),
+        )
+
+
+def _decider(item: dict, cancel: bool) -> str:
+    """The person whose decision resumes the run: the denier, or the approver whose approval
+    completed it. A decision that names no app person resumes nothing."""
+    ref = item.get("denied_by") if cancel else (item.get("approved_by") or [""])[-1]
+    person = ref.removeprefix("console:") if isinstance(ref, str) else ""
+    if not person or person == ref:
+        raise approval_store.Refused(409, "the decision names no person to resume as")
+    return person
+
+
+def _decider_token(token: object, person: str) -> str:
+    """The decider's forwarded token, "" when none came; refused when it is another
+    person's or expired. Read unverified: the API's authorizer verified it, and the agent
+    verifies it again."""
+    if not token:
+        return ""
+    try:
+        payload = str(token).split(".")[1]
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+    except Exception:  # noqa: BLE001 - malformed is refused below, never logged
+        claims = {}
+    expiry = claims.get("exp") if isinstance(claims, dict) else None
+    if (
+        not isinstance(claims, dict)
+        or claims.get("sub") != person
+        or not isinstance(expiry, int | float)
+        or expiry <= time.time()
+    ):
+        raise approval_store.Refused(
+            401, "the resume carries a token that is not the decider's"
+        )
+    return str(token)
+
+
+def _supersede_others(proposals, item: dict) -> None:
+    """Close the other open proposals of the resumed one's session: the agent cancels
+    every interrupt the resume does not answer. A failure is logged; those proposals can
+    never resume either way."""
+    try:
+        approval_store.supersede_open(
+            proposals,
+            item["subject_key"],
+            item["session_id"],
+            now=int(time.time()),
+            keep=item["proposal_id"],
+        )
+    except Exception as error:  # noqa: BLE001 - logged by class
+        logger.warning(f"[APPROVALS] other proposals kept open: {type(error).__name__}")
+
+
+def _supersede_open(case_id: str, session_id: str, run_id: str) -> None:
+    """Close the case's open proposals from this session before a new turn, as the kit's
+    invoker does: the agent cancels the interrupt they wait on before it takes the turn
+    (`agent/utils/approval_gate.py`), so none of them can resume. A failure is logged and
+    the turn goes on; a proposal left open resumes nothing."""
+    if not (PROPOSALS_TABLE and case_id):
+        return
+    try:
+        closed = approval_store.supersede_open(
+            dynamodb.Table(PROPOSALS_TABLE),
+            f"case/{case_id}",
+            session_id,
+            now=int(time.time()),
+        )
+    except Exception as error:  # noqa: BLE001 - logged by class
+        logger.warning(
+            f"[APPROVALS] run {run_id}: open proposal kept: {type(error).__name__}"
+        )
+        return
+    if closed:
+        logger.info(f"[APPROVALS] run {run_id} supersedes {', '.join(closed)}")
+
+
+def _resumed(event: dict, run_id: str) -> tuple[dict, dict | None]:
+    """The proposal a decision resumes and, for an approved option with a write, its
+    `{digest, target}`. Read from the store, never the message: the approval is consumed
+    here, once, after the stop is read, so a stop leaves it unconsumed. Raises
+    `approval_store.Refused` for anything that must not resume."""
+    cancel = bool(event.get("denied_proposal_id"))
+    if not PROPOSALS_TABLE:
+        raise approval_store.Refused(503, "the proposals table is not configured")
+    proposals = dynamodb.Table(PROPOSALS_TABLE)
+    item = approval_store.get(
+        proposals, event.get("denied_proposal_id" if cancel else "approved_proposal_id")
+    )
+    if item.get("decision") != ("denied" if cancel else "approved"):
+        raise approval_store.Refused(
+            409, f"the proposal is not {'denied' if cancel else 'approved'}"
+        )
+    subject = item.get("subject") or {}
+    if subject.get("kind") != "case" or not try_normalize_case_id(
+        str(subject.get("id") or "")
+    ):
+        raise approval_store.Refused(409, "the proposal names no case")
+    person = _decider(item, cancel)
+    resumed = {
+        **approval_store.resume_event(item, run_id),
+        "decider": person,
+        "user_token": _decider_token(event.get("user_token"), person),
+    }
+    # Taken before the approval is spent, so a case busy with another run keeps it.
+    _claim(str(subject["id"]), run_id)
+    try:
+        return resumed, _spend_decision(proposals, item, person, run_id, cancel)
+    except Exception:
+        _release(str(subject["id"]), run_id)
+        raise
+
+
+def _claim(case_id: str, run_id: str) -> None:
+    if not TABLE_NAME:
+        return
+    try:
+        claim_live_run(
+            dynamodb.Table(TABLE_NAME),
+            to_case_key(try_normalize_case_id(case_id) or case_id),
+            run_id=run_id,
+            trigger="approval",
+            prompt="",
+        )
+    except AlreadyRunning as running:
+        raise approval_store.Refused(
+            409, f"the case is running as {running.run_id!r}"
+        ) from None
+
+
+def _release(case_id: str, run_id: str) -> None:
+    if not TABLE_NAME:
+        return
+    try:
+        release_live_run(
+            dynamodb.Table(TABLE_NAME),
+            to_case_key(try_normalize_case_id(case_id) or case_id),
+            run_id=run_id,
+        )
+    except Exception as error:  # noqa: BLE001 - a stale claim frees itself
+        logger.error(f"[APPROVALS] could not release claim for {case_id}: {error}")
+
+
+def _spend_decision(
+    proposals, item: dict, person: str, run_id: str, cancel: bool
+) -> dict | None:
+    """Spend an approval, after the stop is read; the approved write's `{digest, target}`,
+    None for a denial or an option without a write.
+
+    A standing stop refuses a denial's resume too, as it refuses every run start: the
+    resumed run would update the case and notify under a full grant. The denial stays
+    recorded, and the thread's next turn cancels the interrupt it left open."""
+    if stop := emergency_stop.standing():
+        raise approval_store.Refused(409, emergency_stop.refusal(stop))
+    if cancel:
+        _supersede_others(proposals, item)
+        return None
+    digest = approval_store.digest_of(item, item.get("option_id"))
+    target = item.get("target")
+    if digest is not None and (not isinstance(target, str) or not target):
+        raise approval_store.Refused(409, "the approved proposal names no SAP system")
+    approval_store.consume(
+        proposals, item["proposal_id"], run_id=run_id, now=int(time.time())
+    )
+    approval_store.log_decision(
+        "consumed",
+        item["proposal_id"],
+        option_id=item.get("option_id"),
+        by=f"console:{person}",
+        run_id=run_id,
+    )
+    _supersede_others(proposals, item)
+    return {"digest": digest, "target": target} if digest else None
+
+
+def _handle_decision(event: dict, context) -> dict:
+    """Resume the run a proposal paused on, after people decided it (`approvals_api.py`).
+
+    `{run_id, approved_proposal_id, user_token?}` or `{run_id, denied_proposal_id}`. The
+    run goes on the proposal's own session, answering its interrupt with the decided
+    option, as the decider, with the starter as the thread's owner. For an approved
+    option with a write, the run's grant names that write's digest and target; a denial
+    resumes with the interrupt cancelled and writes no grant for a write.
+
+    The case reads `processing` while the run works, with the decided proposal no longer
+    open on it, and the run's outcome is checked as a queued run's is: a run that ends
+    without one, or fails, parks the case for a person rather than leaving it `processing`.
+    """
+    run_id = event.get("run_id") or str(uuid.uuid4())
+    try:
+        resumed, write = _resumed(event, run_id)
+    except Exception as error:  # noqa: BLE001 - logged by class; nothing resumes
+        reason = getattr(error, "error", "")
+        logger.warning(
+            f"[APPROVALS] run {run_id} not resumed: {type(error).__name__} {reason}".rstrip()
+        )
+        return {}
+    case_id = try_normalize_case_id(str(resumed["subject"]["id"])) or ""
+    payload = {
+        "case_id": case_id,
+        "trigger": "approval",
+        "run_id": run_id,
+        "thread_id": resumed["session_id"],
+    }
+    table = dynamodb.Table(TABLE_NAME) if TABLE_NAME and case_id else None
+    if table is not None:
+        # Keeps the case's SAP write mark: this run's own write records its own.
+        _update_status(
+            table, to_case_key(case_id), "processing", "approval", keep_write_mark=True
+        )
+    try:
+        result = _invoke_agent(
+            payload,
+            subject=resumed["decider"],
+            context=context,
+            session_id=resumed["session_id"],
+            run_id=run_id,
+            user_token=resumed["user_token"],
+            resume=resumed["resume"],
+            owner=resumed["person"],
+            write=write,
+        )
+        if result["terminal"] == INTERRUPTED:
+            _await_decision(case_id, "approval")
+        elif result["terminal"] != "RUN_FINISHED":
+            raise RuntimeError(f"resumed run ended: terminal={result['terminal']}")
+        else:
+            _verify_business_outcome(table, case_id, "approval")
+        logger.info(f"[APPROVALS] run {run_id} for {case_id} resumed")
+    except Exception as error:  # noqa: BLE001 - the claim is released below
+        logger.error(f"[APPROVALS] run {run_id} for {case_id} failed: {error}")
+        _release(case_id, run_id)
+        if table is not None and _current_status(
+            table, to_case_key(case_id)
+        ) in RUNNING_STATUSES | {None}:
+            _update_status(
+                table,
+                to_case_key(case_id),
+                "manual_review_required",
+                "approval",
+                reason=RESUME_FAILED,
+            )
+    return {}
+
+
 def _verify_grant(spec: dict) -> dict:
     """A two-minute run grant for verify.py's probes through the Gateway.
 
@@ -284,7 +598,6 @@ def _verify_grant(spec: dict) -> dict:
         "run_id": f"verify-{uuid.uuid4()}",
         "client_id": VERIFY_CLIENT_ID,
         "secret_sha256": digest,
-        "approved": False,
         "expires_at": now + _VERIFY_GRANT_TTL_SECONDS,
     }
     if packs is not None:
@@ -300,6 +613,8 @@ def handler(event, context):
     """Process one SQS message (event source mapping is pinned to batchSize=1)."""
     if "verify_grant" in event:
         return _verify_grant(event["verify_grant"] or {})
+    if "approved_proposal_id" in event or "denied_proposal_id" in event:
+        return _handle_decision(event, context)
     records = event.get("Records", [])
     if not records:
         # Not an SQS delivery: a run the invoke route already claimed and handed over.
@@ -344,7 +659,7 @@ def handler(event, context):
         run_id = ""
         if table and case_key:
             # Redelivery guard, at the one funnel all six producers route through.
-            # Three different questions, and all three have to be asked here:
+            # Four different questions, and all four have to be asked here:
             #
             # 1. Is the decision already recorded? Then this delivery is a duplicate
             #    of work that finished, and the `processing` write below would erase
@@ -383,6 +698,32 @@ def handler(event, context):
                     f"Ignoring redelivery of case={case_id}: parked as {status!r} "
                     f"and receive_count={receive_count} says this is not a fresh reply"
                 )
+                return {}
+            # 4. Did the run this message started begin a SAP write? It recorded that
+            #    on the case before the call (`record_sap_write`), and a run that then
+            #    died before its closing `update_case_state` leaves the case
+            #    `processing`. Running it again could write to SAP a second time, so a
+            #    person checks SAP first. The mark is removed as each run starts, so a
+            #    fresh message (a person's reply) is never held back by an old one.
+            if receive_count > 1 and (written := _write_started(table, case_key)):
+                logger.warning(
+                    f"Parking redelivery of case={case_id}: run "
+                    f"{written.get('run_id')!r} started a SAP write ({written.get('tool')})"
+                )
+                if not _update_status(
+                    table,
+                    case_key,
+                    "manual_review_required",
+                    trigger,
+                    reason=(
+                        f"A run started a SAP write ({written.get('tool')}) at "
+                        f"{written.get('at')} and stopped before it recorded an outcome. "
+                        "Check SAP for that write before you run the case again."
+                    ),
+                ):
+                    raise RuntimeError(
+                        f"could not park case={case_id} after a recorded SAP write"
+                    )
                 return {}
             # Minted here rather than inside _invoke_agent so the claim and the run it
             # protects carry the same id.
@@ -424,7 +765,24 @@ def handler(event, context):
         )
         terminal = result["terminal"]
 
-        if terminal == "RUN_FINISHED":
+        if terminal == INTERRUPTED:
+            # Paused on people's approval: the case waits on their decision, which resumes
+            # the run (`_handle_decision`); retrying would propose the write again.
+            if (
+                table
+                and case_key
+                and not _update_status(
+                    table,
+                    case_key,
+                    "awaiting_human_input",
+                    trigger,
+                    reason=AWAITING_DECISION,
+                    proposal_id=_open_proposal(case_id),
+                )
+            ):
+                raise RuntimeError(f"could not park case={case_id} on its proposal")
+            logger.info(f"Agent paused case={case_id} on a proposal")
+        elif terminal == "RUN_FINISHED":
             business_status = _verify_business_outcome(table, case_id, trigger)
             if business_status:
                 logger.info(
@@ -565,6 +923,23 @@ def _held(table, case_key: dict) -> bool:
     return bool((item or {}).get("held_by_stop"))
 
 
+def _write_started(table, case_key: dict) -> dict | None:
+    """The SAP write a run recorded on this case (`sap_write_started`), or None.
+
+    An unreadable case reads as a write: parking a case for a person is the safe side
+    of a second SAP write.
+    """
+    try:
+        item = table.get_item(
+            Key=case_key, ConsistentRead=True, ProjectionExpression="sap_write_started"
+        ).get("Item")
+    except Exception as error:  # noqa: BLE001
+        logger.warning(f"Could not read sap_write_started for {case_key}: {error}")
+        return {"run_id": "unknown", "tool": "unknown", "at": "unknown"}
+    written = (item or {}).get("sap_write_started")
+    return written if isinstance(written, dict) else None
+
+
 def _current_status(table, case_key: dict) -> str | None:
     """The case's current status, or None if it cannot be read.
 
@@ -647,8 +1022,15 @@ def _update_status(
     trigger: str,
     *,
     reason: str | None = None,
+    proposal_id: str | None = None,
+    keep_write_mark: bool = False,
 ) -> bool:
     """Update case status in DynamoDB and report whether it was persisted.
+
+    ``proposal_id`` is the proposal a paused run waits on (`open_proposal_id`, which the
+    app opens); every other status write removes it, so a case carries one only while
+    it waits on that proposal. ``keep_write_mark`` keeps an earlier run's SAP write mark on
+    a run starting, for a resume.
 
     ``case_key`` is the DynamoDB key from ``to_case_key(case_id)`` — callers no
     longer split an id apart to build it.
@@ -675,16 +1057,27 @@ def _update_status(
             # A reason describes the status it was written with. Kept, a case an
             # earlier run parked would still show that error once a later run settled it.
             update_expression += " REMOVE status_reason"
+        if proposal_id:
+            update_expression = update_expression.replace(
+                "SET #s = :s,", "SET #s = :s, open_proposal_id = :p,", 1
+            )
+            expression_values[":p"] = proposal_id
+        removed = []
         if status == "processing":
             # A run starting leaves no earlier stop's options behind: the run that
             # parks the case again records its own (`decision_options.py`). A decision
             # already recorded carries its option's write on its action log entry. Nor
-            # an emergency stop's hold, which this run has now consumed.
+            # an emergency stop's hold, which this run has now consumed, nor an earlier
+            # run's SAP write mark: this run's own writes record their own.
+            removed += ["decision_options", "held_by_stop"]
+            if not keep_write_mark:
+                removed.append("sap_write_started")
+        if not proposal_id:
+            removed.append("open_proposal_id")
+        if removed:
             update_expression += (
-                ", decision_options, held_by_stop"
-                if "REMOVE" in update_expression
-                else " REMOVE decision_options, held_by_stop"
-            )
+                ", " if "REMOVE" in update_expression else " REMOVE "
+            ) + ", ".join(removed)
 
         table.update_item(
             Key=case_key,
@@ -697,143 +1090,6 @@ def _update_status(
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Status update failed for {case_key}: {e}")
         return False
-
-
-def _human_approved(payload: dict) -> bool:
-    """Whether the message that started this run claims a human's `approved`.
-
-    A claim only: `_approved_write` checks it against the record on the case.
-    """
-    ctx = payload.get("payload") or {}
-    trigger = payload.get("trigger", "")
-    if trigger == "ticket-action":
-        return ctx.get("ticket_decision") == "approved"
-    if trigger == "console-action":
-        return ctx.get("decision") == "approved"
-    return False
-
-
-def _approved_write(
-    payload: dict, case_id: str, now: int
-) -> tuple[dict, list[int], list[str]] | None:
-    """The write a human approved for this run, read off the case, never the message,
-    and the approval's index in the case's `action_log`.
-
-    The message only claims a decision, and anything that may send to the agent queue
-    or invoke this function can claim one. The approval routes record the decision on
-    the case before they queue it (`decisions.py`), so the run is approved only when the
-    case's latest decision is that approval, it is recent, no run has used it yet, it was
-    made by a named person, and the write it names by digest is still in the case's
-    traces. The grant carries that write, and the run checks lift the amount gate for it alone.
-
-    Also returned: the `action_log` indices of every unused approval of that write at the
-    end of the log, and their distinct approvers, which the run checks count against a pack's
-    dual-approval limit.
-    """
-    if not (_human_approved(payload) and case_id and TABLE_NAME):
-        return None
-    item = (
-        dynamodb.Table(TABLE_NAME)
-        .get_item(
-            Key=to_case_key(case_id),
-            ProjectionExpression="action_log, agent_traces",
-            ConsistentRead=True,
-        )
-        .get("Item")
-        or {}
-    )
-    decisions = [
-        (i, e)
-        for i, e in enumerate(item.get("action_log") or [])
-        if isinstance(e, dict) and str(e.get("action", "")).startswith("human_")
-    ]
-    index, entry = decisions[-1] if decisions else (-1, {})
-    digest = entry.get("approved_write")
-    if (
-        entry.get("action") != "human_approved"
-        or not entry.get("actor")
-        or not isinstance(digest, str)
-        or not _recent(entry, now)
-    ):
-        logger.warning(f"Run for {case_id} claims an approval the case does not record")
-        return None
-    if entry.get("consumed_by_run"):
-        logger.warning(
-            f"Approval on {case_id} was already used by run {entry['consumed_by_run']}"
-        )
-        return None
-    # A chosen option's write is on the entry, copied by the decision route as the
-    # person saw it; anything else is found in the traces by its digest.
-    if "option_write" in entry:
-        write = entry["option_write"]
-        if write_digest(write) != digest:
-            logger.warning(
-                f"Approval on {case_id} names an option write it does not hold"
-            )
-            return None
-    else:
-        write = proposed_write_with_digest(item.get("agent_traces"), digest)
-    if not isinstance(write, dict):
-        logger.warning(f"Approval on {case_id} names a write its traces do not hold")
-        return None
-    fields = {
-        str(f["name"]): str(f.get("proposed", ""))
-        for f in write.get("fields") or []
-        if isinstance(f, dict) and f.get("name")
-    }
-    # Every approval that counts must be recent, not only the newest: else a weeks-old
-    # first approval and a fresh second would release a write above the dual limit.
-    approvals = [
-        (i, e)
-        for i, e in approvals_of(item.get("action_log"), digest)
-        if _recent(e, now)
-    ]
-    approvers = sorted({str(e["actor"]) for _, e in approvals if e.get("actor")})
-    return (
-        {
-            "digest": digest,
-            "op": write.get("op"),
-            "service": write.get("service"),
-            "entity": write.get("entity"),
-            "fields": fields,
-        },
-        [i for i, _ in approvals] or [index],
-        approvers,
-    )
-
-
-def _recent(entry: dict, now: int) -> bool:
-    """Was this decision made within `_APPROVAL_MAX_AGE_SECONDS`? A small negative age
-    is clock skew between this function and the route; an unreadable time is not."""
-    try:
-        at = datetime.fromisoformat(str(entry.get("timestamp"))).timestamp()
-    except ValueError:
-        return False
-    return -60 <= now - at <= _APPROVAL_MAX_AGE_SECONDS
-
-
-def _consume_approval(case_id: str, index: int, run_id: str) -> bool:
-    """Mark the approval at `action_log[index]` used by `run_id`; False if a run
-    already has. Conditional, so two deliveries racing for one approval get one run.
-    The log is append-only, so the index still names the entry `_approved_write` read.
-    """
-    try:
-        dynamodb.Table(TABLE_NAME).update_item(
-            Key=to_case_key(case_id),
-            UpdateExpression=f"SET action_log[{index}].consumed_by_run = :run",
-            ConditionExpression=(
-                f"action_log[{index}].#a = :approved"
-                f" AND attribute_not_exists(action_log[{index}].consumed_by_run)"
-            ),
-            ExpressionAttributeNames={"#a": "action"},
-            ExpressionAttributeValues={":run": run_id, ":approved": "human_approved"},
-        )
-    except ClientError as error:
-        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise
-        logger.warning(f"Approval on {case_id} was already used by another run")
-        return False
-    return True
 
 
 def _case_pack(case_id: str) -> str | None:
@@ -857,31 +1113,24 @@ def _grant_item(
     now: int,
     caller: str = "",
     secret_sha256: str = "",
+    write: dict | None = None,
 ) -> dict:
     """The run grant the Gateway run checks check for this run (`gateway_run_checks.py`).
 
     `packs` is a sorted list rather than a string set: DynamoDB refuses an empty set, and
     an empty scope is a real value here (it refuses every case and process-type tool).
+    `write` is `{digest, target}` of the one write people approved, for the run that
+    resumes it (`_handle_decision`); the run checks let that write through once.
     """
     case_id = try_normalize_case_id(payload.get("case_id") or "") or ""
-    approval = _approved_write(payload, case_id, now)
-    # Consumed as the grant is built, just before it is written: an approval authorizes
-    # one run. A grant that then fails to write loses it, and the case needs a fresh one.
-    approved_write = (
-        approval[0]
-        if approval and all(_consume_approval(case_id, i, run_id) for i in approval[1])
-        else None
-    )
     item = {
         "run_id": run_id,
         "client_id": caller or AGENT_CLIENT_ID,
         "secret_sha256": secret_sha256,
-        "approved": approved_write is not None,
         "expires_at": now + _GRANT_TTL_SECONDS,
     }
-    if approved_write:
-        item["approved_write"] = approved_write
-        item["approvers"] = approval[2]
+    if write:
+        item["digest"], item["target"] = write["digest"], write["target"]
     if case_id:
         item["case_id"] = case_id
     # `POST /runs` authorized it (the caller may author the pack); the run checks refuse
@@ -912,6 +1161,7 @@ def _write_grant(
     attended: bool,
     caller: str = "",
     secret_sha256: str = "",
+    write: dict | None = None,
 ) -> None:
     """Put the run grant. Raises on failure, which stops the run before it starts."""
     if not RUN_GRANTS_TABLE or not AGENT_CLIENT_ID:
@@ -926,6 +1176,7 @@ def _write_grant(
         now=int(time.time()),
         caller=caller,
         secret_sha256=secret_sha256,
+        write=write,
     )
     dynamodb.Table(RUN_GRANTS_TABLE).put_item(Item=item)
 
@@ -955,22 +1206,23 @@ def _invoke_agent(
     run_id: str = "",
     attended: bool = False,
     user_token: str = "",
+    resume: list | None = None,
+    owner: str = "",
+    write: dict | None = None,
 ) -> dict:
     """Invoke AgentCore over AG-UI with a Cognito bearer token and the acting subject.
+
+    `resume`, `owner` and `write` are a decision's (`_handle_decision`): the AG-UI resume
+    that answers the interrupt the run paused on, the thread's starter, whose Memory holds
+    it, and the approved write's `{digest, target}` for the grant.
 
     Returns the run's terminal outcome so the caller can decide whether the case was
     actually processed. Raises on transport failure or on exceeding the run budget.
     """
     deadline = _run_deadline(context)
     region = os.environ.get("AWS_REGION", "us-east-1")
-    agent_arn = ssm.get_parameter(Name=RUNTIME_ARN_PARAMETER)["Parameter"]["Value"]
-    escaped = urllib.parse.quote(agent_arn, safe="")
-    url = f"https://bedrock-agentcore.{region}.amazonaws.com/runtimes/{escaped}/invocations?qualifier=DEFAULT"
-
-    # `write`, and only `write`: this token starts a run that posts to SAP.
-    token = get_delegating_token()
     # One case, one Runtime session. Memory keys on (actor_id, session_id), so a
-    # per-delivery id puts every poller run and ticket-action callback for a case in its
+    # per-delivery id puts every poller run and reply for a case in its
     # own partition and the agent resumes nothing it just did. The direct path already
     # passes the case-derived id and the run id its claim published; this derives the
     # same value for the queued path. A run with no resolvable case (an unparseable
@@ -983,6 +1235,57 @@ def _invoke_agent(
             else f"sqs-{int(time.time())}-{uuid.uuid4().hex}"
         )
     run_id = run_id or str(uuid.uuid4())
+    if resume is None:
+        _supersede_open(payload.get("case_id") or "", session_id, run_id)
+    # The channel the agent publishes this run on (agent/basic_agent.py), and how many
+    # events this end read of it, kept when a read raises.
+    channel = run_channel(payload.get("case_id") or "", session_id)
+    read = [0]
+    terminal = "none"
+    try:
+        terminal = _run_on_runtime(
+            payload,
+            subject=subject,
+            deadline=deadline,
+            region=region,
+            session_id=session_id,
+            run_id=run_id,
+            attended=attended,
+            user_token=user_token,
+            read=read,
+            resume=resume,
+            owner=owner,
+            write=write,
+        )
+    finally:
+        # A stopped, crashed or timed-out run publishes no terminal event, and the app
+        # holds the turn until one arrives: this one, numbered after every event read.
+        if terminal == "none":
+            _close_on_channel(channel, run_id, seq_start=read[0] + 1)
+    return {"terminal": terminal}
+
+
+def _run_on_runtime(
+    payload: dict,
+    *,
+    subject: str,
+    deadline: float,
+    region: str,
+    session_id: str,
+    run_id: str,
+    attended: bool,
+    user_token: str,
+    read: list[int],
+    resume: list | None = None,
+    owner: str = "",
+    write: dict | None = None,
+) -> str:
+    """One run on the runtime: its grant, the call, the drained stream. The terminal."""
+    agent_arn = ssm.get_parameter(Name=RUNTIME_ARN_PARAMETER)["Parameter"]["Value"]
+    escaped = urllib.parse.quote(agent_arn, safe="")
+    url = f"https://bedrock-agentcore.{region}.amazonaws.com/runtimes/{escaped}/invocations?qualifier=DEFAULT"
+    # `write`, and only `write`: this token starts a run that posts to SAP.
+    token = get_delegating_token()
     # Before the Runtime call, and not inside a try: a grant that fails to write means
     # the run would be refused at the Gateway on its first gated call, so it must not
     # start at all.
@@ -995,6 +1298,7 @@ def _invoke_agent(
         attended=attended,
         caller=person_key(user_token) if user_token else "",
         secret_sha256=grant_digest,
+        write=write,
     )
 
     # The Runtime serves the AG-UI contract, so the request body must be a well-formed
@@ -1012,7 +1316,10 @@ def _invoke_agent(
         # RunAgentInput requires the key; nothing reads it back, so it carries no
         # duplicate of the caseId/trigger already in forwardedProps.erpPayload.
         "state": None,
-        "messages": [
+        # A resume carries no turn: it answers the interrupt the thread paused on.
+        "messages": []
+        if resume
+        else [
             {
                 "id": f"input-{run_id}",
                 "role": "user",
@@ -1021,7 +1328,13 @@ def _invoke_agent(
         ],
         "tools": [],
         "context": [],
-        "forwardedProps": {"erpPayload": payload},
+        "forwardedProps": {
+            "erpPayload": payload,
+            # The thread's starter, whose Memory holds the paused write; the agent reads
+            # it on a resume only (agent/basic_agent.py).
+            **({"run": {"owner": owner}} if owner else {}),
+        },
+        **({"resume": resume} if resume else {}),
     }
 
     headers = {
@@ -1030,11 +1343,11 @@ def _invoke_agent(
         "Content-Type": "application/json",
         "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": session_id,
     }
-    # The acting human's OIDC subject. auth.py turns it into the Memory actorId, the
+    # The acting human's OIDC subject. The agent's identity module turns it into the Memory actorId, the
     # audit initiator and the trace, and trusts it because it can only reach the
     # container from a machine-credentialed caller: the Runtime's authorizer accepts
     # the machine client alone and its header allowlist is what lets this through at
-    # all (both in business_operations/runtime.py). Absent, not empty — auth.py rejects a
+    # all (both in business_operations/runtime.py). Absent, not empty — that module rejects a
     # blank value, and a robot-initiated run with no human behind it should resolve to
     # the machine subject as it always has.
     if subject:
@@ -1060,7 +1373,7 @@ def _invoke_agent(
         ) as resp:
             status = resp.status
             try:
-                byte_count, terminal = _drain_stream(resp, deadline=deadline)
+                byte_count, terminal = _drain_stream(resp, deadline=deadline, read=read)
             except TimeoutError:
                 # `InvokeAgentRuntime` does not cancel the container when this end gives
                 # up — measured live: the runtime kept running and applying side
@@ -1076,7 +1389,31 @@ def _invoke_agent(
     logger.info(
         f"Agent response: {status} ({byte_count} bytes) run={run_id} terminal={terminal}"
     )
-    return {"terminal": terminal}
+    return terminal
+
+
+def _close_on_channel(channel: str, run_id: str, *, seq_start: int) -> None:
+    """One RUN_ERROR on the run's channel, numbered `seq_start`. Never raises.
+
+    Best effort: losing it costs the app a reload, and a failure here must never
+    change the outcome this run records.
+    """
+    if not RUN_EVENTS_DOMAIN_PARAMETER:
+        return
+    try:
+        # `run_events.publisher` reads the domain from the environment.
+        os.environ["RUN_EVENTS_HTTP_DOMAIN"] = ssm.get_parameter(
+            Name=RUN_EVENTS_DOMAIN_PARAMETER
+        )["Parameter"]["Value"]
+        publisher = run_events.publisher(channel, run_id, seq_start=seq_start)
+        if publisher is not None:
+            publisher.publish(NOT_FINISHED)
+            publisher.close(wait=True)
+    except Exception as error:  # noqa: BLE001 - logged by class; the run's outcome stands
+        logger.warning(
+            f"[CHANNEL] could not close run {run_id} on {channel}: "
+            f"{type(error).__name__}"
+        )
 
 
 def _stop_orphaned_session(agent_arn: str, session_id: str, run_id: str) -> None:
@@ -1166,32 +1503,42 @@ def _run_deadline(context) -> float:
     return time.monotonic() + budget
 
 
-def _note_terminal(line: str, seen: set[str]) -> None:
-    """Record a terminal event if `line` is an SSE `data:` line carrying one.
+def _note_terminal(line: str, seen: set[str]) -> int:
+    """1 for an SSE `data:` line, recording a terminal event it carries; else 0.
 
     By the event's `type`, never by a substring: model output and echoed SAP fields
     can hold the text "RUN_ERROR", and matching it anywhere failed every run of a
     case whose record did.
     """
     if not line.startswith("data:"):
-        return
+        return 0
     try:
         event = json.loads(line[5:])
     except ValueError:
-        return
+        return 1
     if not isinstance(event, dict):
-        return
+        return 1
     kind = event.get("type")
     if kind in ("RUN_ERROR", "RUN_FINISHED"):
         seen.add(kind)
+    outcome = event.get("outcome")
+    if (
+        kind == "RUN_FINISHED"
+        and isinstance(outcome, dict)
+        and outcome.get("type") == "interrupt"
+    ):
+        seen.add(INTERRUPTED)
     if kind == "RUN_ERROR" and event.get("code") in (
         *_DELIBERATE_STOP_CODES,
         *_PARKED_BY_AGENT_CODES,
     ):
         seen.add(event["code"])
+    return 1
 
 
-def _drain_stream(resp, *, deadline: float) -> tuple[int, str]:
+def _drain_stream(
+    resp, *, deadline: float, read: list[int] | None = None
+) -> tuple[int, str]:
     """Consume the AG-UI stream, reporting size and terminal outcome.
 
     Nothing downstream replays the events, so the body is scanned line by line as it
@@ -1199,9 +1546,12 @@ def _drain_stream(resp, *, deadline: float) -> tuple[int, str]:
     of megabytes. Only the unfinished last line is kept, so an event split across two
     reads is still read whole, and a line too long to be a terminal event is dropped.
 
-    Returns (bytes read, terminal outcome: "RUN_FINISHED" / "RUN_ERROR" /
-    a value from _DELIBERATE_STOP_CODES / "none").
+    Returns (bytes read, terminal outcome: "RUN_FINISHED" / INTERRUPTED (a run that
+    finished paused on people's approval) / "RUN_ERROR" / a value from
+    _DELIBERATE_STOP_CODES / "none"). `read[0]` counts the `data:` events as
+    they arrive, so it holds when a read raises.
     """
+    read = read if read is not None else [0]
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     byte_count = 0
     seen: set[str] = set()
@@ -1228,11 +1578,14 @@ def _drain_stream(resp, *, deadline: float) -> tuple[int, str]:
             if overlong:
                 overlong = False
                 continue
-            _note_terminal(line.rstrip("\r"), seen)
+            read[0] += _note_terminal(line.rstrip("\r"), seen)
         if len(pending) > _MAX_TERMINAL_LINE_CHARS:
+            read[0] += pending.startswith("data:")
             pending, overlong = "", True
     if not overlong:
-        _note_terminal((pending + decoder.decode(b"", final=True)).rstrip("\r"), seen)
+        read[0] += _note_terminal(
+            (pending + decoder.decode(b"", final=True)).rstrip("\r"), seen
+        )
 
     # A deliberate stop is a RUN_ERROR subtype, and a failure outranks a completion:
     # a stream reporting both is not a success.
@@ -1244,6 +1597,8 @@ def _drain_stream(resp, *, deadline: float) -> tuple[int, str]:
         ),
         "RUN_ERROR"
         if "RUN_ERROR" in seen
+        else INTERRUPTED
+        if INTERRUPTED in seen
         else "RUN_FINISHED"
         if "RUN_FINISHED" in seen
         else "none",

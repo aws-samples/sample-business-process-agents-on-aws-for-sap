@@ -12,7 +12,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table"
+} from "@sap-kit/app/ui/table"
 import {
   Card,
   CardAction,
@@ -20,12 +20,12 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+} from "@sap-kit/app/ui/card"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { Button } from "@sap-kit/app/ui/button"
+import { Input } from "@sap-kit/app/ui/input"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
 import { ReasonButton } from "@/components/ReasonButton"
 import { Fact, Facts, PartHeader, SetHereBadge } from "@/components/packs/PartHeader"
 import { useApi } from "@/hooks/useApi"
@@ -102,7 +102,7 @@ export function ControlsPart({ pack }: { pack: UseCasePack }) {
             <CardHeader>
               <CardTitle>People</CardTitle>
               <CardDescription>
-                Groups from your identity provider. An approver never approves a ticket they raised.
+                Groups from your identity provider. In production, an approver never approves a run they started.
               </CardDescription>
             </CardHeader>
             <CardContent>

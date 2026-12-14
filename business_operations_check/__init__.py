@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Interceptor check: the business-operations run checks.
 
-The platform's Gateway interceptor runs `check` for this use case's targets only
+The platform's Gateway interceptor runs `check` for this use case's targets, the SAP
+layer's and, while `knowledge.enterprise_documents` names a base, the knowledge layer's
 (gateway.interceptor_extensions in platform.yaml, request_headers: true), before
 Cedar. `run_checks.decide` holds the decision; this module does its reads.
 
@@ -21,10 +22,16 @@ What it reads, all from the use case's own stack:
 - `<SSM_PREFIX>/layers/sap/claims/business-operations`, only while those settings are not
   trusted: its `callers` say which apps are this use case's, so another use case's call
   on a `sap-` target is not refused with them.
-- The run grant (`run_id`, `client_id`, `secret_sha256`, `case_id`, `packs`,
-  `approved`, `approved_write`, `rehearsal`, `ask`, `expires_at`), written by the
-  invoker before it starts a run.
-- A ticket's `case_id`, for `demo_get_ticket`.
+- `<SSM_PREFIX>/layers/knowledge/claims/business-operations`, likewise, for a `kb-` target:
+  its `callers` are the apps that run the agent.
+- The emergency stop, on each of this use case's own SAP writes: the SSM parameter the
+  settings name as `stop_parameter`, read uncached with the platform kit's module
+  (`emergency_stop.py`, linked here). Settings that name none, or a stop that cannot be read,
+  count as a stop standing, so the write is refused.
+- The run grant (`run_id`, `client_id`, `secret_sha256`, `case_id`, `packs`, `rehearsal`,
+  `ask`, `expires_at`, and after people approved a write its `digest`, `target` and, once
+  made, `spent_at`), written by the invoker before it starts a run. The check marks the
+  approved write spent as it lets it through (`run_grant.spend_write`), its one write.
 - The case's `pack_id`, `key` and `attributes.amount`/`attributes.currency`, the
   pack's `AUTO_WRITE_LIMIT_USD` override from the config table, and `registry.json`
   (kept for REGISTRY_TTL_SECONDS), which holds each pack's `case_document_check`, `write_amount_field` and `sap_system`.
@@ -42,7 +49,7 @@ import os
 import time
 from decimal import Decimal, InvalidOperation
 
-from . import run_checks, run_grant, trusted
+from . import emergency_stop, run_checks, run_grant, trusted
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +59,8 @@ GRANT_HEADER = "x-business-operations-run-grant"
 PARAMETER = "/use-cases/business-operations/run-checks"
 #: This use case's SAP access claim, which the SAP layer's check trusts the same way.
 CLAIM_PARAMETER = "/layers/sap/claims/business-operations"
+#: Its knowledge-layer claim (business_operations/knowledge.py), likewise.
+KNOWLEDGE_CLAIM_PARAMETER = "/layers/knowledge/claims/business-operations"
 _REGISTRY_KEY = "registry.json"
 _CONSTANT_NS_PREFIX = "constant#"
 
@@ -91,10 +100,10 @@ def _config() -> dict:
     return _settings
 
 
-def _claim_callers() -> frozenset[str]:
-    """The apps this use case's SAP claim names, read only when the settings are not
-    trusted: a separate parameter, written by CloudFormation too."""
-    name = os.environ["SSM_PREFIX"] + CLAIM_PARAMETER
+def _claim_callers(parameter: str = CLAIM_PARAMETER) -> frozenset[str]:
+    """The apps a claim of this use case names (its SAP claim by default), read only when
+    the settings are not trusted: a separate parameter, written by CloudFormation too."""
+    name = os.environ["SSM_PREFIX"] + parameter
     return frozenset(
         json.loads(trusted.cloudformation_wrote(_client("ssm"), name))["callers"]
     )
@@ -112,6 +121,20 @@ def _sap_callers() -> frozenset[str]:
         return frozenset(_config()["sap_callers"])
     except trusted.Untrusted:
         return _claim_callers()
+
+
+def _knowledge_callers() -> frozenset[str]:
+    """The apps this use case answers for on the `kb-` targets: the ones that run the agent.
+
+    From the settings, or, when they are not trusted, from its knowledge claim, which
+    names the same apps: as on the `sap-` targets, other use cases' `kb-` calls must not
+    be refused with this use case's settings. An app the claim names goes on to read the
+    grant, which needs the settings, so it is still refused.
+    """
+    try:
+        return frozenset(_config()["agent_callers"])
+    except trusted.Untrusted:
+        return _claim_callers(KNOWLEDGE_CLAIM_PARAMETER)
 
 
 def _client_id(headers: dict | None) -> str:
@@ -144,16 +167,27 @@ def _grant(run_id: str) -> run_checks.Grant | None:
         client_id=str(item["client_id"]),
         case_id=str(item["case_id"]) if item.get("case_id") else None,
         packs=frozenset(str(p) for p in packs) if packs is not None else None,
-        approved=item.get("approved") is True,
         expires_at=int(item["expires_at"]),
-        approved_write=item.get("approved_write")
-        if isinstance(item.get("approved_write"), dict)
-        else None,
         rehearsal=item.get("rehearsal") is True,
         ask=item.get("ask") is True,
         secret_sha256=str(item.get("secret_sha256") or ""),
-        approvers=frozenset(str(a) for a in item.get("approvers") or []),
+        digest=str(item.get("digest") or ""),
+        target=str(item.get("target") or ""),
+        spent="spent_at" in item,
     )
+
+
+def _spend(grant: run_checks.Grant) -> bool:
+    return run_grant.spend_write(
+        _table("run_grants_table"), grant, now=int(time.time())
+    )
+
+
+def _stopped() -> bool:
+    name = _config().get("stop_parameter")
+    if not name:
+        return True
+    return emergency_stop.standing(_client("ssm"), name) is not None
 
 
 def _packs() -> dict:
@@ -195,13 +229,32 @@ def _constants(pack: str) -> dict:
     return _declared(pack).get("constants") or {}
 
 
-def _case_document_check(pack: str) -> dict | None:
+def _names_map(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    )
+
+
+def _rule(rule: object) -> bool:
+    """One rule of a list-form case_document_check, as pack.schema.json shapes it."""
+    return (
+        isinstance(rule, dict)
+        and isinstance(rule.get("service"), str)
+        and _names_map(rule.get("params"))
+        and isinstance(rule.get("entities", []), list)
+        and all(isinstance(e, str) for e in rule.get("entities", []))
+        and isinstance(rule.get("amount_field", ""), str)
+    )
+
+
+def _case_document_check(pack: str) -> dict | list | None:
     document_check = _declared(pack).get("case_document_check")
     if document_check is None:
         return None
-    if not isinstance(document_check, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in document_check.items()
-    ):
+    if isinstance(document_check, list):
+        if not all(map(_rule, document_check)):
+            raise ValueError(f"{pack}'s case_document_check has a malformed rule")
+    elif not _names_map(document_check):
         raise ValueError(f"{pack}'s case_document_check is not a map of names")
     return document_check
 
@@ -250,6 +303,10 @@ def _pack_system(pack: str) -> str | None:
     return str(system) if system else None
 
 
+def _limit_currency(pack: str) -> str:
+    return str(_declared(pack).get("limit_currency") or run_checks.LIMIT_CURRENCY)
+
+
 def _any_limit_declared() -> bool:
     return any(run_checks.LIMIT_SYMBOL in _constants(p) for p in _packs())
 
@@ -293,16 +350,6 @@ def _case_pack(case_id: str) -> str | None:
     return _case_pack_cache[case_id]
 
 
-def _ticket_case(ticket_id: str) -> str | None:
-    item = (
-        _table("tickets_table")
-        .get_item(Key={"ticket_id": ticket_id}, ProjectionExpression="case_id")
-        .get("Item")
-        or {}
-    )
-    return str(item.get("case_id") or "") or None
-
-
 def _process_type_pack(process_type: str) -> str | None:
     # An incomplete pack (its source still awaits a SAP survey) routes no process type, and a
     # type two complete packs claim routes nowhere, as in the agent's registry.
@@ -322,12 +369,13 @@ _LOOKUPS = run_checks.Lookups(
     any_limit_declared=_any_limit_declared,
     case=_case,
     case_pack=_case_pack,
-    ticket_case=_ticket_case,
     process_type_pack=_process_type_pack,
     case_document_check=_case_document_check,
-    dual_limit=lambda pack: _limit(pack, run_checks.DUAL_LIMIT_SYMBOL),
     amount_field=_amount_field,
     pack_system=_pack_system,
+    limit_currency=_limit_currency,
+    stopped=_stopped,
+    spend=_spend,
 )
 
 
@@ -345,6 +393,7 @@ def check(body: dict, headers: dict | None) -> str | None:
         app_id=lambda: _app_id(headers),
         sap_callers=_sap_callers,
         agent_callers=lambda: frozenset(_config()["agent_callers"]),
+        knowledge_callers=_knowledge_callers,
         now=int(time.time()),
         lookups=_LOOKUPS,
     )

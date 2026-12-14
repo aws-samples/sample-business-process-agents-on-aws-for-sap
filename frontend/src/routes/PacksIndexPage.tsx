@@ -13,11 +13,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table"
-import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+} from "@sap-kit/app/ui/table"
+import { Button } from "@sap-kit/app/ui/button"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@sap-kit/app/ui/empty"
 import { ReasonButton } from "@/components/ReasonButton"
 import { SandboxMarker } from "@/components/SandboxMarker"
 import { NewPackDialog } from "@/components/packs/NewPackDialog"

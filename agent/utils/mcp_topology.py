@@ -5,12 +5,20 @@
 The Gateway is shared by every use case on the platform, so a tool is matched by its
 full, target-prefixed name (`business-operations-case-management___get_case_state`),
 never by the bare tool name another tenant's target may also use. A run only ever sees
-this use case's own targets and the SAP layer's, where the layer holds it to its claim.
+this use case's own targets and the SAP layer's, where the layer holds it to its claim,
+and the knowledge layer's tools the runtime names by full name in `KNOWLEDGE_TOOLS`.
 
-Pure stdlib so the unit suite can import it (basic_agent.py pulls in strands and mcp).
+Pure stdlib so the unit suite can import it (basic_agent.py pulls in strands and mcp):
+`create_gateway_client` imports the kit's Gateway client (`utils/gateway.py`, linked from
+`sap_kit/agent/gateway.py`) only when it is called.
 """
 
 from __future__ import annotations
+
+import logging
+import os
+
+logger = logging.getLogger(__name__)
 
 #: Every target of this use case starts with one: its own, and the SAP layer's
 #: (business_operations/names.py, layers/sap/lib/sap_layer/names.py).
@@ -18,6 +26,9 @@ TARGET_PREFIXES = ("business-operations-", "sap-")
 TOOL_SEPARATOR = "___"
 #: The SAP layer's targets, one per system: `sap-<system>`.
 SAP_TARGET_PREFIX = "sap-"
+#: The knowledge layer's targets, `kb-<base>`, and the one tool a run may hold there.
+KNOWLEDGE_TARGET_PREFIX = "kb-"
+KNOWLEDGE_TOOL = "Retrieve"
 
 # The bare tool names the agent must never hold, on any of our targets: the
 # SOP management tools, which read, rewrite and delete SOPs across every pack. No target
@@ -43,7 +54,6 @@ SAP_WRITE_TOOLS = frozenset(
 # (business_operations_check/run_checks.py).
 _READ_ONLY_DENIED_TOOLS = SAP_WRITE_TOOLS | {
     "update_case_state",
-    "demo_create_ticket",
     "send_notification",
 }
 
@@ -80,11 +90,17 @@ def permitted(
     allowed_tools: list[str] | None,
     read_only: bool = False,
     sap_system: str | None = None,
+    knowledge_tools: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether a run may hold the Gateway tool `full_name` (`<target>___<tool>`).
 
     A pack that names its `sap_system` holds that system's SAP tools and no other's.
+    `knowledge_tools`, the knowledge layer's reads this deployment claims, every run
+    holds, whatever its pack lists: they are matched by full name, so another base
+    stays hidden.
     """
+    if full_name in knowledge_tools and is_knowledge_read(full_name):
+        return True
     target, sep, tool = full_name.partition(TOOL_SEPARATOR)
     if not sep or not target.startswith(TARGET_PREFIXES):
         return False
@@ -102,6 +118,31 @@ def permitted(
     if tool in denied:
         return False
     return allowed_tools is None or full_name in set(allowed_tools)
+
+
+def is_knowledge_read(full_name: str) -> bool:
+    """`kb-<base>___Retrieve`: a read, so it holds in a rehearsal or an ask turn too."""
+    target, sep, tool = full_name.partition(TOOL_SEPARATOR)
+    return (
+        bool(sep)
+        and target.startswith(KNOWLEDGE_TARGET_PREFIX)
+        and target != KNOWLEDGE_TARGET_PREFIX
+        and tool == KNOWLEDGE_TOOL
+    )
+
+
+def knowledge_tools() -> frozenset[str]:
+    """`KNOWLEDGE_TOOLS`, set by the runtime stack (business_operations/runtime.py): the
+    knowledge layer's reads every run holds. Only `kb-<base>___Retrieve` names count, so
+    a stray entry cannot hand a run another target's tool, a write among them."""
+    names = {t.strip() for t in os.environ.get("KNOWLEDGE_TOOLS", "").split(",")}
+    names.discard("")
+    ignored = sorted(n for n in names if not is_knowledge_read(n))
+    if ignored:
+        logger.warning(
+            "KNOWLEDGE_TOOLS: ignoring %s, not kb-<base>___Retrieve", ignored
+        )
+    return frozenset(names - set(ignored))
 
 
 def bare_names(registered: list[str]) -> dict[str, str]:
@@ -139,8 +180,42 @@ def build_tool_filters(
     """
     # An empty list grants nothing; only None (no pack routed) means the denylists alone.
     allowed = None if allowed_tools is None else list(allowed_tools)
+    knowledge = knowledge_tools()
 
     def permit(tool) -> bool:
-        return permitted(tool.mcp_tool.name, allowed, read_only, sap_system)
+        return permitted(tool.mcp_tool.name, allowed, read_only, sap_system, knowledge)
 
     return {"allowed": [permit]}
+
+
+def create_gateway_client(
+    allowed_tools: list[str] | None = None,
+    audit_context: dict | None = None,
+    read_only: bool = False,
+    bearer: str | None = None,
+    sap_system: str | None = None,
+    run_grant: str | None = None,
+):
+    """The kit's Gateway client, holding the tools `build_tool_filters` permits and sending
+    the audit headers and the run grant's secret on every call.
+
+    `bearer`: a person's verified token (identity.forwarded_user_token) to call the Gateway
+    with instead of the vault's machine token. `sap_system`: the pack's, whose SAP tools are
+    the only SAP tools the run holds. `run_grant`: the secret of the run's grant, which the
+    run checks require beside the run id.
+    """
+    from .gateway import gateway_client
+
+    (permit,) = build_tool_filters(
+        allowed_tools, read_only=read_only, sap_system=sap_system
+    )["allowed"]
+    logger.info(
+        "Gateway tool filter: %s%s",
+        allowed_tools or "discovery (own targets, no SAP writes)",
+        ", read only" if read_only else "",
+    )
+    return gateway_client(
+        permit,
+        headers={**audit_headers(audit_context), GATEWAY_GRANT_HEADER: run_grant or ""},
+        bearer=bearer,
+    )

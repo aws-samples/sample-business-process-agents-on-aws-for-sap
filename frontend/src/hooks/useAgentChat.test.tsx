@@ -9,7 +9,7 @@ import { CaseStatus, Type as TraceSegmentType } from "@/types/cases"
 import type { AgentTrace, WorkItem } from "@/types/cases"
 import { fetchCase } from "@/services/casesService"
 import { clearAllTranscripts, getTranscript } from "@/hooks/transcript"
-import { buildPromptWithHistory } from "@business-operations/run-client"
+import { buildPromptWithHistory } from "@/lib/run/prompt"
 import { setAgentActivity, useAgentActivity } from "@/hooks/agentActivity"
 import { AP_PACK } from "@/test/packs"
 
@@ -35,23 +35,31 @@ vi.mock("@/hooks/useApi", () => ({
 vi.mock("react-oidc-context", () => ({ useAuth: () => ({ isAuthenticated: true }) }))
 
 let channelHandler: ((envelope: RunEventEnvelope) => void) | undefined
+/** What the socket answers a subscribe with. AppSync acknowledges one it admits, and that
+ *  acknowledgement is what makes the session channel, and so the chat, ready. */
+let socketAnswer: "subscribed" | "closed" = "subscribed"
 const closeChannel = vi.fn()
-// Only the socket is stubbed. `@business-operations/run-client` also exports the reduction this suite is
-// here to exercise — `RunFollower`, the reducer, the trace replay — so the real module is
-// spread back in and just its transport swapped. Standing in for the whole barrel would
-// stub out the code under test.
-vi.mock("@business-operations/run-client", async () => ({
-  ...(await vi.importActual<typeof import("@business-operations/run-client")>(
-    "@business-operations/run-client"
+// Only the socket is stubbed: the kit's channel module, spread back in with just its
+// transport swapped, so `RunFollower` and the reducer run for real.
+vi.mock("@sap-kit/app/run/channel.ts", async () => ({
+  ...(await vi.importActual<typeof import("@sap-kit/app/run/channel.ts")>(
+    "@sap-kit/app/run/channel.ts"
   )),
-  subscribeRunEvents: vi.fn((options: { onEvent: (e: RunEventEnvelope) => void }) => {
-    channelHandler = options.onEvent
-    return { close: closeChannel }
-  }),
+  subscribeRunEvents: vi.fn(
+    (options: {
+      onEvent: (e: RunEventEnvelope) => void
+      onStatus?: (status: "subscribed" | "closed") => void
+    }) => {
+      channelHandler = options.onEvent
+      queueMicrotask(() => options.onStatus?.(socketAnswer))
+      return { close: closeChannel }
+    }
+  ),
 }))
 
 import { useAgentChat } from "@/hooks/useAgentChat"
-import { subscribeRunEvents, type RunEventEnvelope } from "@business-operations/run-client"
+import { CHANNEL_CLOSED } from "@sap-kit/app/chat/useRunChat"
+import { subscribeRunEvents, type RunEventEnvelope } from "@sap-kit/app/run/channel.ts"
 
 const CASE_A = "ap-aaaaaaaaaaaaaaaaaaaaaaaaaa"
 const CASE_B = "ap-bbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -69,7 +77,7 @@ const OTHER_MESSAGE_ID = "86d6f705-1c70-4e9d-adb0-ef25886d1dee"
 const TOOL_USE_ID = "tooluse_Fk3VR1TtDShro0M87WDbL5"
 
 /** A tool call the agent started and never finished. Field names come from the reducer
- *  (`packages/run-client/src/reducer.ts`), and
+ *  (`sap_kit/app-kit/run/reducer.ts`), and
  *  `parentMessageId` is on the real frame — without it the tool opens a bubble of its own
  *  instead of landing on the message the deltas are writing. */
 const toolCallStart = {
@@ -128,6 +136,8 @@ function justWritten() {
 /** `isLoading` as of every render. A test about the handover from the POST to `live_run`
  *  needs the frames in between, not just the value it settles on. */
 const loadingRenders: boolean[] = []
+/** What the last Process or rehearsal handed back to its caller: a refusal, or null. */
+let handedBack: string | null | undefined
 
 /** The hook, with the controls a test needs: send a message, process a case, change the
  *  case — plus the busy state as the UI reads it, per slot and for the case on screen. */
@@ -147,13 +157,29 @@ function Harness() {
       <span data-testid="running-b">{chat.isRunning(CASE_B) ? "running" : "idle"}</span>
       <span data-testid="slot">{chat.slotKey}</span>
       <span data-testid="error">{chat.error ?? ""}</span>
+      <span data-testid="input">{chat.input}</span>
+      <span data-testid="ready">{chat.ready ? "ready" : "waiting"}</span>
       <button onClick={() => void chat.send("hello")}>send</button>
       <button onClick={() => void chat.narrate("brief me")}>narrate</button>
       {/* Called the way ChatInput calls it — the returned promise is dropped, so a rejection
           inside `stop` reaches nobody. */}
       <button onClick={() => void chat.stop()}>stop</button>
       {/* One argument: a case id is opaque, so the caller has nothing to take apart. */}
-      <button onClick={() => void chat.processCase(CASE_B)}>process-b</button>
+      <button onClick={() => void chat.processCase(CASE_B).then(r => (handedBack = r))}>
+        process-b
+      </button>
+      <button onClick={() => void chat.processCase(CASE_B, "price_variance")}>
+        process-b-typed
+      </button>
+      <button
+        onClick={() =>
+          void chat
+            .rehearse("finance_ops", "price_variance", "a made-up invoice")
+            .then(r => (handedBack = r))
+        }
+      >
+        rehearse
+      </button>
       <button onClick={() => navigate(`/?case=${CASE_B}`)}>goto-b</button>
       <button onClick={() => navigate(`/?case=${CASE_A}`)}>goto-a</button>
       <button onClick={() => navigate("/")}>goto-none</button>
@@ -182,7 +208,7 @@ async function click(name: string) {
 }
 
 const AWS_EXPORTS = {
-  // Required: the ready gate reads this, and `startRun` builds its URL from it.
+  // Required: the ready gate reads this, and the kit's `useRunChat` builds its URLs from it.
   apiUrl: "https://api.test",
   runEventsHttpDomain: "abc.appsync-api.us-east-1.amazonaws.com",
   runEventsRealtimeDomain: "abc.appsync-realtime-api.us-east-1.amazonaws.com",
@@ -192,8 +218,8 @@ const AWS_EXPORTS = {
  *  because these two routes are the only ones in this hook that go to API Gateway, and its
  *  authorizer is what decides whether the request reaches the Lambda at all. */
 let startCalls: Array<{ url: string; body: Record<string, unknown>; token: string }> = []
-/** Holds a POST open. The POST being in flight is all `isRunning` reports now, so a test
- *  about two slots at once has to be able to keep one from resolving. */
+/** Holds a POST open, so a test about two slots at once can have both busy before either
+ *  run has a name. */
 let runsGate: ((body: Record<string, unknown>) => Promise<void>) | undefined
 /** Set to make `POST /runs/stop` refuse. The realistic case is a 403 from the stop route's
  *  narrowed IAM scope, and the operator has to hear about it: the run is still going. */
@@ -207,6 +233,8 @@ let stopRefused = false
 let startStatus: number | undefined
 /** The body that answer carries; the default names the run in flight. */
 let startBody: Record<string, unknown> = { error: "already_running", run_id: "run-held" }
+/** Starts asked for so far: the nth is `run-<n>`, numbered before its gate holds it. */
+let runCount = 0
 
 beforeEach(() => {
   clearAllTranscripts()
@@ -228,6 +256,8 @@ beforeEach(() => {
   stopRefused = false
   startStatus = undefined
   startBody = { error: "already_running", run_id: "run-held" }
+  runCount = 0
+  handedBack = undefined
   // One stub, three answers: config, /runs, /runs/stop. A catch-all here would let a
   // test asserting on a POST body pass against the aws-exports response.
   vi.stubGlobal(
@@ -237,6 +267,7 @@ beforeEach(() => {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
         const auth = (init?.headers as Record<string, string> | undefined)?.Authorization
         startCalls.push({ url, body, token: String(auth ?? "").replace("Bearer ", "") })
+        const runId = url.endsWith("/runs") ? `run-${++runCount}` : ""
         await runsGate?.(body)
         if (stopStatus && url.endsWith("/runs/stop")) {
           return new Response(JSON.stringify({ error: "not authorized" }), { status: stopStatus })
@@ -249,7 +280,7 @@ beforeEach(() => {
             status: startStatus,
           })
         }
-        return new Response(JSON.stringify({ run_id: "run-1", session_id: "session-1" }), {
+        return new Response(JSON.stringify({ run_id: runId, session_id: "session-1" }), {
           status: 202,
         })
       }
@@ -259,6 +290,7 @@ beforeEach(() => {
   // All three belong to the mount under test. A handler left over from the last test
   // would satisfy the wait for one immediately and push events at an unmounted tab.
   channelHandler = undefined
+  socketAnswer = "subscribed"
   closeChannel.mockClear()
   vi.mocked(subscribeRunEvents).mockClear()
 })
@@ -271,6 +303,7 @@ afterEach(() => {
 /** Wait until the case's first record has been read and the runtime is confirmed. */
 async function settle() {
   await waitFor(() => expect(vi.mocked(fetchCase)).toHaveBeenCalledWith(CASE_A, "id"))
+  await waitFor(() => expect(screen.getByTestId("ready")).toHaveTextContent("ready"))
   await act(async () => {
     await Promise.resolve()
   })
@@ -287,7 +320,7 @@ async function publish(
 ) {
   await waitFor(() => expect(channelHandler).toBeDefined())
   await act(async () => {
-    channelHandler!({ caseId: slot, runId, ...(seq === undefined ? {} : { seq }), event })
+    channelHandler!({ key: slot, runId, ...(seq === undefined ? {} : { seq }), event })
   })
 }
 
@@ -306,7 +339,8 @@ describe("useAgentChat chat turns", () => {
     await click("send")
 
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["case", CASE_A] }))
-    // The list carries each case's status and last update, which a turn can move too.
+    // The list carries each case's status and last update, which a turn can move too: at
+    // once when the start is accepted, before the run ends.
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["cases"] })
   })
 
@@ -401,10 +435,11 @@ describe("useAgentChat chat turns", () => {
     // Process button and the chat input, so an operator who started case A and moved on
     // could not touch case B until A finished — which for a real run is minutes.
     //
-    // `isRunning` is the start request now, so two slots busy at once means two POSTs held
-    // open. That is what `runsGate` is for.
+    // A turn holds its slot from the POST until its run's terminal frame. The POSTs are held
+    // open too, so both slots are busy before either run has a name.
     const held = new Map<string, () => void>()
-    runsGate = async body => new Promise<void>(resolve => held.set(String(body.case_id), resolve))
+    runsGate = async body =>
+      new Promise<void>(resolve => held.set((body.subject as { id: string }).id, resolve))
 
     renderChat()
     await settle()
@@ -429,10 +464,14 @@ describe("useAgentChat chat turns", () => {
     expect(getTranscript(CASE_B).map(m => m.content)).toContain("the GR posted late")
     expect(getTranscript(CASE_A).map(m => m.content)).not.toContain("the GR posted late")
 
-    // B's start returning says nothing about A: each run clears only its own slot.
+    // B's run ending says nothing about A: each run clears only its own slot. Its start
+    // answering is not the end of it: the turn holds the slot until its terminal frame.
     await act(async () => {
       held.get(CASE_B)!()
     })
+    await waitFor(() => expect(startCalls).toHaveLength(2))
+    expect(screen.getByTestId("running-b")).toHaveTextContent("running")
+    await publish(CASE_B, { type: "RUN_FINISHED" }, "run-2")
     await waitFor(() => expect(screen.getByTestId("running-b")).toHaveTextContent("idle"))
     expect(screen.getByTestId("running-a")).toHaveTextContent("running")
     // And the input, which belongs to the case on screen: B is done, so B's operator can
@@ -444,6 +483,7 @@ describe("useAgentChat chat turns", () => {
     await act(async () => {
       held.get(CASE_A)!()
     })
+    await publish(CASE_A, { type: "RUN_FINISHED" }, "run-1")
     await waitFor(() => expect(screen.getByTestId("running-a")).toHaveTextContent("idle"))
   })
 
@@ -538,7 +578,9 @@ describe("useAgentChat narration", () => {
 
     await click("narrate")
 
-    await waitFor(() => expect(screen.getByTestId("error").textContent).toMatch(/not be narrated/))
+    await waitFor(() =>
+      expect(screen.getByTestId("error")).toHaveTextContent("The run did not start: boom")
+    )
     expect(getTranscript(slot)).toEqual([])
   })
 })
@@ -546,24 +588,37 @@ describe("useAgentChat narration", () => {
 describe("useAgentChat server-owned runs", () => {
   it("asks on a message and the briefing, and processes only on Process", async () => {
     // The server reads a start with no `intent` as a question, which is given no tool that
-    // changes SAP, a case or a ticket. Only Process may say otherwise.
+    // changes SAP or a case. Only Process may say otherwise.
     renderChat()
     await settle()
 
     await click("send")
     await waitFor(() => expect(startCalls).toHaveLength(1))
-    expect(startCalls[0].body.case_id).toBe(CASE_A)
-    expect(startCalls[0].body).not.toHaveProperty("intent")
+    // The case is the kit's subject, which the API reads as `case_id`; the session is this
+    // tab's, and the server derives the case's own from the subject.
+    expect(startCalls[0].body).toEqual({
+      prompt: expect.any(String),
+      session_id: expect.any(String),
+      subject: { kind: "case", id: CASE_A, label: "This case" },
+    })
 
     await click("goto-none")
     await click("narrate")
     await waitFor(() => expect(startCalls).toHaveLength(2))
-    expect(startCalls[1].body).not.toHaveProperty("intent")
+    // Off a case: the tab's conversation, with no subject.
+    expect(startCalls[1].body).toEqual({
+      prompt: expect.any(String),
+      session_id: expect.any(String),
+    })
 
     await click("process-b")
     await waitFor(() => expect(startCalls).toHaveLength(3))
-    expect(startCalls[2].body.case_id).toBe(CASE_B)
-    expect(startCalls[2].body.intent).toBe("process")
+    expect(startCalls[2].body).toEqual({
+      prompt: expect.any(String),
+      session_id: expect.any(String),
+      subject: { kind: "case", id: CASE_B, label: "This case" },
+      intent: "process",
+    })
   })
 
   it("starts a run through the API", async () => {
@@ -572,8 +627,67 @@ describe("useAgentChat server-owned runs", () => {
     await click("send")
 
     expect(startCalls.map(c => c.url.replace(/^.*\/runs/, "/runs"))).toEqual(["/runs"])
-    expect(startCalls[0].body.case_id).toBe(CASE_A)
+    expect(startCalls[0].body).not.toHaveProperty("case_id")
+    expect(startCalls[0].body.subject).toEqual({ kind: "case", id: CASE_A, label: "This case" })
   })
+
+  it("names the process type when Process is given one", async () => {
+    renderChat()
+    await settle()
+
+    await click("process-b-typed")
+
+    await waitFor(() => expect(startCalls).toHaveLength(1))
+    expect(startCalls[0].body).toEqual({
+      prompt: expect.any(String),
+      session_id: expect.any(String),
+      subject: { kind: "case", id: CASE_B, label: "This case" },
+      intent: "process",
+      process_type: "price_variance",
+    })
+  })
+
+  it("rehearses with no case: the process type and the flag, and no subject", async () => {
+    // `POST /runs` refuses a case beside `rehearse`, so the kit's subject is left off the
+    // body altogether, not sent as null.
+    renderChat()
+    await settle()
+
+    await click("rehearse")
+
+    await waitFor(() => expect(startCalls).toHaveLength(1))
+    expect(startCalls[0].body).toEqual({
+      prompt: "a made-up invoice",
+      session_id: expect.any(String),
+      process_type: "price_variance",
+      rehearse: true,
+    })
+    expect(startCalls[0].body).not.toHaveProperty("subject")
+  })
+
+  it.each(["process-b", "rehearse"])(
+    "hands a refusal of %s back to its caller, and leaves the banner alone",
+    async button => {
+      // The page shows the refusal beside the button that was refused. The same words in the
+      // dock's banner would say it twice.
+      startStatus = 409
+      startBody = { error: "An emergency stop stands." }
+      renderChat()
+      await settle()
+
+      await click(button)
+
+      await waitFor(() => expect(handedBack).toBe("An emergency stop stands."))
+      expect(screen.getByTestId("error")).toHaveTextContent("")
+
+      // A typed question refused the same way is the banner's to show.
+      await click("goto-a")
+      await click("send")
+      await waitFor(() =>
+        expect(screen.getByTestId("error")).toHaveTextContent("An emergency stop stands.")
+      )
+    }
+  )
 
   it("authorizes both run-control routes with the id token", async () => {
     // `/runs` and `/runs/stop` are API Gateway routes, and the COGNITO_USER_POOLS authorizer
@@ -651,14 +765,14 @@ describe("useAgentChat server-owned runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-1",
         event: { type: "TEXT_MESSAGE_CONTENT", messageId: AGENT_MESSAGE_ID, delta: "first half " },
       })
     })
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-1",
         event: { type: "TEXT_MESSAGE_CONTENT", messageId: AGENT_MESSAGE_ID, delta: "second half" },
       })
@@ -676,12 +790,12 @@ describe("useAgentChat server-owned runs", () => {
     await click("send")
 
     await act(async () => {
-      channelHandler!({ caseId: CASE_A, runId: "run-1", event: toolCallStart })
+      channelHandler!({ key: CASE_A, runId: "run-1", event: toolCallStart })
     })
     expect(screen.getByTestId("activity").textContent).not.toBe("")
 
     await act(async () => {
-      channelHandler!({ caseId: CASE_A, runId: "run-1", event: { type: "RUN_FINISHED" } })
+      channelHandler!({ key: CASE_A, runId: "run-1", event: { type: "RUN_FINISHED" } })
     })
     expect(screen.getByTestId("activity").textContent).toBe("")
   })
@@ -697,11 +811,8 @@ describe("useAgentChat server-owned runs", () => {
 
     await click("stop")
 
-    expect(
-      getTranscript(CASE_A)
-        .map(m => m.content)
-        .join("\n")
-    ).toContain("not authorized")
+    await waitFor(() => expect(screen.getByTestId("error")).toHaveTextContent("not authorized"))
+    expect(getTranscript(CASE_A)).toEqual([])
     // And the refetch is not skipped on the way out: the Stop button's own state reads the
     // case record, so the failure path is exactly when it has to be refreshed.
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["case", CASE_A] })
@@ -718,11 +829,11 @@ describe("useAgentChat server-owned runs", () => {
 
     await click("stop")
 
-    expect(
-      getTranscript(CASE_A)
-        .map(m => m.content)
-        .join("\n")
-    ).toContain("Couldn't confirm the run stopped")
+    await waitFor(() =>
+      expect(screen.getByTestId("error")).toHaveTextContent(
+        "Couldn't confirm the run stopped. It may still be finishing."
+      )
+    )
   })
 
   it("says nothing when the run did stop", async () => {
@@ -731,11 +842,13 @@ describe("useAgentChat server-owned runs", () => {
 
     await click("stop")
 
-    expect(
-      getTranscript(CASE_A)
-        .map(m => m.content)
-        .join("\n")
-    ).not.toContain("Couldn't confirm the run stopped")
+    // The stop reached the server: no turn of this tab's was needed for it.
+    await waitFor(() =>
+      expect(startCalls.map(c => c.body)).toEqual([
+        { subject: { kind: "case", id: CASE_A, label: "This case" } },
+      ])
+    )
+    expect(screen.getByTestId("error")).toHaveTextContent("")
   })
 
   it("takes back a turn the server refused, rather than leaving it looking sent", async () => {
@@ -751,9 +864,14 @@ describe("useAgentChat server-owned runs", () => {
     await click("send")
 
     await waitFor(() => expect(startCalls).toHaveLength(1))
-    const transcript = getTranscript(CASE_A)
-    expect(transcript.filter(m => m.role === "user")).toEqual([])
-    expect(transcript.map(m => m.content).join("\n")).toContain("already has a run in progress")
+    await waitFor(() =>
+      expect(screen.getByTestId("error")).toHaveTextContent(
+        "This case already has a run in progress."
+      )
+    )
+    // Nothing of the turn is left in the transcript, and the question is back to send again.
+    expect(getTranscript(CASE_A)).toEqual([])
+    expect(screen.getByTestId("input")).toHaveTextContent("hello")
   })
 
   it("shows a refusal to start in the API's own words, keeping the question", async () => {
@@ -769,11 +887,12 @@ describe("useAgentChat server-owned runs", () => {
 
     await waitFor(() => expect(startCalls).toHaveLength(1))
     await waitFor(() =>
-      expect(getTranscript(CASE_A).slice(-1)[0]?.content).toBe(
+      expect(screen.getByTestId("error")).toHaveTextContent(
         "An emergency stop stands. Nothing new starts until an administrator clears it."
       )
     )
-    expect(getTranscript(CASE_A).filter(m => m.role === "user")).toHaveLength(1)
+    expect(getTranscript(CASE_A)).toEqual([])
+    expect(screen.getByTestId("input")).toHaveTextContent("hello")
   })
 })
 
@@ -787,12 +906,12 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: { type: "RUN_STARTED", runId: "run-7" },
       })
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -812,12 +931,12 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_B,
+        key: CASE_B,
         runId: "run-8",
         event: { type: "RUN_STARTED", runId: "run-8" },
       })
       channelHandler!({
-        caseId: CASE_B,
+        key: CASE_B,
         runId: "run-8",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -994,6 +1113,9 @@ describe("useAgentChat channel runs", () => {
     )
     const channels = vi.mocked(subscribeRunEvents).mock.calls.map(([o]) => o.channel)
     expect(channels).not.toContain("/runs/*")
+    // One socket per channel, each opened once: the pack's arriving leaves the session's up.
+    expect(channels).toHaveLength(2)
+    expect(channels.filter(c => /^\/runs\/[0-9a-f-]{36}$/.test(c))).toHaveLength(1)
   })
 
   it("says so once when the channel closes without ever subscribing", async () => {
@@ -1001,37 +1123,38 @@ describe("useAgentChat channel runs", () => {
     // finished trace still lands on the record, so a rejected subscribe looks exactly like
     // a quiet queue. `onStatus` had no caller in this app at all, so nothing anywhere said
     // it happened.
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    socketAnswer = "closed"
     renderChat()
-    await settle()
     await waitFor(() => expect(channelHandler).toBeDefined())
     const onStatus = vi.mocked(subscribeRunEvents).mock.calls[0][0].onStatus!
 
-    onStatus("connecting")
-    onStatus("closed")
-    // The client reconnects forever on a half-second floor, so warning per close would
-    // fill the console rather than report anything.
-    onStatus("closed")
+    await act(async () => {
+      onStatus("connecting")
+      // The client reconnects forever on a half-second floor, so each close says the same
+      // one sentence rather than piling up.
+      onStatus("closed")
+    })
 
-    expect(warn).toHaveBeenCalledTimes(1)
-    warn.mockRestore()
+    await waitFor(() => expect(screen.getByTestId("error")).toHaveTextContent(CHANNEL_CLOSED))
+    expect(screen.getByTestId("ready")).toHaveTextContent("waiting")
   })
 
   it("stays quiet when a subscribed channel drops and reconnects", async () => {
     // A network blip on a working subscription is what the retry loop is for, and it is
     // the common case — warning on it would train the operator to ignore the one warning
     // that means the channel never worked.
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     renderChat()
     await settle()
     await waitFor(() => expect(channelHandler).toBeDefined())
     const onStatus = vi.mocked(subscribeRunEvents).mock.calls[0][0].onStatus!
 
-    onStatus("subscribed")
-    onStatus("closed")
+    await act(async () => {
+      onStatus("subscribed")
+      onStatus("closed")
+      onStatus("subscribed")
+    })
 
-    expect(warn).not.toHaveBeenCalled()
-    warn.mockRestore()
+    expect(screen.getByTestId("error")).toHaveTextContent("")
   })
 
   it("refetches the case when a channel run finishes", async () => {
@@ -1043,11 +1166,11 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_B,
+        key: CASE_B,
         runId: "run-8",
         event: { type: "RUN_STARTED", runId: "run-8" },
       })
-      channelHandler!({ caseId: CASE_B, runId: "run-8", event: { type: "RUN_FINISHED" } })
+      channelHandler!({ key: CASE_B, runId: "run-8", event: { type: "RUN_FINISHED" } })
     })
 
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["case", CASE_B] }))
@@ -1087,12 +1210,12 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: { type: "RUN_STARTED", runId: "run-7" },
       })
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1100,7 +1223,7 @@ describe("useAgentChat channel runs", () => {
           delta: "the GR posted late",
         },
       })
-      channelHandler!({ caseId: CASE_A, runId: "run-7", event: { type: "RUN_FINISHED" } })
+      channelHandler!({ key: CASE_A, runId: "run-7", event: { type: "RUN_FINISHED" } })
     })
     // The refetch the terminal branch fires has to actually land: a new record in the cache
     // is exactly what would re-run the replay effect.
@@ -1124,7 +1247,7 @@ describe("useAgentChat channel runs", () => {
     await settle()
     await waitFor(() => expect(channelHandler).toBeDefined())
 
-    // The spinner's own condition, copied from ToolCallDisplay.tsx:74 — a tool call that
+    // The spinner's own condition, copied from the app kit's chat/ToolCallDisplay.tsx — a tool call that
     // started and never ended sits at "streaming", which spins just the same.
     const spinning = () =>
       getTranscript(CASE_A)
@@ -1137,18 +1260,18 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: { type: "RUN_STARTED", runId: "run-7" },
       })
-      channelHandler!({ caseId: CASE_A, runId: "run-7", event: toolCallStart })
+      channelHandler!({ key: CASE_A, runId: "run-7", event: toolCallStart })
     })
     // Non-vacuous: the spinner has to be there before its absence proves anything.
     expect(spinning()).toHaveLength(1)
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: { type: "RUN_ERROR", message: "boom" },
       })
@@ -1168,12 +1291,12 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: { type: "RUN_STARTED", runId: "run-7" },
       })
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1190,7 +1313,7 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1198,7 +1321,7 @@ describe("useAgentChat channel runs", () => {
           delta: ", then the PO",
         },
       })
-      channelHandler!({ caseId: CASE_A, runId: "run-7", event: { type: "RUN_FINISHED" } })
+      channelHandler!({ key: CASE_A, runId: "run-7", event: { type: "RUN_FINISHED" } })
     })
     expect(getTranscript(CASE_A)).toEqual([])
 
@@ -1206,12 +1329,12 @@ describe("useAgentChat channel runs", () => {
     // have blinded this case to every watched run for the rest of the page session.
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-8",
         event: { type: "RUN_STARTED", runId: "run-8" },
       })
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-8",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1303,12 +1426,12 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: { type: "RUN_STARTED", runId: "run-7" },
       })
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1324,7 +1447,7 @@ describe("useAgentChat channel runs", () => {
     // run-9's frames, with its RUN_STARTED never delivered.
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-9",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1446,7 +1569,7 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-live",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1469,7 +1592,7 @@ describe("useAgentChat channel runs", () => {
     // else. It supersedes nothing, so the placeholder has to survive it.
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-live",
         event: {
           type: "MESSAGES_SNAPSHOT",
@@ -1493,7 +1616,7 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-live",
         event: {
           type: "MESSAGES_SNAPSHOT",
@@ -1545,7 +1668,7 @@ describe("useAgentChat channel runs", () => {
 
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1557,7 +1680,7 @@ describe("useAgentChat channel runs", () => {
     await click("send")
     await act(async () => {
       channelHandler!({
-        caseId: CASE_A,
+        key: CASE_A,
         runId: "run-7",
         event: {
           type: "TEXT_MESSAGE_CONTENT",

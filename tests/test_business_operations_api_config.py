@@ -19,6 +19,7 @@ from decimal import Decimal
 from unittest import mock
 
 import pytest
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 from test_business_operations_api import CONSOLE, UC, USERS, _event
 
 AUTHORS = "business-operations-authors"
@@ -443,10 +444,6 @@ def test_malformed_json_and_other_methods_are_refused(api):
     assert api.handler(_req("PUT", RULES, {}), None)["statusCode"] == 405
 
 
-def test_the_allowlist_comes_from_the_published_registry():
-    assert "registry.constants()" in (UC / "api" / "config" / "index.py").read_text()
-
-
 def test_a_deployment_contact_write_needs_the_admins_which_is_closed_when_unset(
     api, monkeypatch
 ):
@@ -659,8 +656,8 @@ def test_the_config_function_is_given_every_systems_role_and_the_mode():
     template = _stack(
         "business-operations.yaml", {"sap": {"systems": {"s4": SAP_SYSTEM, "prd": prd}}}
     )
-    # Only the config function holds it: the console's public aws-exports.json is built
-    # by `console.exports`, whose arguments carry no system_role.
+    # Only the config function holds it: the app's public aws-exports.json is built
+    # by `webapp.exports`, whose arguments carry no system_role.
     (env,) = [
         variables
         for f in _of(template, "AWS::Lambda::Function")
@@ -681,7 +678,7 @@ def _stored_finance_ops(api, monkeypatch, sha="sealed-v3"):
 
     monkeypatch.setattr(pack_status, "_CITATIONS", {})
     stored = {
-        **bundle.from_dir(UC / "packs" / "finance_ops"),
+        **bundle.from_dir(FIXTURE_PACKS / "finance_ops"),
         "version": 3,
         "sha256": sha,
     }

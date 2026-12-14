@@ -24,7 +24,7 @@ override is then ignored: the run checks, the approval routes and the prompt all
 the two values. Null deletes an override of any declared constant.
 
 These show each symbol's value in this stack, and its source: `GET /packs/{pack_id}/rules`,
-`/controls` and `/contacts`, `ops pack status <pack_id>` and the console. A constant's source is
+`/controls` and `/contacts`, `ops pack status <pack_id>` and the Business Operations app. A constant's source is
 `pack v7` or `stack override (lowered from 100000)`. A contact's source is `pack`, `deployment` or
 `unset` (`GET /packs/{pack_id}/contacts` gives null for unset).
 
@@ -33,8 +33,23 @@ These show each symbol's value in this stack, and its source: `GET /packs/{pack_
 - A rule in `GET /packs/{pack_id}/rules` also has `cited_by`: the process types whose procedure in
   the active version names the rule, read from that stored version.
 
-The console's procedure editor lists these, under the preview, for the symbols that the text
+The app's procedure editor lists these, under the preview, for the symbols that the text
 cites. The pack card shows rule values read-only, with an input field only for each write limit.
+
+## Bounds
+
+Every constant's value is a number held to a range chosen by the end of its name
+(`api/layer/python/pack_tiers.py`, `bounds`). A pack's value and a stack's override are checked
+against the same range, at synth, at publish and on `PUT /packs/{pack_id}/controls`:
+
+| Name ends in | Range, inclusive |
+|---|---|
+| `_PCT` | 0 to 100 |
+| `_DAYS` | 0 to 365 |
+| anything else | 0 to 1,000,000,000 |
+
+No constant may be negative. A new process names its constants with these endings so each is
+checked as what it is: a percentage over 100 retires the check it gates.
 
 ## Guarded rules
 

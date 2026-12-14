@@ -19,7 +19,8 @@ that gives up halfway is the worst answer to an emergency:
 1. The deployment's trigger mode to `manual`, written every time, so the audit-change alert on
    the switch fires for every stop (`audit_alerts.trigger_mode_pattern`).
 1a. The agent queue's consumer paused, so queued work waits on the queue.
-2. Every unexpired run grant revoked. The run checks refuse each Gateway call a run makes
+2. Every unexpired run grant revoked. When the grants cannot be listed, the record says
+   `grants_listed: false` and `complete: false`: runs may still hold grants. The run checks refuse each Gateway call a run makes
    without its grant, so a run that ignores the session stop below reads and writes
    nothing from here on. This role may delete grants and never write one: the grants
    table's own policy keeps minting to the invoker.
@@ -118,10 +119,12 @@ def handler(event):
     reason = _reason(json_body(event))
     if str(event.get("resource") or "").endswith("/clear"):
         try:
-            return respond(200, {"stop": clear(reason, _actor(event))}, event)
+            return respond(
+                200, {"stop": clear(reason, caller_identity(event).signed)}, event
+            )
         except NothingStands:
             raise HttpError(409, "No emergency stop stands") from None
-    return respond(200, {"stop": stop(reason, _actor(event))}, event)
+    return respond(200, {"stop": stop(reason, caller_identity(event).signed)}, event)
 
 
 def _direct(event: dict) -> dict:
@@ -162,9 +165,11 @@ def stop(reason: str, actor: str, *, budget: float = BUDGET_SECONDS) -> dict:
     mode_set = _manual(actor, stopped_at)
     queue_held = _consumer(enabled=False)
     grants = _live_grants()
-    for grant in grants:
+    # An unlisted table is not an empty one: runs may still hold their grants.
+    grants_listed = grants is not None
+    for grant in grants or []:
         _revoke(grant["run_id"])
-    runs, complete = _stop_runs(grants, reason, actor, deadline)
+    runs, complete = _stop_runs(grants or [], reason, actor, deadline)
     record = {
         "stopped_at": stopped_at,
         "stopped_by": actor,
@@ -174,7 +179,8 @@ def stop(reason: str, actor: str, *, budget: float = BUDGET_SECONDS) -> dict:
         "trigger_mode_set": mode_set,
         "runs_total": len(runs),
         "runs": runs[:RUNS_LISTED],
-        "complete": complete,
+        "grants_listed": grants_listed,
+        "complete": complete and grants_listed,
     }
     # One line a log search finds, with every run, whatever the record could keep.
     logger.info(f"[STOP] {record | {'runs': runs}}")
@@ -293,12 +299,6 @@ def _reason(body: dict) -> str:
     return reason
 
 
-def _actor(event: dict) -> str:
-    """Who stopped it, from the authorizer's claims only, as `api/trigger_mode` names it."""
-    identity = caller_identity(event)
-    return f"{identity.display or 'unknown'} ({identity.subject or 'no sub'})"
-
-
 def _manual(actor: str, stamp: str) -> bool:
     """The switch to `manual`, whatever it reads now. True when it was written."""
     try:
@@ -327,8 +327,9 @@ def _manual(actor: str, stamp: str) -> bool:
     return True
 
 
-def _live_grants() -> list[dict]:
-    """Every grant not yet expired. TTL deletes lag, so the expiry is filtered here."""
+def _live_grants() -> list[dict] | None:
+    """Every grant not yet expired. TTL deletes lag, so the expiry is filtered here.
+    None when the table could not be listed."""
     if not RUN_GRANTS_TABLE:
         return []
     try:
@@ -339,7 +340,7 @@ def _live_grants() -> list[dict]:
         )
     except Exception as error:  # noqa: BLE001 - the trigger mode is already manual
         logger.error(f"[STOP] could not list the run grants: {type(error).__name__}")
-        return []
+        return None
     return sorted(
         (
             {"run_id": str(i["run_id"]), "case_id": str(i.get("case_id") or "")}

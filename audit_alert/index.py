@@ -53,7 +53,7 @@ def from_cloudtrail(detail: dict) -> tuple[str, str]:
             [
                 f"{detail.get('eventName')} on {', '.join(str(n) for n in names)}",
                 f"by {who} at {detail.get('eventTime')}",
-                "A flip from the console or ops.py also records the person beside the",
+                "A flip from the app or ops.py also records the person beside the",
                 "parameter: `deploy.sh usecase run business-operations trigger-mode get`.",
             ]
         ),

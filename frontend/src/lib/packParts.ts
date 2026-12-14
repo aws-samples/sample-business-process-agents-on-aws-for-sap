@@ -5,7 +5,7 @@ import type { PackAccess, PackSop, SopKind, UseCasePack } from "@/lib/registry"
 import { humanise } from "@/lib/registry"
 
 /**
- * The pack's five parts as the console names them (docs/packs.md, Pack parts), who owns each
+ * The pack's five parts as the app names them (docs/packs.md, Pack parts), who owns each
  * (docs/roles.md), and what the signed-in person may do with each, from
  * `GET /registry` `access`. Nothing here names a pack, a field or a rule: those come from the
  * API.
@@ -151,7 +151,7 @@ export function ruleLabel(symbol: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** Symbols whose words name the concept differently from the rest of the console. */
+/** Symbols whose words name the concept differently from the rest of the app. */
 const RULE_NAMES: Record<string, string> = {
   DUAL_APPROVAL_LIMIT_USD: "Two-approver limit",
 }

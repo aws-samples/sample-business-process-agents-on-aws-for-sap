@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """What changes with the platform's identity mode (internal design: direct-mode.md).
 
-**brokered** (setup A): Cognito issues every token. This use case creates its console
-and delegating clients and its groups on the platform pool, and Cedar keys on the
+**brokered** (setup A): Cognito issues every token. This use case creates its app
+client, its delegating client and its groups on the platform pool, and Cedar keys on the
 `uc-business-operations/*` scopes of the platform-created Gateway clients.
 
 **direct** (setup B): Entra issues every token and there is no pool. The operator
@@ -26,7 +26,7 @@ from infra_utils.use_case_context import UseCaseContext
 NAME = names.NAME
 #: Where a person's app roles are in an Entra access token.
 GROUP_CLAIMS_DIRECT = "roles"
-#: The console token, forwarded beside the delegating bearer (runtime allowlist).
+#: The app's token, forwarded beside the delegating bearer (runtime allowlist).
 USER_TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-User-Token"
 _ENTRA_FIELDS = (
     "console_client_id",
@@ -74,7 +74,7 @@ def forwards_person_token(ctx: UseCaseContext, cfg: BusinessOperationsConfig) ->
 
 
 def person_app(ctx: UseCaseContext, cfg: BusinessOperationsConfig) -> str | None:
-    """The console app a person's token carries as `azp`, when that token reaches SAP."""
+    """The app client a person's token carries as `azp`, when that token reaches SAP."""
     return cfg.entra.console_client_id if forwards_person_token(ctx, cfg) else None
 
 
@@ -83,9 +83,9 @@ def cedar_principals(
 ) -> dict[str | None, list[str]] | None:
     """scope -> the app ids (`azp`) holding it, for the Cedar condition (sap_kit.cedar_policies.principal_condition).
 
-    None in brokered mode. The `None` key is the obo read permit's: a person's console
+    None in brokered mode. The `None` key is the obo read permit's: a person's token from the app
     token, since an app-only token fails the exchange anyway. When the person's token is
-    forwarded, every tool a live run calls sees the console app, so it holds both scopes.
+    forwarded, every tool a live run calls sees the app client, so it holds both scopes.
     """
     if not direct(ctx):
         return None

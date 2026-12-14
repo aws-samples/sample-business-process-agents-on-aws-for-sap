@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Process owner guide
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 This page is for the person who owns the process, such as an accounts payable lead or a finance
 operations manager. It is also for the process analysts who write the process's standard operating
@@ -48,8 +48,8 @@ Here is part of the shipped price variance procedure (`packs/finance_ops/sops/pr
 
 3.2  IF the variance is ABOVE tolerance AND the PO references a contract or
      blanket agreement:
-     - The agent MUST raise a free-text ticket to {{CONTACT_PROCUREMENT}}
-       asking which contract terms or pricing tier applies.
+     - The agent MUST ask {{CONTACT_PROCUREMENT}} on the case which contract
+       terms or pricing tier applies.
 ```
 
 Three things to notice:
@@ -69,7 +69,7 @@ Changes are of three kinds. The kind decides who may make the change and how fas
 
 | Kind of change | Examples | Who | Takes effect |
 |---|---|---|---|
-| **Content** | The wording of a procedure, the agent's instructions, a pack's description, a tolerance's value | Process analysts and process owners (`business-operations-authors`; a tolerance also needs the pack's `constant_groups`) | At once, on the pack's page in the console (Procedures), in a development deployment. Quality and production take it only as a promoted pack version |
+| **Content** | The wording of a procedure, the agent's instructions, a pack's description, a tolerance's value | Process analysts and process owners (`business-operations-authors`; a tolerance also needs the pack's `constant_groups`) | At once, on the pack's page in the Business Operations app (Procedures), in a development deployment. Quality and production take it only as a promoted pack version |
 | **Current setting** | A contact's address; lowering the auto-write or two-approver limit | The operator: the deployment's contacts need `business-operations-admins`, a limit needs `business-operations-limit-owners` and the pack's `limit_groups` where it sets them. The pack's authors set the pack's own contacts | At once, in that deployment only. A limit can be lowered, never raised above the pack's value |
 | **Structure** | Which SAP data the pack watches, which tools the agent may use, a new kind of exception, a limit's default value, who approves | A pack administrator (`business-operations-pack-admins`), usually the AI engineer, in a development deployment | Through the AI engineer and a review, then promoted to quality and production |
 
@@ -96,7 +96,7 @@ approval, so agree the change with your control owner as well.
 A saved procedure is used by the next run in that deployment. So make and test changes in a
 development deployment first:
 
-1. In development, open the pack in the console, then the procedure on its **Procedures** tab, and
+1. In development, open the pack in the app, then the procedure on its **Procedures** tab, and
    press **Edit**. The check runs as you type. **Save** shows the difference before it saves.
 2. Press **Rehearse** and describe a case, or start from one of the pack's example cases. The agent
    works the case with the saved procedure. It shows on the page what it would do and what it would
@@ -130,7 +130,7 @@ and the named values before anything is saved ([skills](../skills/README.md)).
 - New cases wait for a person to start them until an operator sets the trigger mode to `auto`, for
   the deployment and for your pack. A new pack starts at `manual`.
 
-When you approve, the console shows you:
+When you approve, the app shows you:
 
 - the procedure clause that stopped the run, and the limit that the change crossed;
 - the exact change, field by field, and the SAP system it will be written to;
@@ -138,7 +138,7 @@ When you approve, the console shows you:
 
 You choose one outcome and give a reason. The agent may then post only the change of that outcome,
 and the write checks read SAP again before it does
-([Approving a change](console.md#approving-a-change)).
+([Approving a change](app.md#approving-a-change)).
 
 Decide these limits and groups with your control owner before production
 ([production checklist](production-checklist.md)).

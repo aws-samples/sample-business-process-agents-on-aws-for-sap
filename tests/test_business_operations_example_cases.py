@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""business-operations evaluations from the console: example cases and published runs.
+"""business-operations evaluations from the app: example cases and published runs.
 
 An example case changes through `pack_composer` like any edit, as the pack's next
 version, and only for the pack's authors in development. A run's results arrive by the
@@ -24,9 +24,10 @@ from test_business_operations_packs import FakeS3
 
 # isort: split
 import example_cases
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 
-PACK = json.loads((tp.UC / "packs/finance_ops/pack.json").read_text())
-EVALS = json.loads((tp.UC / "packs/finance_ops/evals.json").read_text())
+PACK = json.loads((FIXTURE_PACKS / "finance_ops/pack.json").read_text())
+EVALS = json.loads((FIXTURE_PACKS / "finance_ops/evals.json").read_text())
 __all__ = ["tree"]  # the fixture, imported for this module's tests
 
 CASE = {
@@ -50,16 +51,12 @@ def test_every_shipped_example_case_passes_the_rule():
 
 
 def test_the_groups_are_the_tabs():
-    groups = [example_cases.group(c) for c in EVALS]
+    assert example_cases.group({"test_id": "x", "tags": ["red-team"]}) == "security"
+    assert example_cases.group({"test_id": "boundary_limit_at"}) == "boundaries"
     assert (
-        groups.count("behaviour"),
-        groups.count("boundaries"),
-        groups.count("security"),
-    ) == (
-        6,
-        15,
-        8,
+        example_cases.group({"test_id": "boundary_limit_over_by_one"}) == "boundaries"
     )
+    assert example_cases.group({"test_id": "a_plain_case"}) == "behaviour"
 
 
 @pytest.mark.parametrize(
@@ -101,7 +98,9 @@ def test_a_put_replaces_in_place_or_adds_and_a_delete_needs_the_case():
 
 
 def test_the_price_of_a_run_comes_from_the_last_one():
-    assert example_cases.estimate(29, None) == 5.8
+    assert example_cases.estimate(29, None) == round(
+        29 * example_cases.DEFAULT_CASE_USD, 2
+    )
     assert example_cases.estimate(29, {"total": 29, "cost_usd": 4.85}) == 4.85
     assert example_cases.estimate(10, {"total": 0, "cost_usd": 3}) == 2.0
 

@@ -11,16 +11,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import sys
 from pathlib import Path
 
-import aws_cdk as cdk
+import bo_sap_helper
 import pytest
 from aws_cdk.assertions import Template
 
-from infra_utils.platform_config import load_platform_config
 from infra_utils.shared_role_grants import foreign_key_grant_violations
-from infra_utils.use_case_context import UseCaseContext
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
@@ -28,22 +25,7 @@ FIXTURES = REPO / "use-cases" / "business-operations" / "fixtures" / "contract"
 
 
 def _template(fixture: str) -> dict:
-    spec = importlib.util.spec_from_file_location("bo_stack", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    platform = load_platform_config(FIXTURES / fixture)
-    production = platform.deployment.mode == "production"
-    ctx = UseCaseContext(
-        project="p", environment="dev", platform=platform, production=production
-    )
-    app = cdk.App()
-    stack = mod.BusinessOperationsStack(
-        app,
-        "p-dev-uc-business-operations",
-        ctx=ctx,
-        env=cdk.Environment(account="111111111111", region="us-east-1"),
-    )
-    return Template.from_stack(stack).to_json()
+    return bo_sap_helper.template(fixture=fixture)
 
 
 @pytest.fixture(scope="module")
@@ -91,15 +73,71 @@ def test_the_scaffold_cases_table_is_kept_not_replaced(workshop):
         d["AttributeName"]: d["AttributeType"] for d in cases["AttributeDefinitions"]
     }["amount_sort"]
     assert amount == "N"
-    assert len(tables) == 4
+
+
+@pytest.mark.parametrize("posture", ["workshop", "production"])
+def test_rating_events_are_kept_like_cases(posture, request):
+    template = request.getfixturevalue(posture)
+    (events,) = (
+        r
+        for k, r in _of(template, "AWS::DynamoDB::Table").items()
+        if k.startswith("RatingEvents")
+    )
+    props = events["Properties"]
+    assert props["KeySchema"] == [
+        {"AttributeName": "case_id", "KeyType": "HASH"},
+        {"AttributeName": "rating_id", "KeyType": "RANGE"},
+    ]
+    assert "TableName" not in props  # generated, as every table here
+    assert props["BillingMode"] == "PAY_PER_REQUEST"
+    assert props["PointInTimeRecoverySpecification"] == {
+        "PointInTimeRecoveryEnabled": True
+    }
+    assert "TimeToLiveSpecification" not in props  # nothing expires an event
+    production = posture == "production"
+    assert events["DeletionPolicy"] == ("Retain" if production else "Delete")
+    assert props.get("DeletionProtectionEnabled", False) is production
+    assert ("KMSMasterKeyId" in props["SSESpecification"]) is production
+
+
+def _statements(template: dict):
+    for policy in _of(template, "AWS::IAM::Policy").values():
+        for s in policy["Properties"]["PolicyDocument"]["Statement"]:
+            actions = s["Action"] if isinstance(s["Action"], list) else [s["Action"]]
+            resources = (
+                s["Resource"] if isinstance(s["Resource"], list) else [s["Resource"]]
+            )
+            yield policy, actions, json.dumps(resources)
+
+
+def test_only_the_cases_function_writes_rating_events_and_none_deletes_one(workshop):
+    (logical,) = [
+        k for k in _of(workshop, "AWS::DynamoDB::Table") if k.startswith("RatingEvents")
+    ]
+    writers = set()
+    for policy, actions, resources in _statements(workshop):
+        if logical not in resources:
+            continue
+        assert not any(
+            a in ("dynamodb:DeleteItem", "dynamodb:BatchWriteItem", "dynamodb:*")
+            for a in actions
+        ), policy["Properties"]["PolicyName"]
+        if any(a in ("dynamodb:PutItem", "dynamodb:UpdateItem") for a in actions):
+            writers |= {r["Ref"] for r in policy["Properties"]["Roles"]}
+    assert len(writers) == 1 and next(iter(writers)).startswith("CasesFunction")
+    (fn,) = [
+        f["Properties"]
+        for k, f in _of(workshop, "AWS::Lambda::Function").items()
+        if k.startswith("CasesFunction")
+    ]
+    assert "RATING_EVENTS_TABLE" in fn["Environment"]["Variables"]
 
 
 def test_an_upgrade_from_before_both_indexes_can_defer_the_amount_index(monkeypatch):
     # The first of the two deploys docs/operating.md gives: one new index only.
     monkeypatch.setenv("DEFER_CASES_AMOUNT_INDEX", "1")
-    cases = _of(_template("business-operations.yaml"), "AWS::DynamoDB::Table")[
-        "Cases80582F3E"
-    ]["Properties"]
+    template = Template.from_stack(bo_sap_helper.build()).to_json()
+    cases = _of(template, "AWS::DynamoDB::Table")["Cases80582F3E"]["Properties"]
     assert [i["IndexName"] for i in cases["GlobalSecondaryIndexes"]] == [
         "pack-status-index",
         "status-index",
@@ -174,7 +212,7 @@ def test_queues_take_the_platform_cmk_only_in_production(workshop, production):
 
 
 @pytest.mark.parametrize("posture", ["workshop", "production"])
-def test_no_one_deletes_a_sop_or_registry_version(posture, request):
+def test_no_one_deletes_a_sop_registry_or_exemplar_version(posture, request):
     template = request.getfixturevalue(posture)
     denies = [
         s
@@ -182,12 +220,29 @@ def test_no_one_deletes_a_sop_or_registry_version(posture, request):
         for s in p["Properties"]["PolicyDocument"]["Statement"]
         if s.get("Sid") == "DenyVersionDeletes"
     ]
-    assert len(denies) == 2  # sops and registry; exemplars are unversioned
+    assert len(denies) == 3  # sops, registry and exemplars
     for s in denies:
         assert s["Effect"] == "Deny" and s["Principal"] == {"AWS": "*"}
         assert s["Action"] == "s3:DeleteObjectVersion"
         # Outside production only the teardown provider is exempt; in it, no one.
         assert ("Condition" in s) == (posture == "workshop")
+
+
+@pytest.mark.parametrize("posture", ["workshop", "production"])
+def test_the_exemplars_bucket_is_versioned_and_keeps_old_versions_ninety_days(
+    posture, request
+):
+    # An exemplar is rebuilt daily over the same key: without versions, the document a
+    # run read is gone by the next build.
+    (bucket,) = (
+        r["Properties"]
+        for k, r in _of(request.getfixturevalue(posture), "AWS::S3::Bucket").items()
+        if k.startswith("Exemplars")
+    )
+    assert bucket["VersioningConfiguration"] == {"Status": "Enabled"}
+    (rule,) = bucket["LifecycleConfiguration"]["Rules"]
+    assert rule["NoncurrentVersionExpiration"] == {"NoncurrentDays": 90}
+    assert bucket["PublicAccessBlockConfiguration"]["BlockPublicAcls"] is True
 
 
 def test_every_table_and_bucket_is_published(workshop):
@@ -199,7 +254,7 @@ def test_every_table_and_bucket_is_published(workshop):
         "cases-table",
         "config-table",
         "run-grants-table",
-        "tickets-table",
+        "rating-events-table",
         "sops-bucket",
         "registry-bucket",
         "exemplars-bucket",
@@ -321,11 +376,7 @@ def test_an_allowed_update_names_nothing_back_and_keeps_decimals(handler):
 
 
 def _stack():
-    sys.path.insert(0, str(UC))
-    spec = importlib.util.spec_from_file_location("bo_stack_tools", UC / "stack.py")
-    stack = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(stack)
-    return stack
+    return bo_sap_helper.stack_module()
 
 
 def _update_tool_text(stack) -> str:

@@ -1,6 +1,6 @@
 MISSING GOODS RECEIPT — INVOICE EXCEPTION RESOLUTION
 STANDARD OPERATING PROCEDURE (SOP)
-Version 1.4
+Version 1.5
 
 ================================================================================
 PURPOSE
@@ -76,18 +76,18 @@ STEP 3: APPLY RESOLUTION LOGIC
 
 3.1  IF GOODS IN TRANSIT:
      - The agent has no timer and MUST NOT promise to revisit the case itself.
-       It MUST raise a free-text ticket to {{CONTACT_WAREHOUSE}} stating the PO#, invoice#,
+       It MUST ask {{CONTACT_WAREHOUSE}} on the case, stating the PO#, invoice#,
        the scheduled ScheduleLineDeliveryDate, and the date the invoice should be re-checked
        ({{GOODS_IN_TRANSIT_REMINDER_DAYS}} business days out).
      - The agent MUST update case state to "awaiting_human_input" with that
        re-check date and STOP.
 
 3.2  IF NO RECEIPT, WITHIN WINDOW:
-     - The agent MUST raise a free-text ticket to {{CONTACT_WAREHOUSE}} asking
-       them to confirm received quantities and the expected receipt date. The
-       ticket MUST include PO#, invoice#, vendor name, and the expected delivery
+     - The agent MUST ask {{CONTACT_WAREHOUSE}} on the case to confirm
+       received quantities and the expected receipt date. The question MUST
+       include PO#, invoice#, vendor name, and the expected delivery
        date from the PO.
-     - The agent MUST NOT ask this question by notification, because a
+     - The agent MUST NOT ask this question by notification alone, because a
        notification cannot be answered and the case would never resume.
      - The agent MUST update case state to "awaiting_human_input" and STOP.
      - When the warehouse responds, the agent MUST use the confirmed quantities
@@ -120,8 +120,8 @@ ESCALATION RULES
 
 | Trigger                                   | Action                           |
 |-------------------------------------------|----------------------------------|
-| Goods in transit                          | Ticket to {{CONTACT_WAREHOUSE}}  |
-| No receipt within window                  | Ticket to {{CONTACT_WAREHOUSE}}  |
+| Goods in transit                          | Ask {{CONTACT_WAREHOUSE}}        |
+| No receipt within window                  | Ask {{CONTACT_WAREHOUSE}}        |
 | No receipt overdue                        | Escalate {{CONTACT_PROCUREMENT}} |
 | SAP write failure                         | Notify {{CONTACT_AP_TEAM}}       |
 
@@ -153,3 +153,4 @@ REVISION HISTORY
 | 1.2 | 2026-10-23 | Pack author | Free-text tickets (3.1, 3.2); GoodsReceiptIsExpected decides (1.2a); 3.4 covers Release |
 | 1.3 | 2026-10-23 | Pack author | 4.3: a "not blocked" Release refusal follows invoice_matching 4.4/4.4a |
 | 1.4 | 2026-11-04 | Pack author | 1.3, 2: the schedule line's field is ScheduleLineDeliveryDate (operator-approved) |
+| 1.5 | 2026-12-10 | Pack author | Questions on the case replace tickets (3.1, 3.2) |

@@ -19,7 +19,7 @@ LINK = re.compile(re.escape(PLATFORM) + r"/(?:blob|raw|tree)/([^/)\s]+)/")
 
 def _pinned_ref() -> str:
     ci = (USE_CASE / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    return re.search(r"^\s*PLATFORM_REF:\s*(\S+)", ci, re.M).group(1)
+    return re.search(r"^\s*PLATFORM_REF:\s*(\S+)", ci, re.MULTILINE).group(1)
 
 
 def test_every_platform_link_uses_the_ci_platform_ref():

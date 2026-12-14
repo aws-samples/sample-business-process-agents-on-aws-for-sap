@@ -42,6 +42,9 @@ def create(
 ) -> _lambda.Function:
     ssm_prefix = ctx.ssm_prefix
     runtime_arn = f"{ssm_prefix}/runtimes/{names.NAME}/arn"
+    # Published by the runtime stack with the Events API (business_operations/runtime.py),
+    # which also grants this role publish on the run namespace.
+    events_domain = f"{ssm_prefix}/use-cases/{names.NAME}/run-events-http-domain"
     stop_parameter = names.trigger_mode_parameters(ssm_prefix)["stop"]
 
     fn = uc_function(
@@ -67,6 +70,9 @@ def create(
                 stack, f"gateway/use-case-clients/{names.NAME}/reader/client-id"
             ),
             "RUNTIME_ARN_PARAMETER": runtime_arn,
+            # A run that ends with no terminal event gets a closing RUN_ERROR on its
+            # channel (invoker/index.py).
+            "RUN_EVENTS_DOMAIN_PARAMETER": events_domain,
             # While an emergency stop stands no run starts (`emergency_stop.py`).
             "EMERGENCY_STOP_PARAMETER": stop_parameter,
             **api.delegating_env,
@@ -96,14 +102,32 @@ def create(
             principals=[iam.AnyPrincipal()],
             actions=[
                 "dynamodb:PutItem",
-                "dynamodb:UpdateItem",
                 "dynamodb:BatchWriteItem",
                 "dynamodb:PartiQLInsert",
-                "dynamodb:PartiQLUpdate",
             ],
             # A table's own policy cannot name its ARN (CDK: circular reference).
             resources=["*"],
             conditions={"ArnNotEquals": {"aws:PrincipalArn": fn.role.role_arn}},
+        )
+    )
+    # The run checks mark a grant's approved write spent as they let it through
+    # (`run_grant.spend_write`); their role's own grant names only that attribute
+    # (gateway_run_checks.py). No other principal updates a grant.
+    data.run_grants.add_to_resource_policy(
+        iam.PolicyStatement(
+            sid="OnlyTheInvokerAndTheChecksUpdateGrants",
+            effect=iam.Effect.DENY,
+            principals=[iam.AnyPrincipal()],
+            actions=["dynamodb:UpdateItem", "dynamodb:PartiQLUpdate"],
+            resources=["*"],
+            conditions={
+                "ArnNotEquals": {
+                    "aws:PrincipalArn": [
+                        fn.role.role_arn,
+                        ctx.ssm_value(stack, "gateway/interceptor-role-arn"),
+                    ]
+                }
+            },
         )
     )
     # Revoking is the invoker's, as a run ends, and the emergency stop's, which ends
@@ -130,7 +154,17 @@ def create(
         service="ssm", resource="parameter", resource_name=runtime_arn.lstrip("/")
     )
     fn.add_to_role_policy(
-        iam.PolicyStatement(actions=["ssm:GetParameter"], resources=[runtime_param])
+        iam.PolicyStatement(
+            actions=["ssm:GetParameter"],
+            resources=[
+                runtime_param,
+                stack.format_arn(
+                    service="ssm",
+                    resource="parameter",
+                    resource_name=events_domain.lstrip("/"),
+                ),
+            ],
+        )
     )
 
     # Where the eval runner finds it (evals/run_regression.py), rather than a pinned name.
@@ -139,6 +173,13 @@ def create(
         "Out-invoker-function",
         parameter_name=f"{ssm_prefix}/use-cases/{names.NAME}/invoker-function",
         string_value=fn.function_name,
+    )
+    # The runtime stack grants this role publish on the run namespace by it.
+    ssm.StringParameter(
+        stack,
+        "Out-invoker-role-arn",
+        parameter_name=f"{ssm_prefix}/use-cases/{names.NAME}/invoker-role-arn",
+        string_value=fn.role.role_arn,
     )
 
     runs = api.functions["runs"]

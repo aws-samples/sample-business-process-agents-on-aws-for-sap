@@ -22,7 +22,7 @@
  *
  * **`attention` is ink, not red.** A case stopped for a human is the supervised path
  * working, not a fault — the agent is *supposed* to hand those over, and a queue of
- * them is the normal state of this product. Painting it red is what makes a console
+ * them is the normal state of this product. Painting it red is what makes an app
  * look alarming while telling the operator nothing. On a warm paper ground the
  * darkest mark is what pulls the eye anyway, so ink does the job that red was doing
  * badly, and `held` stays reserved for the one thing that really is a failure.

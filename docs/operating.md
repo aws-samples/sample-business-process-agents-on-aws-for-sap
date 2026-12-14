@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Operations
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 Every command here is `./scripts/deploy.sh usecase run business-operations <verb>`.
 
@@ -25,21 +25,24 @@ Every command here is `./scripts/deploy.sh usecase run business-operations <verb
 | `status` | Every stack of the use case, and the parameters it published |
 | `add-user <email> [--create] [--admin] [--author] [--limit-owner] [--case-worker] [--remote-author] [--pack-admin] [--groups …]`, `add-group <name>` | Add a pool user to the use case's groups. Create a `business-operations-` group that a bundle requires ([walkthrough](../walkthrough.md#user-access)) |
 | `trigger-mode`, `trigger-mode set auto\|manual [--pack <pack_id>] [--yes]` | Read the deployment's trigger mode and each pack's mode, or change one with your AWS credentials. The change is attributed to you, as `PUT /deployment/trigger-mode` attributes it. A case is queued unattended only when the deployment's mode and its pack's mode are both `auto`. An unset pack is `manual`. `--pack` names a pack in the checkout, or one that already has a mode. `auto` asks first |
-| `contacts [get] [--pack <pack_id>]`, `contacts set <key>=<email> … [--pack <pack_id>]` | Read or set the contacts that the procedures cite, with your AWS credentials: the deployment's, or with `--pack` that pack's own, which win over them. `<key>=-` unsets one. For scripted setup; a person uses the console ([Configuration](configuration.md#api-contacts-test-data-alarms)) |
+| `contacts [get] [--pack <pack_id>]`, `contacts set <key>=<email> … [--pack <pack_id>]` | Read or set the contacts that the procedures cite, with your AWS credentials: the deployment's, or with `--pack` that pack's own, which win over them. `<key>=-` unsets one. For scripted setup; a person uses the Business Operations app ([Configuration](configuration.md#api-contacts-test-data-alarms)) |
 | `emergency-stop "<reason>" [--yes]`, `emergency-stop --clear "<reason>" [--yes]` | Start the emergency stop, or clear it, with your AWS credentials, through the stop function, as `POST /deployment/stop` and `/clear` do. Nothing starts while the stop stands ([Break glass](operating/break-glass.md#emergency-stop)) |
 | `break-glass [--undo] [--yes]` | Stop every agent run from starting. It sets the trigger mode to `manual`, pauses the agent queue's consumer, and sets the invoker's reserved concurrency to zero. `--undo` resumes the invoker and leaves the trigger mode `manual`. Asks first ([Break glass](operating/break-glass.md)) |
 | `poll [<pack>]` | Run the SAP poller now, for one pack or every pack. It creates cases exactly as the schedule does |
 | `seed <pack> …` | Post one exception into SAP through the test-data seeder ([Configuration](configuration.md#api-contacts-test-data-alarms)). Asks first |
 | `rerun <case_id> [--force]`, `rerun --dlq [--max N] [--force]` | Put a case back on the agent queue, through the `OperatorRerun` producer. The run is billed by Amazon Bedrock and runs as the use case's machine client. Your credentials need `lambda:InvokeFunction` on the producer, and the queue refuses every other sender. The run includes no human decision, so a case that waits for an approval stops at the approval again. `rerun` refuses a settled case, and a case that waits for a person needs `--force`. `--dlq` queues again the case of each dead letter (10 by default). It drops the dead letter's trigger and payload and prints what it dropped, so a person's reply that was dead-lettered must be given again |
 | `bundle …` | Move a pack version between stacks ([Packs](packs.md#promotion-between-stacks)) |
-| `kb-sync` | Start an ingestion job on every deployed knowledge base |
-| `knowledge-load <file.json>` | Load vendors, vendor edges and lessons into agent knowledge ([Configuration](configuration.md#knowledge)) |
+| `kb-sync` | Start an ingestion job on every knowledge base this use case deploys. Company documents are the knowledge layer's: sync them with `./scripts/deploy.sh layer run knowledge sync <base>` |
+| `knowledge-load <file.json>` | Load vendors and vendor edges into agent knowledge, and propose the file's lessons for review in the packs they name ([Configuration](configuration.md#knowledge)) |
+| `lessons list [--pack P] [--status S]`, `lessons retire <proposal_id> <reason>`, `lessons remove <proposal_id> [--pack P] [--yes]`, `lessons reconcile` | The lesson review queue, through the lessons function: list it, retire an approved lesson, delete a lesson's Memory records and blank its text (asks first), or finish approvals whose Memory write failed, retire expired lessons and report each Memory record that no approved lesson names (a FAIL line naming the `remove` that deletes it). Your credentials need `lambda:InvokeFunction` on `LessonsFunction` ([Lifecycle](lifecycle.md#lesson-review)) |
+| `lessons-migrate` | Once after the upgrade that adds lesson review, with agent knowledge on: copy each row of the Aurora `lesson` table into the review queue as `proposed`, never approved. A row already copied is left alone, so it can run again; a row whose process type no pack owns is listed for removal |
+| `ratings-migrate` | Once after the upgrade that adds rating history: turn each case rating saved before it into a rating event, and write the event's id onto the rating. A converted rating is left alone, so it can run again. Needs your AWS credentials on the cases and rating events tables ([Lifecycle](lifecycle.md#6-closure-and-feedback)) |
 | `mcp-config` | Print the Model Context Protocol (MCP) host config for the two MCP servers ([tools/README.md](../tools/README.md)) |
 | `production-check [--offline]` | Read-only: one PASS, WARN or FAIL row per production control, each with its fix ([Before production](#before-production)). Exits 1 on a FAIL |
-| `types [--check]` | Regenerate the console's TypeScript twins of `types/*.schema.json`, or fail when one is stale (needs no AWS) |
+| `types [--check]` | Regenerate the app's TypeScript twins of `types/*.schema.json` and the authoring MCP's `create_pack` schema, or fail when one is stale (needs no AWS) |
 | `cost-report [--months N] [--json]` | Cost Explorer by the `Component` tag and by service. Needs the `Project`, `Environment` and `Component` cost-allocation tags activated. Amazon Bedrock inference has no tags, so it is not in the report |
-| `evals-setup` | Install the judges' SDK (`bedrock-agentcore`) into the `.venv` when it is missing, then create this deployment's `SAPActionAccuracy` judge |
-| `evals-run [--pack P] [--only a,b] [--tag T] [--seed name=value] [--results-file f] [--no-judges] [--allow-quality] [--publish] [--yes]` | Seed each case of `packs/<pack>/evals.json` in SAP, run it, assert its outcome and score it with the judges; `--publish` records the results for the console. Development stacks only (or `quality` with `--allow-quality`), since every case posts real SAP documents and bills Amazon Bedrock ([Evaluation runs](operating/evals.md)) |
+| `evals-setup` | Install the judges' SDK (`bedrock-agentcore`) into the `.venv` when it is missing. The stack deploys the `SAPActionAccuracy` judge with the seeder |
+| `evals-run [--pack P] [--only a,b] [--tag T] [--seed name=value] [--results-file f] [--no-judges] [--allow-quality] [--publish] [--yes]` | Seed each case of `packs/<pack>/evals.json` in SAP, run it, assert its outcome and score it with the judges; `--publish` records the results for the app. Development stacks only (or `quality` with `--allow-quality`), since every case posts real SAP documents and bills Amazon Bedrock ([Evaluation runs](operating/evals.md)) |
 
 ## Observability
 
@@ -56,7 +59,7 @@ containment are in [Observability](operating/observability.md).
 
 To stop agent writes to SAP now, follow [Break glass](operating/break-glass.md). It has five
 steps, from the narrowest effect to the widest, and each has its check and its undo. The second
-step stops every run from starting, console runs included:
+step stops every run from starting, runs started in the app included:
 
 ```bash
 ./scripts/deploy.sh usecase run business-operations break-glass
@@ -78,12 +81,12 @@ This is sample code, not a hardened product. `production-check` reads `platform.
 EventBridge and each pack's contacts in the stack, and reports on:
 
 - the deployment mode, Cedar and the promotion role;
-- bundle signing (bundles are not signed), self sign-up, sample ticketing and test data;
+- bundle signing (bundles are not signed), self sign-up, the notification channel and test data;
 - log retention and contacts;
 - the AWS for SAP MCP Server's TLS and the audit-change alarms.
 
 What no verb checks, the SAP side included, is in two checklists: the
-[platform and SAP layer's](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/production-checklist.md) and
+[platform and SAP layer's](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/production-checklist.md) and
 [this use case's](production-checklist.md). Neither is complete.
 
 ## Troubleshooting
@@ -95,7 +98,7 @@ What no verb checks, the SAP side included, is in two checklists: the
   state"). Send the invitation again, which mails a new temporary password:
   `aws cognito-idp admin-create-user --user-pool-id <pool id> --username <email> --message-action RESEND`.
   The pool id is in the AWS Systems Manager (SSM) parameter `/<project>/<env>/auth/user-pool-id`.
-- **The briefing does not use your name.** The console takes it only from the token's
+- **The briefing does not use your name.** The app takes it only from the token's
   `given_name` claim (`frontend/src/lib/identity.ts`), and the platform's pool does not require
   that attribute.
   Set it: `aws cognito-idp admin-update-user-attributes --user-pool-id <id> --username <email> --user-attributes Name=given_name,Value=Ada`.
@@ -104,7 +107,7 @@ What no verb checks, the SAP side included, is in two checklists: the
 - **403 `Not a Business Operations user`.** The token lacks `business-operations-users`: add the
   user, or map their IdP group, and have them sign in again.
 - **403 `Token was not issued for this application`.** The id token is from another client on the
-  shared pool, such as the platform's own. Only the console client's tokens are accepted.
+  shared pool, such as the platform's own. Only the app client's tokens are accepted.
 - **A tool is missing from `tools/list`.** Under `ENFORCE`, `tools/list` leaves out a tool that
   no permit allows, instead of refusing it. A missing tool is an authorization answer.
 
@@ -142,7 +145,7 @@ What no verb checks, the SAP side included, is in two checklists: the
   - A 403 means the service user lacks SAP authorizations.
   - A 404 means the OData (Open Data Protocol) service is not activated on the system.
 
-  The SAP-side steps are in the [SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md).
+  The SAP-side steps are in the [SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/walkthrough.md).
 - **An SAP tool call answers with a connection error while `tools/list` works.** The server lists
   its tools without calling SAP. Check that SAP is up and reachable from the runtime's network.
 - **A run stops streaming but the case finishes.** A run-channel publish failed. The run and its
@@ -150,7 +153,7 @@ What no verb checks, the SAP side included, is in two checklists: the
 
 ## Remove
 
-`./scripts/deploy.sh destroy` removes every stack, and asks first. Close every console tab
+`./scripts/deploy.sh destroy` removes every stack, and asks first. Close every app tab
 before you run it. Under `deployment.mode: production`, note the platform key's ARN first. The
 destroy leaves each SAP system's secret, the log groups that Lambda created, and, under
 production, the data kept on purpose.

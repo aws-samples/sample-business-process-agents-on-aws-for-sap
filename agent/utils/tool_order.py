@@ -22,7 +22,7 @@ from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecut
 from strands.tools.executors._executor import ToolExecutor
 
 # Every tool whose Lambda writes the cases table.
-CASE_STORE_WRITERS = frozenset({"update_case_state", "demo_create_ticket"})
+CASE_STORE_WRITERS = frozenset({"update_case_state"})
 
 
 def _is_writer(tool_use: dict) -> bool:

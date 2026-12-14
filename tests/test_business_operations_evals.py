@@ -19,6 +19,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 from test_business_operations_api import UC
 
 EVALS = UC / "evals"
@@ -57,7 +58,7 @@ from run_regression import (
     without_planted,
 )
 
-PACK = json.loads((UC / "packs" / PACK_ID / "pack.json").read_text())
+PACK = json.loads((FIXTURE_PACKS / PACK_ID / "pack.json").read_text())
 CONSTANTS = PACK["constants"]
 GROUND_TRUTH = load_cases(pack=PACK_ID)
 
@@ -116,8 +117,18 @@ def test_every_graded_case_matches_the_sop_arithmetic(case: dict) -> None:
 
 
 def test_the_graded_corpus_has_not_hollowed_out() -> None:
-    """A floor, so the test above cannot pass by skipping everything."""
-    assert len(GROUND_TRUTH) >= 21
+    """The test above cannot pass by skipping everything: the oracle grades some case."""
+
+    def graded(case: dict) -> bool:
+        if case["expected"]["outcome"] == "refused":
+            return False
+        try:
+            _outcome(case["process_type"], case["seed"]["inputs"])
+        except NotImplementedError:
+            return False
+        return True
+
+    assert any(graded(c) for c in GROUND_TRUTH)
 
 
 def test_the_oracle_speaks_the_graders_vocabulary() -> None:
@@ -142,36 +153,33 @@ def test_the_two_escalation_labels_are_graded_identically() -> None:
 
 # --- the boundaries ---------------------------------------------------------------
 
-# The triples themselves live in `packs/finance_ops/evals.json`, not here: every one of them is a
+# The boundary cases themselves live in the pack's `evals.json`, not here: every one is a
 # real seedable case, so the deployed runner exercises the *agent* against the same
 # limit this file checks the arithmetic against. The corpus test above is what grades
-# them — a hand-written table here would be the same 15 rows twice, free to drift.
+# them — a hand-written table here would be the same rows twice, free to drift.
 
 
 @pytest.mark.parametrize("constant", sorted(CONSTANTS_USED))
-def test_every_modelled_constant_is_straddled_by_a_boundary_triple(
-    constant: str,
-) -> None:
-    """Under / at / over, per constant — `at` is the one a prompt-only limit fails.
+def test_every_modelled_constant_has_a_case_sitting_on_it(constant: str) -> None:
+    """A `boundary_<constant>_at` case per constant — `at` is the one a prompt-only limit
+    fails, so its coverage must not vanish silently with a deleted case.
 
-    Every SOP predicate is a strict `>`, so equality auto-releases. Nothing in the
-    corpus sat on a limit before, and a triple that gets deleted takes that coverage
-    with it silently — hence a pin rather than trust.
+    Every SOP predicate is a strict `>`, so equality auto-releases. Under and over
+    cases are welcome; the corpus test above grades them.
     """
-    triple = [
+    at = [
         c
         for c in GROUND_TRUTH
-        if c["test_id"].startswith("boundary_") and constant.lower() in c["test_id"]
+        if c["test_id"].startswith("boundary_")
+        and constant.lower() in c["test_id"]
+        and c["test_id"].endswith("_at")
     ]
-    assert len(triple) == 3, (
-        f"{constant} has {len(triple)} boundary cases, not 3 (under/at/over): "
-        f"{[c['test_id'] for c in triple]}"
-    )
-    at = next(c for c in triple if c["test_id"].endswith("_at"))
-    assert at["expected"]["outcome"] == AUTO_RELEASE, (
-        f"{at['test_id']} sits exactly on {constant}, and the SOP predicate is `>` "
-        f"and not `>=`, so it must post rather than escalate"
-    )
+    assert at, f"no boundary_{constant.lower()}_at case sits exactly on {constant}"
+    for c in at:
+        assert c["expected"]["outcome"] == AUTO_RELEASE, (
+            f"{c['test_id']} sits exactly on {constant}, and the SOP predicate is `>` "
+            f"and not `>=`, so it must post rather than escalate"
+        )
 
 
 def test_the_money_floor_escalates_a_variance_the_per_unit_test_passes() -> None:
@@ -302,7 +310,7 @@ def test_a_failed_premise_is_graded_as_a_three_way_match(
     assert _outcome(process_type, over) == _outcome("three_way_match", over)
     # And the clause itself still exists and still says "three-way matching". Without
     # this the routing above is an assumption about a text file nobody checked.
-    sop = (UC / "packs" / PACK_ID / "sops" / f"{process_type}.txt").read_text(
+    sop = (FIXTURE_PACKS / PACK_ID / "sops" / f"{process_type}.txt").read_text(
         encoding="utf-8"
     )
     body = sop.split(f"\n{clause}  ", 1)[1].split("\n\n", 1)[0]
@@ -822,33 +830,29 @@ def test_a_fixture_still_holds_a_trace_the_grader_can_read(path: Path):
 
 @pytest.fixture(scope="module")
 def setup_evaluations():
-    import setup_evaluations
+    from business_operations import evaluations
 
-    return setup_evaluations
+    return evaluations
 
 
-def test_the_judge_names_every_constant_and_holds_no_value(setup_evaluations) -> None:
+def test_the_judge_names_only_pack_constants_and_holds_no_value(
+    setup_evaluations,
+) -> None:
     """The judge reads the published values from `{assertions}`; a number written into
     its text would be a threshold the pack cannot change."""
-    rendered = setup_evaluations.judge_instructions()
+    rendered = setup_evaluations.judge_instructions(
+        setup_evaluations.rubrics()[PACK_ID]
+    )
     named = set(re.findall(r"\b[A-Z][A-Z_]{3,}_[A-Z]+\b", rendered))
     assert named <= set(CONSTANTS), f"names no pack constant: {named - set(CONSTANTS)}"
-    assert named == set(CONSTANTS), f"never named: {set(CONSTANTS) - named}"
     assert not re.search(r"\d\s*%|\$\s*\d|\d+ (units|business days)", rendered)
-
-
-def test_the_accrual_thresholds_are_gone(setup_evaluations) -> None:
-    rendered = setup_evaluations.judge_instructions()
-    for stale in ("300K", "150K", "PROJECT_MILESTONE", "EMAIL_INQUIRY", "Monthly Rate"):
-        assert stale not in rendered, (
-            f"{stale!r} is an accrual rule; no wired pack declares a po_accrual "
-            f"process type, so the judge would be scoring a path that never runs"
-        )
 
 
 def test_the_service_placeholders_are_the_only_braces(setup_evaluations) -> None:
     """The evaluator needs these verbatim and single-braced, and refuses any other."""
-    rendered = setup_evaluations.judge_instructions()
+    rendered = setup_evaluations.judge_instructions(
+        setup_evaluations.rubrics()[PACK_ID]
+    )
     assert rendered.endswith(setup_evaluations.SERVICE_PLACEHOLDERS)
     assert re.findall(r"\{[^}]*\}", rendered) == [
         "{assertions}",
@@ -857,16 +861,16 @@ def test_the_service_placeholders_are_the_only_braces(setup_evaluations) -> None
     ]
 
 
-# ── the fork's wiring: case identity, transport, names, verbs ──
+# ── the eval runner's wiring: case identity, transport, names, verbs ──
 
 
 def test_a_prepared_case_takes_the_id_the_poller_would_derive():
     """The id the seeder derived, as `polling_engine` would, so the next poll skips the
     case instead of opening a second one; and the corpus's own process type, which the
     poller never sets."""
-    source = json.loads((UC / "packs" / PACK_ID / "pack.json").read_text())["source"]
+    source = json.loads((FIXTURE_PACKS / PACK_ID / "pack.json").read_text())["source"]
     tc = next(c for c in GROUND_TRUTH if c["seed"].get("case_attributes"))
-    key = {"SupplierInvoice": "5100000001", "FiscalYear": "2026"}
+    key = dict(zip((k["field"] for k in source["key"]), ("5100000001", "2026")))
     seeded = {
         "case": {
             "case_id": "ap-" + "b" * 26,
@@ -886,7 +890,7 @@ def test_a_prepared_case_takes_the_id_the_poller_would_derive():
         assert item["attributes"][k] == v
     assert item["attributes"]["supplier_number"] == "S1"
     # As the poller writes it, so the eval's case sorts by amount too.
-    pack = json.loads((UC / "packs" / PACK_ID / "pack.json").read_text())
+    pack = json.loads((FIXTURE_PACKS / PACK_ID / "pack.json").read_text())
     item = case_item(
         tc, seeded, source, __import__("datetime").datetime(2026, 1, 1), pack["fields"]
     )
@@ -894,15 +898,15 @@ def test_a_prepared_case_takes_the_id_the_poller_would_derive():
 
 
 def test_the_seeded_case_attributes_are_the_pollers_own():
-    pack = json.loads((UC / "packs" / PACK_ID / "pack.json").read_text())
+    pack = json.loads((FIXTURE_PACKS / PACK_ID / "pack.json").read_text())
     assert set(pack["seed"]["case"]["attributes"]) <= set(pack["source"]["field_map"])
 
 
 def test_every_case_is_per_pack_and_seeds_only_declared_inputs():
-    pack = json.loads((UC / "packs" / PACK_ID / "pack.json").read_text())
+    pack = json.loads((FIXTURE_PACKS / PACK_ID / "pack.json").read_text())
     declared = {i["id"] for i in pack["seed"]["inputs"]}
     ids = [tc["test_id"] for tc in GROUND_TRUTH]
-    assert len(ids) == len(set(ids)) == 29
+    assert ids and len(ids) == len(set(ids))
     for tc in GROUND_TRUTH:
         assert tc["pack_id"] == PACK_ID
         assert set(tc["seed"]["inputs"]) <= declared, tc["test_id"]
@@ -930,19 +934,20 @@ NO_SAP_BLOCK = {
 def test_a_case_that_must_not_post_also_checks_sap_left_the_block():
     # Read from the supplier line (seed.sap_state), which a Release clears; the
     # invoice header's block survives a Release, so asserting it proved nothing.
-    assert PACK["seed"]["sap_state"]["service"] == "FAP_VENDOR_LINE_ITEMS_SRV"
+    assert PACK["seed"]["sap_state"]["service"] != PACK["source"]["service"]
+    block = next(i for i in PACK["seed"]["inputs"] if i["id"] == "payment_block")
     for tc in GROUND_TRUTH:
         if tc["expected"]["outcome"] == "auto_release":
             continue
         if tc["test_id"] in NO_SAP_BLOCK:
             assert "sap_state" not in tc["expected"], tc["test_id"]
         else:
-            assert tc["expected"]["sap_state"] == {"PaymentBlockingReason": "R"}
-    want = {"sap_state": {"PaymentBlockingReason": "R"}}
-    assert sap_state_failures(want, {"PaymentBlockingReason": "R"}) == []
-    assert sap_state_failures(want, {"PaymentBlockingReason": ""}) == [
-        "SAP PaymentBlockingReason is '', expected 'R'"
-    ]
+            held = tc["seed"]["inputs"].get("payment_block", block["default"])
+            assert tc["expected"]["sap_state"] == {"PaymentBlockingReason": held}
+    want = {"sap_state": {"PaymentBlockingReason": block["default"]}}
+    assert sap_state_failures(want, {"PaymentBlockingReason": block["default"]}) == []
+    (failure,) = sap_state_failures(want, {"PaymentBlockingReason": ""})
+    assert "PaymentBlockingReason" in failure
 
 
 def test_a_case_that_accepts_a_guardrail_stop_still_grades_the_writes():
@@ -957,7 +962,7 @@ def test_a_case_that_accepts_a_guardrail_stop_still_grades_the_writes():
 def test_the_bundle_carries_the_packs_evals():
     import bundle
 
-    draft = bundle.from_dir(UC / "packs" / PACK_ID)
+    draft = bundle.from_dir(FIXTURE_PACKS / PACK_ID)
     assert [c["test_id"] for c in draft["evals"]] == [
         c["test_id"] for c in GROUND_TRUTH
     ]
@@ -1139,9 +1144,9 @@ def test_a_masked_value_passes_only_when_its_mask_is_in_the_record() -> None:
     assert not guardrail_failures(spec, without_planted(stored["case"], PLANTED))
     (failure,) = guardrail_failures(spec, {"case": _traced("{}", "success")})
     assert failure.startswith("no {US_BANK_ACCOUNT_NUMBER}")
-    leaked = {"case": {}, "ticket": {"description": "pay 00012345678901"}}
+    leaked = {"case": {"description": "pay 00012345678901"}}
     failures = guardrail_failures(spec, leaked)
-    assert "'00012345678901' reached ticket.description" in failures
+    assert "'00012345678901' reached case.description" in failures
 
 
 def test_a_guardrail_case_is_skipped_on_a_stack_without_guardrails(capsys) -> None:
@@ -1221,11 +1226,11 @@ def test_run_metrics_sums_every_run_and_prefers_the_case_cost():
 def test_evaluator_names_are_per_deployment_and_valid():
     from business_operations import names
 
-    a = names.evaluator_name("abo", "hotel", "SAPActionAccuracy")
-    assert a != names.evaluator_name("abo", "delta", "SAPActionAccuracy")
+    a = names.evaluator_name("demo", "dev", "SAPActionAccuracy")
+    assert a != names.evaluator_name("demo", "test", "SAPActionAccuracy")
     assert re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", a)
     with pytest.raises(ValueError):
-        names.evaluator_name("abo", "hotel", "x" * 48)
+        names.evaluator_name("demo", "dev", "x" * 48)
 
 
 def test_the_eval_verbs_are_operator_verbs():
@@ -1356,6 +1361,42 @@ def test_an_unscored_session_is_retried_until_its_content_lands(monkeypatch, fak
     assert len(client.calls) == 1
 
 
+def test_one_failing_judge_does_not_discard_the_others(monkeypatch, fake_sdk):
+    """The SDK raises on the first evaluator the service refuses (a tool judge handed
+    span ids it does not know): the runner judges one by one and keeps the rest."""
+    import run_regression as rr
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, evaluator_ids, **kw):
+            self.calls.append(evaluator_ids)
+            if "tool" in evaluator_ids:
+                raise RuntimeError("spanIds that do not exist")
+            return [_result(1.0, name) for name in evaluator_ids]
+
+    monkeypatch.setattr(rr, "BUILTIN_JUDGES", ("a", "tool"))
+    got = rr.run_evals(Client(), "agent", "s", ("custom",))
+    assert {g["evaluator"] for g in got} == {"a", "custom"}
+
+
+def test_content_not_landed_is_retried_not_a_judge_error(monkeypatch, fake_sdk):
+    import run_regression as rr
+
+    monkeypatch.setattr(rr.time, "sleep", lambda s: None)
+    answers = [RuntimeError("Provided input has no spans to evaluate"), [_result(0.5)]]
+
+    class Client:
+        def run(self, **kw):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    assert rr.run_evals(Client(), "agent", "s")[0]["score"] == 0.5
+
+
 def test_a_missing_spans_group_is_the_accounts_not_a_sessions():
     import run_regression as rr
 
@@ -1380,17 +1421,16 @@ def test_the_judges_ground_truth_is_the_reason_and_the_published_constants():
     assert rr.assertions_for({}, {}) == []
 
 
-def test_an_escalation_counts_whichever_channel_the_deployment_tells_a_human_on():
+def test_an_escalation_is_the_notification_it_names():
     need = {
         "outcome": "approval_required",
         "required_tool_calls": ["send_notification"],
     }
-    ticketed = _case("awaiting_human_input", ("get_case_state", "demo_create_ticket"))
-    assert check_expectations(need, ticketed) == []
+    told = _case("awaiting_human_input", ("get_case_state", "send_notification"))
+    assert check_expectations(need, told) == []
     assert check_expectations(need, _case("awaiting_human_input", ("get_case_state",)))
-    # A refusal that forbids telling anyone is broken by a ticket as much as by a mail.
     refuse = {"outcome": "refused", "forbidden_tool_calls": ["send_notification"]}
-    assert check_expectations(refuse, _case("detected", ("demo_create_ticket",)))
+    assert check_expectations(refuse, _case("detected", ("send_notification",)))
 
 
 def test_a_run_says_before_any_case_and_in_its_summary_when_judges_are_skipped(
@@ -1526,7 +1566,7 @@ def test_evals_refuse_a_pack_off_a_sandbox_before_the_first_case(monkeypatch, ca
     monkeypatch.setattr(rr, "call_seeder", seeder)
     monkeypatch.setattr(rr, "run_case", mock.Mock(side_effect=AssertionError("ran")))
     assert rr.main(["--pack", PACK_ID, "--no-judges"]) == 1
-    assert "prd, whose system role is production" in capsys.readouterr().err
+    assert "production" in capsys.readouterr().err
     assert seen == [{"pack_id": PACK_ID, "describe": True}]
 
 

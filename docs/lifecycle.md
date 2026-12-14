@@ -5,15 +5,21 @@ SPDX-License-Identifier: Apache-2.0
 
 # Case lifecycle
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 This page follows one SAP exception, from the moment it is true in SAP to the moment a person
 agrees with what to do about it. [Architecture](architecture.md) names the components. This page
 gives the order they run in.
 
-![Case walkthrough: an SAP exception becomes a case, the agent works it, and a write over the limit waits for an approver](diagrams/case-walkthrough.png)
+![Case walkthrough on the platform: SAP sends an event or the use case finds the exception, a case is made per SAP document, the work queue starts the agent, the agent works through the Gateway and its run checks, a person approves a change over the limit in the Business Operations app, and the change posts in SAP](diagrams/case-walkthrough.drawio.png)
 
-([Animated version](diagrams/case-walkthrough.gif))
+1. SAP sends an event, or the use case finds the exception on its schedule.
+2. It becomes a case, one per SAP document.
+3. The case waits in the work queue, then starts the agent.
+4. The agent reads its procedure and SAP, through the Gateway.
+5. The run checks allow a change only to the case's own document, and only under the limit.
+6. Over the limit, a person approves the exact change in the Business Operations app, and the run resumes.
+7. The change is posted in SAP.
 
 ## 1. Detection
 
@@ -164,9 +170,13 @@ Regenerate a row there with `case_key.derive_case_id`, never by hand.
 
 ## 3. Queueing
 
-![SAP write gates: the two trigger modes, a person starting a run, and the run checks' amount limit, before an SAP write](diagrams/autonomy-gates.png)
+![Run start on the platform: the use case finds an exception and makes a case, the work queue takes it only when both trigger modes are auto, otherwise a person starts the run in the Business Operations app, and the invoker starts the agent on Runtime](diagrams/run-start.drawio.png)
 
-([Animated version](diagrams/autonomy-gates.gif))
+1. The use case finds an exception and makes a case.
+2. The case goes to the work queue only when both trigger modes are `auto`. Otherwise it stays
+   `detected`.
+3. A person can start a run on any case from the app, unless an emergency stop stands.
+4. The invoker starts the agent on Runtime, one run per case.
 
 The trigger mode has two levels: one for the deployment and one for each pack. A case is queued
 unattended only when both are `auto`. The two levels exist for different reasons. The
@@ -175,7 +185,7 @@ it. A pack's trigger mode lets its owners turn on unattended runs for that one p
 trust it.
 
 Both start as `manual`, and an unset mode is `manual`. So new cases stay `detected`, and nothing
-is queued until an operator starts one from the console.
+is queued until an operator starts one from the app.
 
 - An admin sets the deployment's mode with `PUT /deployment/trigger-mode` or
   `ops.py trigger-mode set auto`.
@@ -189,7 +199,7 @@ is queued until an operator starts one from the console.
 The `manual` default is deliberate. The poller keeps no first-run baseline, so `auto` on a fresh
 deploy queues every open exception SAP shows it, and each one is a paid run.
 
-A person's reply to the agent's own question, by console or ticket, is queued whatever either
+A person's reply to the agent's own question is queued whatever either
 mode says. The trigger mode is checked when a case is ingested, so `manual` stops work from
 starting. It does not stop a run already under way. The emergency stop (`POST /deployment/stop`)
 does both. It stays in effect until an admin clears it. While it stands, nothing is queued, no run
@@ -234,57 +244,54 @@ recorded, and nothing the model writes sets it. `process_type` keeps the type th
 created with ([Kinds of SOP](packs.md#kinds-of-sop)).
 
 Every AG-UI (Agent-User Interaction protocol) event is published to the case's run channel. So
-any console tab entitled to the pack can watch a run it did not start
+any app tab entitled to the pack can watch a run it did not start
 ([runtime reference](reference/runtime.md)).
 
 ## 5. Human decision
 
+![Write approval on the platform: the agent proposes a write through the Gateway, the run checks pause it over the limit, the case waits, a person approves it in the Business Operations app, the run resumes, and the write posts in SAP](diagrams/write-approval.drawio.png)
+
+1. The agent proposes an SAP write through the Gateway.
+2. The run checks pass it only for the case's own document, under the pack's limit.
+3. Over the limit, the run pauses on a proposal and the case waits for a person.
+4. An approver approves the exact change in the app.
+5. The run resumes as the approver.
+6. The write is posted in SAP.
+
 The agent may write when the write is within its pack's `AUTO_WRITE_LIMIT_USD`, and names the
-case's own document (`case_document_check`). Above the limit, the run checks refuse the write and
-tell the agent to raise an approval. The agent raises a ticket that includes the
-`proposed_write`, and the case goes to `awaiting_human_input`. The console shows that write as a
-diff.
+case's own document (`case_document_check`). Above the limit, the run checks refuse the write as
+needing a person's approval, and so do the write guards (`within_tolerance_or_approved`, and a
+posted duplicate). The agent notifies the contact the procedure names, then makes the same call
+again. That call pauses the run on a proposal: the exact write, field by field, with its digest.
+The case waits on a person, and the app shows the write as a diff.
 
-A member of the pack's `approve_groups` approves, denies or answers. They do it from the console
-(`POST /cases/{case_id}/reply`) or from the ticket, and both go through one check
-(`decisions.authorize`).
+A member of the pack's `approve_groups` approves or denies it on the proposal
+(`POST /proposals/{proposal_id}/approve` or `.../deny`), and `run_hooks.py` decides who may.
 
-Above the pack's `DUAL_APPROVAL_LIMIT_USD`, where the pack declares one, the write needs two
-approvers:
-
-- The first approval is recorded but resumes nothing. The reply is `202` with
-  `awaiting_second_approver`, and the ticket stays open.
-- The run resumes when a different approver approves the same write.
-- The same person approving it again is refused (`409`, "a different approver must approve it
-  too"), and nothing is recorded.
-- A denial from either approver ends it.
-- On a case that a sender pushed, the first approval always waits for a second, because the
-  case's amount is the sender's word and not SAP's.
+- In production, the person who started the run may not approve its write (`SELF_APPROVAL`).
+- Above the pack's `DUAL_APPROVAL_LIMIT_USD`, where the pack declares one, in doubt (another
+  currency, no readable amount) and on a pushed case, two different approvers must approve. The
+  first approval resumes nothing, and an approver already recorded is refused.
+- An approval resumes the paused call, once: the resumed run's grant names that write's digest and
+  SAP system. Every other write must still be within the limit.
+- A denial resumes the run with the call cancelled. That run makes no further SAP write.
 
 An override may lower `DUAL_APPROVAL_LIMIT_USD`, never raise it, and it may not be below
 `AUTO_WRITE_LIMIT_USD`. A pack declares `DUAL_APPROVAL_LIMIT_USD` only beside
-`AUTO_WRITE_LIMIT_USD`.
+`AUTO_WRITE_LIMIT_USD`. [Security](security.md) has the full list of what the run checks refuse.
 
-An approval is bound to the latest proposed write, field for field. The invoker reads the
-approval from the case's action log, never from the queue message. The resumed run may make that
-one write, and every other write must still be within the limit. [Security](security.md) has the
-full list of what the run checks refuse.
+A question is not an approval. The agent sends the question with `send_notification`, then sets
+the case to `awaiting_human_input`. Where the procedure allows more than one answer, such as
+approve as billed or short pay, it records them on the case as `decision_options`: each option has
+an id, a label and one line on what happens, and none carries a write.
 
-The procedure may allow more than one outcome for the decision, such as release, short pay or
-reject. Then the agent records the outcomes on the case as `decision_options`, in the update that
-stops the run for a person. Each option has a label, one line on what happens, and the exact
-write it would make, or none.
-
-- The person chooses one. `option` on the reply or the ticket action replaces approve and deny,
-  and a plain approve or deny on such a case is refused.
-- Choosing an option with a write approves that write and nothing else, exactly as an approval of
-  the single proposed write does. Choosing an option without a write approves no write.
-- The route copies the chosen write, with its digest, onto the action log entry. It does this
-  only while the case still offers the set of options the person read. The invoker builds the
-  grant from that entry.
+- The person answers on the case (`POST /cases/{case_id}/reply`): a message, or `option` to choose
+  one. A choice records which answer the person gave and approves no write. The write that answer
+  leads to is made as any other write, and waits for an approval when it needs one.
+- `approved`, `denied`, and an option stored by an older release with a write, answer `410`: a
+  write is decided on its proposal.
 - Every status the agent writes without options, and every run that starts, removes the last set.
   So a stale option is refused (`409`).
-- A case without options keeps approve, deny and reply.
 
 ## 6. Closure and feedback
 
@@ -297,40 +304,95 @@ A finished case keeps:
 
 Ratings decide whether the case teaches the next run:
 
-- **Who may rate:** anyone who may see the case. The model may not: `update_case_state` refuses
-  `ratings`.
-- **What is stored:** `PUT /cases/{case_id}/rating` writes `ratings.<sub>`, where `<sub>` is the
-  rater's user id. The entry is `positive` or `negative`, the rater's display name from their
-  token, the time, and an optional comment. There is one rating per rater, replaced when they
-  rate again, with no history. A rater who may author the pack is marked `author`.
-- **The rule:** a case's score is its positive raters minus its negative ones. The exemplar
-  builder ranks each process type's completed cases in its 30-day window. A case below zero is
+- **Who may rate:** anyone who may see the case, except a person who started, approved or
+  answered a run on it. The route reads the case's `run_initiators` (every run's initiator, kept
+  beside the traces) and the actors of the human decisions in its `action_log`, and answers 409
+  "You took part in a run on this case, so someone else must rate it". The model may not rate:
+  `update_case_state` refuses `ratings` and `run_initiators`.
+- **What is stored:** `PUT /cases/{case_id}/rating` appends an event to the `RatingEvents`
+  table: `positive` or `negative`, the optional comment (`rationale`), the rater's user id and
+  display name from their token, their roles in the pack (author, approver, case worker), the
+  time, and the event it overrides. The case's `ratings.<sub>`, where `<sub>` is the rater's user
+  id, is the current view and names its event (`rating_id`). Rating again overrides your own: the
+  earlier event stays, marked `valid: false`. One transaction writes all three, so two saves by
+  one rater cannot both win. `GET /cases/{case_id}/ratings` returns every event. A pack author's
+  comment is also marked `author` on the entry, and on a negative rating it is proposed as a
+  lesson in the same transaction ([Lesson review](#lesson-review)).
+- **The rule:** a case's score is its positive raters minus its negative ones, counting only a
+  rater who held a role in the pack when they rated and who took no part in a run on the case.
+  Anyone else's rating is kept and does not count. The exemplar builder ranks each process
+  type's completed cases in its 30-day window. A case below zero is
   left out. The others rank by higher score, then the shorter trace, then the newer case. The top
-  three are condensed into the exemplar document: example cases that later runs of that process
-  type read. If every case was rated down, the old document is deleted.
+  three are recorded in the exemplar document: example cases that later runs of that process
+  type read. Each holds the case's tools in order, its outcome and its SOP version, never text
+  from the run, and the agent reads them fenced as data. If every case was rated down, the old
+  document is deleted.
   - With `agent_knowledge` on, and a pack whose cases include a `supplier_number`, precedent rows
     replace the exemplar document for that process type. Every candidate case becomes a row with
     its score, and `get_precedent` drops rows below zero. A pack whose `gateway_tools` leave out
     `get_precedent` has no precedent path, so its runs still read the exemplar document.
-  - An `author`'s comment on a negative rating becomes a lesson for the case's supplier: text that
-    every later run for that supplier reads. Each build rewrites the lessons of its window, so a
-    thumbs-down that is withdrawn stops teaching.
 - **When:** at the next build (daily, or invoke `ExemplarBuilder`), which returns the case ids it
-  chose. A rating on a case older than the window never reaches the precedent table. The case's
-  detail panel shows the thumbs, the net score and every rater.
+  chose. Each build writes `builds/<build time>.json` to the exemplars bucket: per process type,
+  the picked cases, their scores and the rating ids each counted. The exemplar document names
+  that manifest, and a precedent row stores its `rating_ids`. A rating on a case older than the
+  window never reaches the precedent table. The case's detail panel shows the thumbs, the net
+  score, every rater (marking one that does not count), a comment box sent with either thumb,
+  and the rating history. The box starts with the comment already saved, so a thumb keeps it
+  unless the rater changes it.
+
+### Lesson review
+
+A lesson is text that later runs of a process type read, so it takes two pack authors. With
+`knowledge.lessons` on (the default):
+
+1. **Proposed.** A negative rating with a comment, from a rater who clears the author floor and
+   may author the case's pack, is screened by the `LessonGuardrail` prompt-attack filter. If it
+   passes, the rating transaction also writes a `proposed` item to the `LessonProposals` queue:
+   the comment as `text`, the case's pack and process type, `scope_vendor` (the case's
+   `supplier_number`, or `all`), the proposer, the source rating and case, and
+   `excluded_approvers`, the proposer and everyone who took part in a run on the case. It
+   expires in 30 days. A refused comment is stored `retired` by `guardrail`, which no one can
+   approve. A screen that cannot be reached proposes nothing; the rating saves either way, and
+   the response's `lesson` says which.
+2. **Approved.** A second author of the same pack approves it: not the proposer, nobody it
+   excludes, and nobody who took part in a run on the case since. One conditional DynamoDB
+   update refuses everyone else, then the lesson is written to this use case's lessons Memory
+   in namespace `/lessons/<pack_id>/`, expiring 90 days after approval. If the write fails, the
+   item stays approved with no record, which no run reads, until an approve again or
+   `lessons reconcile` finishes it.
+3. **Read.** `get_precedent` asks the Memory twice, for the call's supplier and then for `all`,
+   with filters on status, process type, scope and expiry, and keeps five. It then reads each
+   record's queue item and keeps a record only while its item is approved, unexpired and names
+   that record. The pack comes from the process type through the registry, never from the
+   model, and the result is fenced like every tool result.
+4. **Retired.** Any author of the pack rejects a proposed lesson, or retires an approved one,
+   which deletes its record first. A newer rating from the same rater retires the lesson their
+   previous one proposed (`source_withdrawn`), or only flags an approved one, which runs keep
+   reading until an author retires it. `ops.py lessons retire`, `remove` and `reconcile` act
+   through the lessons function, the only role the Memory lets write or delete a record.
+
+| Route | Who | Does |
+|---|---|---|
+| `GET /lessons?status=&pack_id=` | An author of at least one pack | The queue items of the packs the caller authors, with `mine` and `may_approve` |
+| `POST /lessons/{proposal_id}/approve` | A second author of the lesson's pack | `proposed` to `approved`; writes the Memory record (202 until it is written) |
+| `POST /lessons/{proposal_id}/reject` | Any author of the lesson's pack | `proposed` to `retired` (`rejected`), with a `reason` |
+| `POST /lessons/{proposal_id}/retire` | Any author of the lesson's pack | Deletes the record, then `approved` to `retired`, with a `reason` |
+
+The request and response shapes and every refusal are in [`openapi.yaml`](../openapi.yaml) (tag
+`lessons`).
 
 ## Case states
 
 The seven statuses of `types/cases.schema.json`. The platform sets `detected` and `processing`;
 the agent and the people working the case set the rest.
 
-![Case states: the poller or a pushed event makes a case detected, and a run moves it to processing. The run ends the case complete or sap_updated, which are settled, or awaiting_human_input, manual_review_required or error, which wait for a person; a reply or a rerun queues the case to processing again](diagrams/case-states.drawio.png)
+![Case states: a case starts detected, and a run moves it to processing. The run ends it complete or sap_updated, which are settled, or awaiting_human_input, manual_review_required or error, which wait for a person; a reply or a rerun queues the case to processing again](diagrams/case-states.drawio.png)
 
 | Status | Meaning | What moves it on |
 |--------|---------|------------------|
 | `detected` | The case exists; no run has worked it yet | Queuing it: `auto`, the sweeper, or an operator |
 | `processing` | A run is under way | The run's outcome |
-| `awaiting_human_input` | The agent asked for an approval or an answer and stopped | An approver's reply or ticket action, which queues the case again |
+| `awaiting_human_input` | The agent asked for an approval or an answer and stopped | An approver's decision on the proposal, which resumes the paused run, or a reply to a question, which queues the case again. A case waiting on a proposal takes no reply |
 | `sap_updated` | The SAP write was accepted | Nothing: settled |
 | `complete` | Closed; a case that needs no SAP write comes straight here | Nothing: settled |
 | `manual_review_required` | A person must decide outside the agent, or the run stopped at a limit (`status_reason` says which) | A person; `ops.py rerun --force` re-queues it |
@@ -344,3 +406,9 @@ A settled case (`complete`, `sap_updated`) is not moved on again:
 - Process on it (`POST /runs` with `intent: "process"`) answers 409, and claims nothing. A question
   about it still runs, because a question writes nothing.
 - A reply to it answers 409, and `rerun` refuses it.
+
+A run that stops before it records an outcome leaves its case `processing`, and the agent queue
+delivers its message again. Before each SAP write the run marks the case (`sap_write_started`). A
+second delivery to a case with that mark sets it to `manual_review_required` instead of running it
+again, because the run may already have written to SAP. Check SAP, then `rerun --force`. The mark is
+removed as each run starts, so a reply or a re-run is never held back by an earlier run's write.

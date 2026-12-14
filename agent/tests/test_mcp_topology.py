@@ -65,7 +65,6 @@ def test_the_sop_corpus_tools_are_denied_even_when_a_pack_names_them(tool):
         "odata_delete",
         "odata_function_import",
         "update_case_state",
-        "demo_create_ticket",
         "send_notification",
     ],
 )
@@ -78,3 +77,13 @@ def test_a_rehearsal_loads_no_tool_that_leaves_a_mark(tool):
 @pytest.mark.parametrize("tool", ["odata_read", "odata_count", "get_metadata"])
 def test_a_rehearsal_still_reads(tool):
     assert _permits(None, f"{SAP}{tool}", read_only=True)
+
+
+def test_the_runtimes_knowledge_tools_load_in_every_run(monkeypatch):
+    kb = "kb-policies___Retrieve"
+    monkeypatch.setenv("KNOWLEDGE_TOOLS", kb)
+    assert _permits([f"{CASES}get_case_state"], kb)
+    assert _permits(None, kb, read_only=True)
+    assert not _permits(None, "kb-contracts___Retrieve")
+    monkeypatch.delenv("KNOWLEDGE_TOOLS")
+    assert not _permits(None, kb)

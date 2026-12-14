@@ -1,13 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The HTTP envelope every console API handler shares.
+"""The HTTP envelope every handler of the app's API shares.
 
 Not `http.py`: the layer's directory is on a Lambda's path ahead of the standard
 library, so that name would shadow `http.client` for urllib and botocore.
 
 `@route` is the one order a request goes through: re-read the registry if it changed,
 `entitlement.admit`, the handler, and then whatever it raised. Every answer carries the
-console's CORS header, so a refusal, a 503 or a crash reaches the browser as a status it
+app's CORS header, so a refusal, a 503 or a crash reaches the browser as a status it
 can read rather than as "Failed to fetch":
 
 * :class:`HttpError` (and :func:`json_body` / :func:`field`, which raise it) is the
@@ -71,7 +71,9 @@ def cors(event: dict) -> dict[str, str]:
 def _default(value):
     if isinstance(value, Decimal):
         return int(value) if value == int(value) else float(value)
-    return str(value)  # datetimes off S3 and DynamoDB sets render as text
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)  # a DynamoDB set, such as `run_initiators`
+    return str(value)  # datetimes off S3 render as text
 
 
 def respond(status: int, body: object, event: dict) -> dict:

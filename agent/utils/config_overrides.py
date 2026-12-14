@@ -9,7 +9,7 @@ skill_router (prompt assembly), the `load_sop` Gateway tool (mid-case reload) an
 `search_sap_sops` (knowledge search). If they held separate copies of the contact
 directory, the override read or the placeholder rules, the prompt could state one
 tolerance and a reloaded or searched SOP another, or hand the model a raw
-`{{CONTACT_*}}` to copy into a ticket. The agent image bundles this file and the
+`{{CONTACT_*}}` to copy into a notification. The agent image bundles this file and the
 API layer symlinks it, so every Lambda reads the one copy.
 
 Each value has one home, by kind (`kind`). A **rule** constant (a tolerance, an

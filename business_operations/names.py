@@ -15,8 +15,6 @@ from sap_layer import names as sap_names
 
 from infra_utils.platform_config import REGION_GEO
 from sap_kit.names import (
-    CREDENTIAL_PROVIDER_NAME,
-    CREDENTIAL_PROVIDER_NAME_MAX,
     EVENT_API_NAME,
     EVENT_API_NAME_MAX,
     GUARDRAIL_NAME,
@@ -36,7 +34,6 @@ NAME = "business-operations"
 # the use case's name, which is what the interceptor check and Cedar match on.
 CASE_TARGET = f"{NAME}-case-management"
 NOTIFICATION_TARGET = f"{NAME}-notification"
-TICKETS_TARGET = f"{NAME}-tickets"
 KNOWLEDGE_TARGET = f"{NAME}-knowledge"
 # `load_sop` reads the SOP bucket, not a knowledge base, so it has a target of its
 # own that exists whether or not SOP search is deployed.
@@ -80,8 +77,9 @@ def runtime_name(project: str, environment: str, generation: int = 1) -> str:
 def created_pack_tools(sap_system: str | None = None) -> tuple[str, ...]:
     """The `gateway_tools` a pack created in the browser is given, target-prefixed.
 
-    Reads, case state, and escalation through a ticket: a pack nobody privileged
-    reviewed can read and park a case but changes nothing outside this use case.
+    Reads and case state, whose `awaiting_human_input` is how it escalates: a pack
+    nobody privileged reviewed can read and park a case but changes nothing outside
+    this use case.
     No SAP write, and no `send_notification`, which mails a recipient the model
     chose. Bare names would admit another tenant's same-named tools on the shared
     Gateway. With no SAP system the pack gets no SAP tools.
@@ -93,8 +91,6 @@ def created_pack_tools(sap_system: str | None = None) -> tuple[str, ...]:
         tool_name(KNOWLEDGE_TARGET, "search_sap_sops"),
         tool_name(SOPS_TARGET, "load_sop"),
         tool_name(KNOWLEDGE_TARGET, "search_sap_api_docs"),
-        tool_name(TICKETS_TARGET, "demo_create_ticket"),
-        tool_name(TICKETS_TARGET, "demo_get_ticket"),
     ]
     if sap_system:
         target = sap_names.sap_target(sap_system)
@@ -142,14 +138,14 @@ def evaluator_name(project: str, environment: str, evaluator: str) -> str:
     )
 
 
-def credential_provider_name(prefix: str) -> str:
-    """The token-vault provider holding the agent's Gateway client. Unique per account
-    and Region, like every provider in the shared vault."""
+def memory_name(project: str, environment: str) -> str:
+    """The lessons Memory, `bo_lessons_<hash>`: CreateMemory's name pattern has no hyphen,
+    and the hash keeps two deployments in one account apart."""
     return checked(
-        f"{prefix}-{NAME}-agent",
-        CREDENTIAL_PROVIDER_NAME,
-        CREDENTIAL_PROVIDER_NAME_MAX,
-        "Credential provider",
+        f"bo_lessons_{_deployment_hash(project, environment)}",
+        RUNTIME_NAME,
+        RUNTIME_NAME_MAX,
+        "Memory",
     )
 
 

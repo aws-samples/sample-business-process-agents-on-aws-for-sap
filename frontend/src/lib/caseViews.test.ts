@@ -39,12 +39,7 @@ const withProposal: WorkItem = {
 }
 
 describe("caseState", () => {
-  it("reads the case's ticket kind: an approval needs approval, a question a reply", () => {
-    expect(caseState({ ...parked, ticket_response_type: "approval" }).label).toBe("Needs approval")
-    expect(caseState({ ...parked, ticket_response_type: "free_text" }).label).toBe("Needs a reply")
-  })
-
-  it("without a ticket kind, a case offering outcomes or a write needs approval", () => {
+  it("a case offering outcomes or a write needs approval", () => {
     const options = {
       decision_options: {
         set_id: "s",
@@ -57,7 +52,12 @@ describe("caseState", () => {
     expect(caseState(parked).label).toBe("Needs a reply")
   })
 
-  it("labels the mock approvals and the mock question as the console shows them", () => {
+  it("a case whose run paused on a proposal needs approval, with nothing else to go on", () => {
+    // The kit's approvals: the run paused on its write, and the invoker recorded only the id.
+    expect(caseState({ ...parked, open_proposal_id: "proposal-1" }).label).toBe("Needs approval")
+  })
+
+  it("labels the mock approvals and the mock question as the app shows them", () => {
     const parkedMocks = CASES.filter(c => c.status === CaseStatus.AwaitingHumanInput)
     expect(parkedMocks.every(c => c.inquiry_sent_at)).toBe(true)
     expect(parkedMocks.map(c => caseState(c).label).sort()).toEqual([

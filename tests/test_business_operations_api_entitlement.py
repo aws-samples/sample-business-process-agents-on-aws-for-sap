@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 """business-operations API: the client gate, the caller's groups and identity, and the
-pack floor on the cases and tickets routes.
+pack floor on the cases routes.
 
 Two ways the floor regresses into a lie are pinned here: an unentitled read answering
 `[]` instead of 403, and a refusal that lands after the write it should prevent.
@@ -26,7 +26,6 @@ from test_business_operations_api import (
     USERS,
     _cases,
     _event,
-    _tickets,
 )
 
 _ALLOWED = "webclient123,machineclient456"
@@ -297,7 +296,7 @@ def test_case_detail_in_an_unentitled_pack_is_403(monkeypatch, pack):
 
 
 @pytest.mark.parametrize(
-    "groups,status,writes", [((USERS,), 403, 0), ((USERS, "ap-clerk"), 200, 2)]
+    "groups,status,writes", [((USERS,), 403, 0), ((USERS, "ap-clerk"), 200, 1)]
 )
 def test_a_rating_is_floored_before_the_write(monkeypatch, groups, status, writes):
     mod, table, _sqs = _cases(
@@ -312,7 +311,7 @@ def test_a_rating_is_floored_before_the_write(monkeypatch, groups, status, write
         body=json.dumps({"rating": "positive"}),
     )
     assert _call(mod, event)[0] == status
-    assert len(table.updates) == writes
+    assert len(table.transactions) == writes
 
 
 def _enqueue(mod, body, groups=(USERS,)):
@@ -395,84 +394,61 @@ def test_a_malformed_case_id_is_400_before_the_queue(monkeypatch, bad):
     assert not sqs.sent
 
 
-# ── the floor on ticket decisions ──
+# ── the floor on replies ──
+#
+# A reply resumes a run the run checks let write under the pack's limit, so it takes the
+# pack's approvers; an approval of a write is gated the same way on its proposal
+# (test_business_operations_approval_hooks).
 
 
-def _decide(mod, action, groups=(USERS,), method="POST"):
-    if method == "POST":
-        event = _case_event(
-            "POST",
-            "/tickets/{id}/action",
-            "/tickets/TKT-1/action",
-            groups=groups,
-            pathParameters={"id": "TKT-1"},
-            body=json.dumps({"action": action}),
-        )
-    else:
-        event = _case_event(
-            "PUT",
-            "/tickets/{id}",
-            "/tickets/TKT-1",
-            groups=groups,
-            pathParameters={"id": "TKT-1"},
-            body=json.dumps({"status": action}),
-        )
-    return mod.handler(event, None)["statusCode"]
+def _replied(monkeypatch, groups, case=None):
+    case = (
+        {"case_id": CASE, "pack_id": "ap", "agent_traces": []} if case is None else case
+    )
+    mod, table, sqs = _cases(monkeypatch, _MAP, items={CASE: case} if case else {})
+    event = _case_event(
+        "POST",
+        "/cases/{case_id}/reply",
+        f"/cases/{CASE}/reply",
+        groups=groups,
+        pathParameters={"case_id": CASE},
+        body=json.dumps({"message": "ok"}),
+    )
+    return mod.handler(event, None)["statusCode"], table, sqs
 
 
-def test_an_approver_may_approve(monkeypatch):
-    mod, _cases_t, _tk, sqs = _tickets(monkeypatch, _MAP)
-    assert _decide(mod, "approved", (USERS, "ap-manager")) == 200
-    assert len(sqs.sent) == 1
+def test_an_approver_may_reply(monkeypatch):
+    status, _table, sqs = _replied(monkeypatch, (USERS, "ap-manager"))
+    assert status == 200 and len(sqs.sent) == 1
 
 
-def test_a_reader_may_not_approve_and_the_agent_is_never_resumed(monkeypatch):
-    mod, cases_t, tickets_t, sqs = _tickets(monkeypatch, _MAP)
-    assert _decide(mod, "approved", (USERS, "ap-clerk")) == 403
-    assert not tickets_t.updates and not cases_t.updates and not sqs.sent
-    # A denial resumes the run too, so it takes the approvers as well.
-    assert _decide(mod, "denied", (USERS, "ap-clerk")) == 403
-    assert not sqs.sent
-    assert _decide(mod, "denied", (USERS, "ap-manager")) == 200
+def test_a_reader_may_not_reply_and_the_agent_is_never_resumed(monkeypatch):
+    status, table, sqs = _replied(monkeypatch, (USERS, "ap-clerk"))
+    assert status == 403
+    assert not table.updates and not sqs.sent
 
 
-def test_a_stranger_may_not_decide_at_all(monkeypatch):
-    mod, _cases_t, _tk, sqs = _tickets(monkeypatch, _MAP)
-    assert _decide(mod, "denied") == 403
-    assert _decide(mod, "approved") == 403
-    assert not sqs.sent
+def test_a_stranger_may_not_reply_at_all(monkeypatch):
+    status, table, sqs = _replied(monkeypatch, (USERS,))
+    assert status == 403 and not table.updates and not sqs.sent
 
 
 def test_an_unresolvable_pack_fails_closed(monkeypatch):
-    # The pack comes from the case, never from the agent-written ticket.
-    mod, cases_t, _tk, sqs = _tickets(monkeypatch, _MAP)
-    cases_t.items.clear()
-    assert _decide(mod, "approved", (USERS, "ap-manager")) == 403
+    # The pack comes from the case record; one that names none is in no pack.
+    status, table, sqs = _replied(
+        monkeypatch, (USERS, "ap-manager"), {"case_id": CASE, "agent_traces": []}
+    )
+    assert status == 403 and not table.updates and not sqs.sent
+
+
+def test_only_a_decider_starts_a_turn_on_a_case_waiting_on_its_proposal(monkeypatch):
+    # A new turn on the case's thread supersedes the proposal its run paused on, which
+    # declines that write: only someone who may decide the proposal may do that.
+    waiting = {"case_id": CASE, "pack_id": "ap", "open_proposal_id": "p-1"}
+    mod, _table, sqs = _cases(monkeypatch, _MAP, items={CASE: waiting})
+    monkeypatch.setenv("CASE_WORKER_GROUPS", WORKERS)
+    status, body = _enqueue(mod, {"case_id": CASE}, groups=(USERS, "ap-clerk", WORKERS))
+    assert status == 409 and "decide" in body["error"]
     assert not sqs.sent
-
-
-@pytest.mark.parametrize(
-    "stored,status,expected",
-    [
-        ({"status": "closed"}, "approved", 409),
-        ({"status": "denied"}, "approved", 409),
-        ({"status": "approved"}, "open", 409),
-        ({"response_type": "free_text"}, "approved", 400),
-        ({"response_type": "approval"}, "replied", 400),
-    ],
-    ids=["closed", "decided", "frozen", "free-text", "approval"],
-)
-def test_the_put_route_takes_the_action_routes_state_checks(
-    monkeypatch, stored, status, expected
-):
-    mod, _cases_t, tickets_t, sqs = _tickets(monkeypatch, _MAP)
-    tickets_t.items["TKT-1"].update(stored)
-    assert _decide(mod, status, (USERS, "ap-manager"), method="PUT") == expected
-    assert not tickets_t.updates and not sqs.sent
-
-
-def test_the_plain_put_route_cannot_approve_around_the_gate(monkeypatch):
-    mod, _cases_t, tickets_t, _sqs = _tickets(monkeypatch, _MAP)
-    assert _decide(mod, "approved", (USERS, "ap-clerk"), method="PUT") == 403
-    assert not tickets_t.updates
-    assert _decide(mod, "approved", (USERS, "ap-manager"), method="PUT") == 200
+    status, _ = _enqueue(mod, {"case_id": CASE}, groups=(USERS, "ap-manager", WORKERS))
+    assert status == 200 and len(sqs.sent) == 1

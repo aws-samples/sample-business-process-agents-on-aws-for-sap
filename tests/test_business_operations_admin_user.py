@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""business-operations: `admin_email` makes a first console user with the stack."""
+"""business-operations: `admin_email` makes a first app user with the stack."""
 
 from __future__ import annotations
 

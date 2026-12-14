@@ -20,7 +20,7 @@ part of the stale window below.
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from botocore.exceptions import ClientError
 from contracts import LIVE_RUN_STALE_SECONDS
@@ -53,7 +53,7 @@ class CaseSettled(Exception):
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def claim_live_run(
@@ -73,9 +73,7 @@ def claim_live_run(
     status is in `refuse` is not claimed, in the same condition, so a run cannot
     start on it between a read and the claim.
     """
-    stale_before = (
-        datetime.now(timezone.utc) - timedelta(seconds=STALE_SECONDS)
-    ).isoformat()
+    stale_before = (datetime.now(UTC) - timedelta(seconds=STALE_SECONDS)).isoformat()
     now = _now_iso()
     refused = {f":refuse{i}": s for i, s in enumerate(sorted(refuse))}
     condition = (

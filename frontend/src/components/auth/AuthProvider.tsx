@@ -1,16 +1,14 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  createCognitoAuthConfig,
-  stripOidcCallbackParams,
-  takeReturnPath,
-  type CognitoAuthConfig,
-} from "@/lib/auth"
-import { lazy, Suspense, useEffect, useState, PropsWithChildren } from "react"
-import { useNavigate } from "react-router"
-import { AuthProvider as OidcAuthProvider } from "react-oidc-context"
-import { AutoSignin } from "./AutoSignin"
+import { lazy, Suspense, useCallback, type PropsWithChildren } from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { AuthProvider as KitAuthProvider } from "@sap-kit/app/shell/AuthProvider"
+import { AutoSignin } from "@sap-kit/app/shell/AutoSignin"
+import { useBrand } from "@/hooks/useBrand"
+import { useSilentSignInOn401 } from "@/hooks/useApi"
+import { getConfig } from "@/lib/config"
+import { clearOperatorContext } from "@/lib/signOut"
 
 // Mock mode's fake sign-in. Null in a build, so neither it nor its import is bundled.
 const MockAuthProvider =
@@ -18,77 +16,44 @@ const MockAuthProvider =
     ? lazy(() => import("@/mocks/MockAuthProvider"))
     : null
 
-const AuthProvider = MockAuthProvider
-  ? ({ children }: PropsWithChildren) => (
-      <Suspense fallback={null}>
-        <MockAuthProvider>
-          <AutoSignin>{children}</AutoSignin>
-        </MockAuthProvider>
-      </Suspense>
-    )
-  : OidcBackedAuthProvider
+/** Under the kit's sign-in: a 401 from this app's API retries through a silent renewal. */
+function SignedIn({ children }: PropsWithChildren) {
+  useSilentSignInOn401()
+  return <>{children}</>
+}
 
-function OidcBackedAuthProvider({ children }: PropsWithChildren) {
-  const [authConfig, setAuthConfig] = useState<CognitoAuthConfig | null>(null)
-  const [loading, setLoading] = useState(true)
-  const navigate = useNavigate()
+/** The cases and focused case in this window, dropped when the session ends. */
+function useSessionEnd(): () => void {
+  const queryClient = useQueryClient()
+  return useCallback(() => clearOperatorContext(queryClient), [queryClient])
+}
 
-  useEffect(() => {
-    async function loadConfig() {
-      try {
-        const config = await createCognitoAuthConfig()
-        setAuthConfig(config)
-      } catch (error) {
-        // No fallback: the stack writes aws-exports.json, and without it there is nothing
-        // to sign in against. The card below says so.
-        console.error("Failed to load auth configuration:", error)
-      } finally {
-        setLoading(false)
-      }
-    }
-
-    loadConfig()
-  }, [])
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen text-xl">
-        Loading authentication configuration...
-      </div>
-    )
-  }
-
-  if (!authConfig) {
-    return (
-      <div className="flex items-center justify-center min-h-screen text-xl">
-        Failed to load authentication configuration
-      </div>
-    )
-  }
-
+function MockBackedAuthProvider({ children }: PropsWithChildren) {
+  const brand = useBrand()
+  const onSessionEnd = useSessionEnd()
+  const Mock = MockAuthProvider!
   return (
-    <OidcAuthProvider
-      {...authConfig}
-      // Removes the spent `code`/`state` so a refresh doesn't replay them. Goes through
-      // the router (not a raw `window.history` write) so React Router's own search-params
-      // cache stays in sync — otherwise a later `setSearchParams` call elsewhere (e.g.
-      // focusing a case) reads its stale cached params and resurrects the consumed code/state
-      // alongside whatever it's setting.
-      onSigninCallback={() => {
-        // Back to the page the sign-in left (AutoSignin remembered it), else this one
-        // without the spent params.
-        navigate(
-          takeReturnPath() ?? {
-            pathname: window.location.pathname,
-            search: stripOidcCallbackParams(window.location.search),
-          },
-          { replace: true }
-        )
-      }}
-    >
-      <AutoSignin>{children}</AutoSignin>
-    </OidcAuthProvider>
+    <Suspense fallback={null}>
+      <Mock>
+        <AutoSignin brand={brand} onSessionEnd={onSessionEnd}>
+          <SignedIn>{children}</SignedIn>
+        </AutoSignin>
+      </Mock>
+    </Suspense>
   )
 }
+
+/** The app kit's sign-in against the platform's user pool, from aws-exports.json. */
+function OidcBackedAuthProvider({ children }: PropsWithChildren) {
+  const brand = useBrand()
+  const onSessionEnd = useSessionEnd()
+  return (
+    <KitAuthProvider settings={getConfig} brand={brand} onSessionEnd={onSessionEnd}>
+      <SignedIn>{children}</SignedIn>
+    </KitAuthProvider>
+  )
+}
+
+const AuthProvider = MockAuthProvider ? MockBackedAuthProvider : OidcBackedAuthProvider
 
 export { AuthProvider }

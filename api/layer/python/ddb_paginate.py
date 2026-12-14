@@ -10,10 +10,10 @@ On the read paths this repo has, that reads as a quiet day — a dashboard missi
 the cases past the cap, an exemplar corpus built from a fraction of what
 completed — which is worse than a failure, because nothing signals it.
 
-Four callers across four Lambdas needed the same loop (``api/cases`` twice,
-``workers/exemplar_builder``, ``demo/tickets``), so it lives here rather than in
-each of them: this layer is already on all four, and one of them had written the
-loop correctly three lines from where it had not.
+Several callers across Lambdas needed the same loop (``api/cases`` twice,
+``workers/exemplar_builder``), so it lives here rather than in each of them: this
+layer is already on all of them, and one of them had written the loop correctly
+three lines from where it had not.
 
 Deliberately unbounded. Every caller here is reading a working set an operator is
 about to look at, and truncating it is the bug being fixed; a cap would just move

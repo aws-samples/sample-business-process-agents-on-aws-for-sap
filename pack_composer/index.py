@@ -36,7 +36,7 @@ so the first import chains onto it and `rollback --to 0` restores it.
 **In development the checkout is the source.** The pack import at deploy takes a checkout pack with no
 version, and a checkout pack whose content changed since the last deploy import took it
 (stored as `_bundles/<id>/seeded.json`) as the next version, verb `seed` (its stored name) by `deploy`, note `checkout`. An
-unchanged checkout is skipped, so a deploy never reverts a console edit. When the checkout
+unchanged checkout is skipped, so a deploy never reverts an edit in the app. When the checkout
 and an edit minted here both changed a pack since the last deploy import, the deploy fails for that
 pack, naming both, before it imports anything (`_checkout_step`). Every stack adopts its
 live packs as version 0 and republishes the platform prompt; outside development a pack
@@ -1592,7 +1592,7 @@ def _refuse_rule_overrides() -> None:
     named = "; ".join(f"{p} ({', '.join(symbols)})" for p, symbols in rows.items())
     fold = (
         "set each value in the pack as an edit here (the pack's `constants`, "
-        "`PATCH /packs/{pack_id}` or the console's pack editor), which makes a version"
+        "`PATCH /packs/{pack_id}` or the app's pack editor), which makes a version"
         if ROLE == DEVELOPMENT
         else "set each value in the pack in development and import that version here "
         "with --change-ref"
@@ -1602,7 +1602,7 @@ def _refuse_rule_overrides() -> None:
         f"alone: {named}. The deploy stops before writing anything and rolls back. With "
         f"the release still running here, {fold}; then delete each row (`PUT /packs/<pack_id>/controls` "
         'with `{"limits": {"<SYMBOL>": null}}`, or clear its field '
-        "on the console's Packs page and save). Then deploy again."
+        "on the app's Packs page and save). Then deploy again."
     )
 
 
@@ -1638,7 +1638,7 @@ def _record_deploy_import(pack_id: str, sha: str, version: int) -> None:
 
 
 def _is_edit(b: dict) -> bool:
-    """A version an author's change minted (console, REST, MCP), or one the deploy import minted
+    """A version an author's change minted (app, REST, MCP), or one the deploy import minted
     from an edit an earlier release made in place."""
     p = b.get("provenance") or {}
     return "edited_by" in p or p.get("change_note") == "adopted edits"

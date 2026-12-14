@@ -33,7 +33,6 @@ const PAGES = [
     crumb: "Invoice matching",
   },
   { name: "rehearse", path: "/packs/finance_ops/rehearse?sop=price_variance", crumb: "Rehearse" },
-  { name: "tickets", path: "/tickets", crumb: "Tickets" },
   { name: "deployment", path: "/deployment", crumb: "Deployment settings" },
 ]
 const THEMES = ["light", "dark"] as const

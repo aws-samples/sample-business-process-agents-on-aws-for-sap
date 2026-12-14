@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Which SAP systems this deployment reaches, what each one is, and the deployment's mode.
 
-What the console needs to mark a sandbox and to say "in production": per pack in
+What the app needs to mark a sandbox and to say "in production": per pack in
 `GET /registry`, every system and the mode in `GET /deployment/settings`. Served behind
 sign-in and
 never in `aws-exports.json`, which anyone can fetch.
@@ -44,7 +44,7 @@ def pack_system(document: dict) -> dict | None:
 def deployment(promotion_role: str) -> dict:
     """The `deployment` block of `GET /deployment/settings`.
 
-    `non_production` is the console's band: true only when there is a system and every
+    `non_production` is the app's band: true only when there is a system and every
     one has a system role other than `production`. A system role it does not know counts as
     production, so a typo can only hide the band.
     """

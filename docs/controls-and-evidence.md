@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Controls and evidence
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 This page is for a control owner or an auditor. It lists every way this use case can change SAP
 or change its own behavior, who allows each change, and where the record of it is kept. How each
@@ -17,8 +17,8 @@ in the [threat model](reference/threat-model.md).
 | Path | What allows it | Who decides | Record |
 |---|---|---|---|
 | **The agent posts a change within the limit** | The case's own document only (`case_document_check`); at or under the pack's `AUTO_WRITE_LIMIT_USD`; an unexpired run grant; the use case's SAP access claim in the SAP layer; and Cedar's permits when Cedar is in `ENFORCE`. All are checked in the Gateway, outside the model | The pack's limit, which the process owner sets; nobody approves each change | The case's action log: each step, the SAP data the run read, the version of the standard operating procedure (SOP) it followed, and the change it posted |
-| **The agent posts a change above the limit** | Everything above, plus an approval of that exact change, field for field | A member of the pack's `approve_groups`; above `DUAL_APPROVAL_LIMIT_USD`, two different members | The action log entry `human_approved`, with the approver's identity, the time and the change they approved; the approval ticket |
-| **The test-data seeder posts sample documents** | `test_data.enabled`, a `sandbox` system only, the system's service account. It is invoked with AWS Identity and Access Management (IAM) credentials, or by an operator through the console's test data route for a pack on a sandbox | Whoever may invoke it in AWS, and the operators (`business-operations-admins`) | AWS CloudTrail for the invocation, the seeder's record of each seed (caller, inputs, expected outcome, documents), and its function's logs |
+| **The agent posts a change above the limit** | Everything above, plus an approval of that exact change, field for field | A member of the pack's `approve_groups`; above `DUAL_APPROVAL_LIMIT_USD`, two different members | The action log entry `human_approved`, with the approver's identity, the time and the change they approved; the proposal, with its approvers and the write's digest |
+| **The test-data seeder posts sample documents** | `test_data.enabled`, a `sandbox` system only, the system's service account. It is invoked with AWS Identity and Access Management (IAM) credentials, or by an operator through the Business Operations app's test data route for a pack on a sandbox | Whoever may invoke it in AWS, and the operators (`business-operations-admins`) | AWS CloudTrail for the invocation, the seeder's record of each seed (caller, inputs, expected outcome, documents), and its function's logs |
 | **A person changes SAP directly** | Out of scope: SAP's own authorizations | SAP | SAP's own logs |
 
 A change needs every check in its row's "What allows it" cell. The run grant is a short-lived
@@ -34,7 +34,7 @@ record is what connects an SAP change to the run, the approver and the schedule 
 Gateway call includes the run id (`x-audit-correlation-id`), and the SAP layer forwards it to the
 AWS for SAP MCP (Model Context Protocol) Server. Under `obo` (on behalf of), SAP works as the
 signed-in person, which SAP calls principal propagation
-([Which flow](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md#sign-in-flows)).
+([Which flow](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/walkthrough.md#sign-in-flows)).
 
 **Self-approval.** This use case does not stop the person who started a run from approving it.
 If your separation-of-duties rule requires that, set the pack's approver group to people who do
@@ -49,6 +49,7 @@ not start runs, or set a two-approver limit ([production checklist](production-c
 | A contact | Administrators (`business-operations-admins`) for the deployment's contacts, and pack authors for a pack's own, which win over them. Per deployment, in any stage | The configuration table, with point-in-time recovery |
 | A lower write limit | Limit owners (`business-operations-limit-owners`, narrowed per pack by `limit_groups`), per deployment; a limit can be lowered, never raised above the pack's value | The configuration table, with point-in-time recovery |
 | A pack's structure: its SAP data, tools, limit defaults, new exception types | Pack administrators, in a development deployment only; other stacks take it by importing a reviewed pack version | Each pack version and the audit record of who activated it, when, and with which change reference (`bundle versions <pack>`, below) |
+| The company documents the agent searches (`knowledge.enterprise_documents`) | The operator, who names the bases and the sites they crawl; anyone who can edit a document on those sites changes what the agent reads. A document is evidence for the agent, never permission: the procedure's limits still decide | Each search's query and document locations on the case's trace (`document_lookup`); the document's history in its source system |
 | Trigger mode: whether new cases start on their own | Administrators (`business-operations-admins`) | An alert to the operations topic naming the principal, from AWS CloudTrail |
 | Anyone else writing a procedure, the pack registry or their bucket policies | Nobody: the bucket policies deny it | An alert to the operations topic ([Audit-change alerts](security.md#audit-change-alerts)) |
 
@@ -61,7 +62,6 @@ confirms its subscription.
 | Record | Where | Kept |
 |---|---|---|
 | Cases and their action logs | The cases table (Amazon DynamoDB), point-in-time recovery on | Until you delete them; no expiry is set. Under `deployment.mode: production` the table survives stack removal |
-| Approval tickets (the sample ticketing) | The tickets table | Until you delete them. Replace sample ticketing with your IT service management (ITSM) tool before production |
 | Procedure versions | The SOP bucket (Amazon S3), versioned | The current version always. An old version moves to S3 Glacier after 30 days and expires after 7 years. No principal can delete a version. If your records policy needs longer, change the `glacier-noncurrent` lifecycle rule in `business_operations/data.py` |
 | Pack versions and their audit records | The pack registry and its bucket | Every version |
 | Agent run traces and logs | Amazon CloudWatch | `observability.log_retention_days` |
@@ -72,7 +72,7 @@ key. The exception is the knowledge bases' S3 Vectors buckets, which stay on S3-
 because a use case cannot add the S3 Vectors service to the platform key's policy.
 
 Decide each retention period with your records policy before production. The
-[data classification template](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/DATA_CLASSIFICATION.md) lists what each record
+[data classification template](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/DATA_CLASSIFICATION.md) lists what each record
 contains.
 
 ## Case record contents
@@ -85,15 +85,16 @@ One item in the cases table per SAP exception; `types/cases.schema.json` is auth
 | State | `status`, `status_reason` when the status alone does not say why, and `disposition`, what was decided (such as `released`) |
 | What SAP said | `attributes`: the values the pack's mapping read from SAP when the case was made |
 | `action_log` | Append-only, written by the server: one entry per case update the agent made and one per human decision, with the approver's user id (`sub`) and display name, the source route, and for an approval the digest of the exact change approved and the run that used it |
-| `agent_traces` | One per run: what started it and for whom, the procedure version, its S3 key and object version, the pack's bundle version (`pack_version`) and the constants the prompt was given with this stack's limit overrides applied (`constants`), the tool calls with what each read from SAP, any proposed change, the clauses cited and whether each was found in what the agent was shown, tokens and estimated cost. Oldest traces beyond the cap are dropped, and `traces_dropped` says how many |
-| `ratings` | Thumbs up or down per person, with an optional comment |
+| `agent_traces` | One per run: what started it and for whom, the procedure version, its S3 key and object version, the pack's bundle version (`pack_version`) and the constants the prompt was given with this stack's limit overrides applied (`constants`), the tool calls with what each read from SAP (a company document search records its query and each document's location, never its text), any proposed change, the clauses cited and whether each was found in what the agent was shown, tokens and estimated cost. Oldest traces beyond the cap are dropped, and `traces_dropped` says how many |
+| `ratings` | Each person's current thumbs up or down, with an optional comment and the rater's roles. Every rating, overridden ones included, is an event in the `RatingEvents` table (`GET /cases/{case_id}/ratings`) |
+| `run_initiators` | Everyone who started a run on the case. With the approvers in `action_log`, they may not rate it |
 | `cost_summary` | The running cost of every run on the case |
 
 ## Producing evidence
 
 | Question | Where to look |
 |---|---|
-| Why did the agent do this to this invoice? | The case in the console: its steps, the SAP data it read, the procedure version and the clause it cited |
+| Why did the agent do this to this invoice? | The case in the app: its steps, the SAP data it read, the procedure version and the clause it cited |
 | Who approved this change? | The case's action log (`human_approved` entries) |
 | Which procedure wording was in force on a date? | The procedure's object versions in the SOP bucket, and `sop_version_id` on each case |
 | Which limits did a run work under? | `constants` and `pack_version` on each of the case's `agent_traces`. A write's own limit check reads the limits again when it runs |

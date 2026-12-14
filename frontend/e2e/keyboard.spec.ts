@@ -21,7 +21,6 @@ const PAGES = [
   "/packs/finance_ops?tab=versions",
   "/packs/finance_ops/procedures/price_variance",
   "/packs/finance_ops/rehearse",
-  "/tickets",
   "/deployment",
 ]
 const STRUCTURE = [
@@ -150,16 +149,8 @@ test("J and K move through the cases, Enter opens one, and J and K step on the c
   await expect(title).not.toHaveText(doc)
 })
 
-test("Escape closes the ticket sheet, the version sheet and the new pack dialog", async ({
-  page: p,
-}) => {
+test("Escape closes the version sheet and the new pack dialog", async ({ page: p }) => {
   await start(p)
-  await p.goto("/tickets")
-  await p.getByRole("row").nth(1).click()
-  await expect(p.getByRole("dialog")).toBeVisible()
-  await p.keyboard.press("Escape")
-  await expect(p.getByRole("dialog")).toBeHidden()
-
   await p.goto("/packs/finance_ops?tab=versions")
   await p.getByRole("button", { name: "Version 14" }).click()
   await expect(p.getByRole("dialog")).toBeVisible()

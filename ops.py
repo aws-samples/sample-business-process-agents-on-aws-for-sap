@@ -5,10 +5,24 @@
 
 """Operator commands for business-operations: `deploy.sh usecase run business-operations <verb>`.
 
+`<verb> --help` (or `help <verb>`) prints one verb's usage below and runs nothing.
+
     status    every stack of the use case, and the parameters it published
     knowledge-load <file.json>
-              upsert vendors, vendor edges and lessons into agent knowledge
-              (needs knowledge.agent_knowledge.enabled and a deployed stack)
+              upsert vendors and vendor edges into agent knowledge (needs
+              knowledge.agent_knowledge.enabled), and propose its lessons for review
+    lessons list [--pack P] [--status S] | lessons retire <proposal_id> <reason>
+            | lessons remove <proposal_id> [--pack P] [--yes] | lessons reconcile
+              the lesson review queue, through the lessons function: list it, retire an
+              approved lesson, delete one's Memory records and blank its text, or finish
+              approvals whose record write failed, retire expired lessons and report
+              records no approved lesson names
+    lessons-migrate
+              copy each Aurora agent-knowledge lesson into the review queue as proposed;
+              nothing is approved, and a lesson already copied is left alone
+    ratings-migrate
+              convert each case rating from before rating history into a rating
+              event; a rating already converted is left alone, so it can run again
     add-user  add a pool user to the use case's groups, creating them with --create:
               add-user <email> [--create] [--admin] [--author] [--limit-owner]
                        [--case-worker] [--remote-author] [--pack-admin]
@@ -47,12 +61,13 @@
               Cost Explorer by Component tag and by service (needs the Project,
               Environment and Component cost-allocation tags activated)
     types [--check]
-              regenerate the console's TypeScript twins of types/*.schema.json,
+              regenerate the app's TypeScript twins of types/*.schema.json,
               or fail when a committed twin is stale (needs no AWS)
     evals-setup [--yes]
-              create this deployment's SAPActionAccuracy judge (asks first)
+              install the judges' SDK into this interpreter (asks first)
     evals-run [--pack P] [--only a,b] [--tag T] [--seed name=value] [--results-file f]
-              [--no-judges] [--allow-quality] [--publish] [--yes]
+              [--concurrency N] [--threshold X] [--no-judges] [--allow-quality]
+              [--publish] [--yes]
               seed each eval case of the published pack in SAP, run it through the
               deployed invoker and grade it, pipeline.max_concurrency at once; posts
               SAP documents and bills Amazon Bedrock for every case, so it refuses a stack
@@ -69,8 +84,9 @@
               a case parked on a person, and asks first
 
 `deploy.sh usecase run` exports PROJECT_NAME, ENVIRONMENT, AWS_REGION and this
-use case's platform.yaml block as JSON in USE_CASE_CONFIG. Exit 0 ok, 1 failure,
-2 usage.
+use case's platform.yaml block as JSON in USE_CASE_CONFIG; run bare, every verb but
+`types` refuses without the first two. An option a verb's usage does not name is refused
+before the verb runs (business_operations/ops_cli.py). Exit 0 ok, 1 failure, 2 usage.
 """
 
 from __future__ import annotations
@@ -82,20 +98,12 @@ import sys
 from datetime import UTC
 from pathlib import Path
 
-from business_operations import bundle_ops
+from business_operations import bundle_ops, ops_cli
 from business_operations import config as uc_config
 from business_operations.names import NAME
+from business_operations.validate_packs import PACKS
 
 UC = Path(__file__).resolve().parent
-
-
-def _deployment() -> tuple[str, str, str | None]:
-    """(project, environment, region) as deploy.sh exported them."""
-    return (
-        os.environ.get("PROJECT_NAME", "agentcore-workshop"),
-        os.environ.get("ENVIRONMENT", "dev"),
-        os.environ.get("AWS_REGION"),
-    )
 
 
 def _config() -> uc_config.BusinessOperationsConfig:
@@ -103,6 +111,8 @@ def _config() -> uc_config.BusinessOperationsConfig:
 
 
 _confirmed = bundle_ops.confirmed
+#: (project, environment, region) as deploy.sh exported them.
+_deployment = bundle_ops._deployment
 
 
 def status() -> int:
@@ -138,27 +148,11 @@ def status() -> int:
     return 0 if healthy else 1
 
 
-def knowledge_load(path: str | None = None) -> int:
-    """Load `{"vendors": [...], "vendor_edges": [...], "lessons": [...]}`.
-
-    The only writer of those three tables today: an operator loads relationships
-    from their vendor master and lessons a reviewer wrote. Runs as the caller's
-    own AWS credentials, through the RDS Data API, one statement per row.
-    """
+def _aurora(region: str | None) -> tuple[str, str, str] | None:
+    """(cluster, secret, database) of agent knowledge, or None when it is not deployed."""
     import boto3
 
-    if not path:
-        print("usage: ops.py knowledge-load <file.json>", file=sys.stderr)
-        return 2
-    sys.path.insert(0, str(Path(__file__).resolve().parent / "agent_knowledge"))
-    import queries
-
-    try:
-        statements = queries.load_statements(json.loads(Path(path).read_text()))
-    except (OSError, ValueError) as e:
-        print(f"FAIL: {path}: {e}", file=sys.stderr)
-        return 1
-    project, env, region = _deployment()
+    project, env, _ = _deployment()
     prefix = f"/{project}/{env}/use-cases/{NAME}/agent-knowledge"
     ssm = boto3.client("ssm", region_name=region)
     try:
@@ -167,26 +161,323 @@ def knowledge_load(path: str | None = None) -> int:
             for k in ("cluster-arn", "secret-arn", "database")
         )
     except ssm.exceptions.ParameterNotFound:
+        return None
+    return cluster, secret, database
+
+
+def _queries():
+    sys.path.insert(0, str(UC / "agent_knowledge"))
+    import queries
+
+    return queries
+
+
+def knowledge_load(path: str | None = None) -> int:
+    """Load `{"vendors": [...], "vendor_edges": [...], "lessons": [...]}`.
+
+    Vendors and vendor edges are upserted into agent knowledge, as the caller's own AWS
+    credentials through the RDS Data API, one statement per row. Lessons are proposed
+    for review through the lessons function, each in the pack it names, and run only
+    once a pack author approves them in the app.
+    """
+    import boto3
+
+    if not path:
+        print("usage: ops.py knowledge-load <file.json>", file=sys.stderr)
+        return 2
+    queries = _queries()
+    try:
+        statements, lessons = queries.load_statements(
+            json.loads(Path(path).read_text())
+        )
+    except (OSError, ValueError) as e:
+        print(f"FAIL: {path}: {e}", file=sys.stderr)
+        return 1
+    _, _, region = _deployment()
+    if statements:
+        target = _aurora(region)
+        if target is None:
+            print(
+                "FAIL: agent knowledge is not deployed; set knowledge.agent_knowledge."
+                "enabled and deploy the knowledge stack",
+                file=sys.stderr,
+            )
+            return 1
+        cluster, secret, database = target
+        data = boto3.client("rds-data", region_name=region)
+        for sql, params in statements:
+            queries.execute(
+                data,
+                attempts=12,
+                resourceArn=cluster,
+                secretArn=secret,
+                database=database,
+                sql=sql,
+                parameters=[
+                    {"name": k, "value": {"stringValue": v}} for k, v in params.items()
+                ],
+            )
+        print(f"OK: {len(statements)} row(s) upserted into {database}")
+    if lessons:
+        result = _lessons_invoke({"action": "load", "lessons": lessons})
+        if not result.get("ok"):
+            print(f"FAIL: {result.get('error')}", file=sys.stderr)
+            return 1
         print(
-            "FAIL: agent knowledge is not deployed; set knowledge.agent_knowledge."
-            "enabled and deploy the knowledge stack",
+            f"OK: {len(result['created'])} lesson(s) proposed for review, "
+            f"{len(result['skipped'])} loaded before, {len(result['refused'])} refused "
+            "by the lesson screen; none runs until an author approves it"
+        )
+        for failure in result["failed"]:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1 if result["failed"] else 0
+    if not statements:
+        print(f"OK: {path} loads nothing")
+    return 0
+
+
+LESSONS_USAGE = (
+    "usage: ops.py lessons list [--pack P] [--status proposed|approved|retired] | "
+    "lessons retire <proposal_id> <reason> | lessons remove <proposal_id> [--pack P] "
+    "[--yes] | lessons reconcile"
+)
+
+
+def _lessons_invoke(payload: dict, seconds: int = 300) -> dict:
+    """The lessons function, over IAM: the only role the Memory lets write a record."""
+    fn, region = _own_function("lessons-function")
+    if fn is None:
+        return {"ok": False, "error": "no lessons function: knowledge.lessons is off"}
+    try:
+        return _invoke(fn, region, {**payload, "actor": _caller(region)}, seconds)
+    except Exception as e:  # noqa: BLE001 - no creds, a timeout: say so
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def _options(args: list[str], allowed: tuple[str, ...]) -> dict[str, str] | None:
+    """`--flag value` pairs, or None on anything else."""
+    out = {}
+    while args:
+        if len(args) < 2 or args[0] not in allowed:
+            return None
+        out[args[0]] = args[1]
+        args = args[2:]
+    return out
+
+
+def lessons(args: list[str]) -> int:
+    return lessons_with(args, _lessons_invoke)
+
+
+def lessons_with(args: list[str], invoke) -> int:
+    """`lessons ...` with `invoke(payload) -> result` standing for the lessons function."""
+    verb, rest = (args[0], args[1:]) if args else ("", [])
+    payload = None
+    if verb == "list" and (opts := _options(rest, ("--pack", "--status"))) is not None:
+        payload = {"pack_id": opts.get("--pack"), "status": opts.get("--status")}
+    elif verb == "retire" and len(rest) >= 2:
+        payload = {"proposal_id": rest[0], "reason": " ".join(rest[1:])}
+    elif verb == "remove" and rest and not rest[0].startswith("-"):
+        opts = _options([a for a in rest[1:] if a != "--yes"], ("--pack",))
+        if opts is not None:
+            if not _confirmed(
+                rest, f"Delete lesson {rest[0]}'s Memory records and blank its text?"
+            ):
+                return 1
+            payload = {"proposal_id": rest[0], "pack_id": opts.get("--pack")}
+    elif verb == "reconcile" and not rest:
+        payload = {}
+    if payload is None:
+        print(LESSONS_USAGE, file=sys.stderr)
+        return 2
+    result = invoke({"action": verb, **payload})
+    if not result.get("ok"):
+        print(f"FAIL: {result.get('error')}", file=sys.stderr)
+        return 1
+    if verb == "list":
+        for i in result["items"]:
+            expired = " (expired)" if i.get("expired") else ""
+            print(
+                f"{i['proposal_id']} {i['status']}{expired} {i['pack_id']}/"
+                f"{i['process_type']} scope={i['scope_vendor']} by "
+                f"{i.get('proposed_by_name') or i.get('proposed_by')}: "
+                f"{str(i.get('text') or '')[:80]}"
+            )
+        print(f"OK: {len(result['items'])} lesson(s)")
+        return 0
+    if verb in ("retire", "remove"):
+        lesson = result.get("lesson") or {}
+        print(
+            f"OK: {payload['proposal_id']} "
+            + ("retired" if lesson else "had no item; its records are deleted")
+        )
+        return 0
+    for orphan in result["orphans"]:
+        print(
+            f"FAIL: record {orphan['record_id']} in {orphan['pack_id']} has no approved "
+            f"item naming it; delete it with: lessons remove {orphan['proposal_id']} "
+            f"--pack {orphan['pack_id']}",
             file=sys.stderr,
         )
-        return 1
-    data = boto3.client("rds-data", region_name=region)
-    for sql, params in statements:
-        queries.execute(
-            data,
+    for failure in result["failed"]:
+        print(f"FAIL: {failure}", file=sys.stderr)
+    print(
+        f"OK: {len(result['completed'])} approval(s) completed, "
+        f"{len(result['expired'])} expired lesson(s) retired"
+    )
+    return 1 if result["orphans"] or result["failed"] else 0
+
+
+def lessons_migrate(args: list[str]) -> int:
+    """`lessons-migrate`: each Aurora lesson a proposed item for review."""
+    import boto3
+
+    if args:
+        print("usage: ops.py lessons-migrate", file=sys.stderr)
+        return 2
+    _, _, region = _deployment()
+    try:
+        target = _aurora(region)
+        if target is None:
+            print("OK: agent knowledge is not deployed, so no Aurora lesson to migrate")
+            return 0
+        cluster, secret, database = target
+        queries = _queries()
+        out = queries.execute(
+            boto3.client("rds-data", region_name=region),
             attempts=12,
             resourceArn=cluster,
             secretArn=secret,
             database=database,
-            sql=sql,
-            parameters=[
-                {"name": k, "value": {"stringValue": v}} for k, v in params.items()
-            ],
+            sql=queries.LESSON_EXPORT_SQL,
+            formatRecordsAs="JSON",
         )
-    print(f"OK: {len(statements)} row(s) upserted into {database}")
+    except Exception as e:  # noqa: BLE001 - no creds, no cluster: say so
+        print(f"FAIL: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    return lessons_migrate_with(
+        json.loads(out.get("formattedRecords") or "[]"), _lessons_invoke
+    )
+
+
+def lessons_migrate_with(rows: list[dict], invoke) -> int:
+    """Hand the rows to the lessons function 50 at a time. Each row's item id is
+    derived from its `lesson_id`, so a second run copies nothing twice."""
+    totals: dict[str, list] = {
+        k: [] for k in ("created", "skipped", "refused", "unplaced", "failed")
+    }
+    for start in range(0, len(rows), 50):
+        result = invoke({"action": "migrate", "rows": rows[start : start + 50]})
+        if not result.get("ok"):
+            print(f"FAIL: {result.get('error')}", file=sys.stderr)
+            return 1
+        for k in totals:
+            totals[k] += result[k]
+    for lesson_id in totals["unplaced"]:
+        print(
+            f"  remove: lesson {lesson_id}: no pack owns its process type, so it was "
+            "not copied"
+        )
+    for failure in totals["failed"]:
+        print(f"FAIL: {failure}", file=sys.stderr)
+    print(
+        f"OK: {len(totals['created'])} lesson(s) proposed for review, "
+        f"{len(totals['skipped'])} copied before, {len(totals['refused'])} refused by "
+        "the lesson screen; none is approved, so runs read none until an author "
+        "approves it in the app"
+    )
+    return 1 if totals["failed"] else 0
+
+
+def ratings_migrate(args: list[str]) -> int:
+    """`ratings-migrate`: one rating event per `ratings.<sub>` entry with no `rating_id`."""
+    import boto3
+
+    if args:
+        print("usage: ops.py ratings-migrate", file=sys.stderr)
+        return 2
+    cases, region = _own_function("cases-table")
+    events, _ = _own_function("rating-events-table")
+    if not (cases and events):
+        return 1
+    dynamodb = boto3.resource("dynamodb", region_name=region)
+    return ratings_migrate_with(dynamodb.Table(cases), dynamodb.meta.client, events)
+
+
+def ratings_migrate_with(cases, client, events_table: str) -> int:
+    """`ratings-migrate` over a given cases table and DynamoDB client.
+
+    Each entry is one transaction: the event (`rating_events.migrated_event`, whose id
+    is derived from the entry) and its id written back onto the entry, while the entry
+    is still the one read and still has no id. A rating changed meanwhile is left to the
+    rating route, which records the old one itself.
+    """
+    sys.path.insert(0, str(UC / "api" / "layer" / "python"))
+    import rating_events
+    from ddb_paginate import paginate
+
+    migrated = skipped = 0
+    try:
+        items = paginate(
+            cases.scan,
+            ProjectionExpression="case_id, pack_id, ratings",
+            FilterExpression="attribute_exists(ratings)",
+        )
+        for case in items:
+            for sub, entry in sorted((case.get("ratings") or {}).items()):
+                if not isinstance(entry, dict) or entry.get("rating_id"):
+                    continue
+                item = rating_events.migrated_event(
+                    case["case_id"], str(case.get("pack_id") or ""), sub, entry
+                )
+                try:
+                    client.transact_write_items(
+                        TransactItems=[
+                            {
+                                "Put": {
+                                    "TableName": events_table,
+                                    "Item": item,
+                                    "ConditionExpression": "attribute_not_exists(rating_id)",
+                                }
+                            },
+                            {
+                                "Update": {
+                                    "TableName": cases.name,
+                                    "Key": {"case_id": case["case_id"]},
+                                    "UpdateExpression": "SET #r.#me.#id = :id, #r.#me.#roles = :roles",
+                                    "ConditionExpression": (
+                                        "attribute_not_exists(#r.#me.#id) AND #r.#me.#at = :at"
+                                    ),
+                                    "ExpressionAttributeNames": {
+                                        "#r": "ratings",
+                                        "#me": sub,
+                                        "#id": "rating_id",
+                                        "#roles": "roles",
+                                        "#at": "at",
+                                    },
+                                    "ExpressionAttributeValues": {
+                                        ":id": item["rating_id"],
+                                        ":roles": item["roles"],
+                                        ":at": entry.get("at"),
+                                    },
+                                }
+                            },
+                        ]
+                    )
+                    migrated += 1
+                except client.exceptions.TransactionCanceledException:
+                    skipped += 1
+    except Exception as e:  # noqa: BLE001 - no creds, no table: say so
+        print(f"FAIL: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    print(
+        f"OK: {migrated} rating(s) converted to rating events"
+        + (
+            f"; {skipped} changed meanwhile and left to the rating route"
+            if skipped
+            else ""
+        )
+    )
     return 0
 
 
@@ -202,7 +493,7 @@ def _pack_groups() -> list[str]:
     return sorted(
         {
             g
-            for f in (UC / "packs").glob("[!_]*/pack.json")
+            for f in PACKS.glob("[!_]*/pack.json")
             for named in (json.loads(f.read_text()).get("entitlement") or {}).values()
             for g in named
         }
@@ -328,7 +619,7 @@ def add_user(args: list[str]) -> int:
 
 
 def _warn_without_pack(idp, pool: str, username: str, added: list[str]) -> None:
-    """Say so when the user is in no pack's group: the console then shows them no case
+    """Say so when the user is in no pack's group: the app then shows them no case
     and no pack, and every call is refused, with nothing to say why."""
     from business_operations import packs
 
@@ -344,7 +635,7 @@ def _warn_without_pack(idp, pool: str, username: str, added: list[str]) -> None:
         member = set()
     if pack_groups and not (member | set(added)) & pack_groups:
         print(
-            f"WARN: {username} is in no pack's group, so the console shows them no case "
+            f"WARN: {username} is in no pack's group, so the app shows them no case "
             f"or pack. Add one with --groups {min(pack_groups)} "
             f"(the shipped packs' groups: {', '.join(sorted(pack_groups))})."
         )
@@ -541,8 +832,8 @@ CONTACTS_USAGE = (
 
 def contacts(args: list[str]) -> int:
     """Read or set the contacts, with the operator's own AWS credentials, straight to
-    the config table the console's routes write: a terminal has no ID token for them.
-    For scripted setup (the quickstart, a lab); a person uses the console."""
+    the config table the app's routes write: a terminal has no ID token for them.
+    For scripted setup (the quickstart, a lab); a person uses the app."""
     import boto3
 
     table, region = _own_function("config-table")
@@ -645,7 +936,7 @@ def trigger_mode(args: list[str]) -> int:
         lambda: _caller(region),
         sorted(
             p.parent.name
-            for p in (UC / "packs").glob("*/pack.json")
+            for p in PACKS.glob("*/pack.json")
             if not p.parent.name.startswith("_")
         ),
     )
@@ -730,11 +1021,22 @@ def trigger_mode_with(
     if (current or "manual") == mode:
         print(f"{label} is already {mode}")
         return 0
+    # The switch alone starts nothing: a pack runs unattended only when it is auto too.
+    manual_packs = (
+        []
+        if pack_id
+        else [
+            p
+            for p, m in sorted({**dict.fromkeys(checkout), **pack_modes()}.items())
+            if m != "auto"
+        ]
+    )
     question = (
         f"Let every new {pack_id} exception start an Amazon Bedrock-billed run with no human, "
         "whenever the deployment's trigger mode is auto?"
         if pack_id
-        else "Let every new SAP exception start an Amazon Bedrock-billed run with no human?"
+        else "Let every new exception of each pack whose own trigger mode is auto start an "
+        "Amazon Bedrock-billed run with no human?"
     )
     if mode == "auto" and not _confirmed(args, question):
         return 1
@@ -753,6 +1055,11 @@ def trigger_mode_with(
     except Exception as e:  # noqa: BLE001 - the flip happened; only its record did not
         print(f"WARN: could not record who set it: {e}", file=sys.stderr)
     print(f"OK: {label} {current or 'manual (unset)'} -> {mode}")
+    if mode == "auto" and manual_packs:
+        print(
+            f"Still manual, so nothing of theirs runs unattended: {', '.join(manual_packs)}. "
+            "Set one with: trigger-mode set auto --pack <pack_id>"
+        )
     return 0
 
 
@@ -777,7 +1084,7 @@ def break_glass(args: list[str]) -> int:
     """Stop every agent run from starting, or with --undo let them start again.
 
     The invoker is the only caller of the agent runtime, whoever starts the run: the
-    queue (the poller, push, the sweeper, the console's enqueue and replies, rerun)
+    queue (the poller, push, the sweeper, the app's enqueue and replies, rerun)
     and POST /runs, which invokes it directly. Its queue's consumer is paused first,
     so a queued case waits on the queue (seven days) rather than being throttled into
     the dead-letter queue; then zero reserved concurrency refuses every direct invoke.
@@ -877,6 +1184,12 @@ def emergency_stop(args: list[str]) -> int:
         f"{stop.get('queue_held')}; runs stopped: {stop.get('runs_total')}"
         + ("" if stop.get("complete") else " (some session stops were not asked)")
     )
+    if stop.get("grants_listed") is False:
+        print(
+            "WARNING: the run grants could not be listed, so no run was stopped and "
+            "runs under way may still reach SAP. Run emergency-stop again.",
+            file=sys.stderr,
+        )
     for run in stop.get("runs") or []:
         print(
             f"  {run['run_id']} {run.get('case_id') or '(no case)'}: session "
@@ -885,12 +1198,15 @@ def emergency_stop(args: list[str]) -> int:
     return 0
 
 
-def kb_sync(_args: list[str]) -> int:
+def kb_sync(args: list[str]) -> int:
     """Re-index every deployed knowledge base, e.g. after a failed job.
 
     The deploy starts a job when the checkout's corpus changes, and a SOP write starts
     one on every write; this is for anything else that changed a bucket.
     """
+    if args:
+        print("usage: ops.py kb-sync", file=sys.stderr)
+        return 2
     import boto3
 
     project, env, region = _deployment()
@@ -926,7 +1242,7 @@ def kb_sync(_args: list[str]) -> int:
 
 
 # The reads an MCP host can complete over sap_kit/mcp_gateway_proxy.py. get_case_state,
-# load_sop, get_precedent, demo_get_ticket and search_sap_sops are reads too, but the
+# load_sop, get_precedent and search_sap_sops are reads too, but the
 # run checks refuse them outside a run, so offering them would only advertise a refusal.
 MCP_READ_TOOLS = (
     "search_sap_api_docs",
@@ -939,11 +1255,14 @@ MCP_READ_TOOLS = (
 )
 
 
-def mcp_config(_args: list[str]) -> int:
+def mcp_config(args: list[str]) -> int:
     """The `mcpServers` block for an MCP host: the Gateway proxy and the authoring MCP.
 
     Read-only: resolves and prints, mints no token and writes no file.
     """
+    if args:
+        print("usage: ops.py mcp-config", file=sys.stderr)
+        return 2
     import boto3
 
     project, env, region = _deployment()
@@ -1488,6 +1807,11 @@ def operator_policy(args: list[str]) -> int:
     return 0
 
 
+def _usage(usage: str) -> int:
+    print(f"usage: ops.py {usage}", file=sys.stderr)
+    return 2
+
+
 def _evals(module: str, args: list[str]) -> int:
     import importlib
 
@@ -1496,8 +1820,13 @@ def _evals(module: str, args: list[str]) -> int:
 
 
 VERBS = {
-    "status": lambda _args: status(),
-    "knowledge-load": lambda args: knowledge_load(*args[:1]),
+    "status": lambda args: _usage("status") if args else status(),
+    "knowledge-load": lambda args: (
+        _usage("knowledge-load <file.json>") if len(args) > 1 else knowledge_load(*args)
+    ),
+    "ratings-migrate": ratings_migrate,
+    "lessons": lessons,
+    "lessons-migrate": lessons_migrate,
     "add-user": add_user,
     "seed": seed,
     "poll": poll,
@@ -1518,7 +1847,7 @@ VERBS = {
     "add-group": bundle_ops.add_group,
     "evals-setup": lambda args: (
         _evals("setup_evaluations", [a for a in args if a != "--yes"])
-        if _confirmed(args, "Create an evaluator on this deployment's account?")
+        if _confirmed(args, "Install the judges' SDK into this interpreter?")
         else 1
     ),
     "evals-run": lambda args: (
@@ -1532,12 +1861,19 @@ VERBS = {
 }
 
 
-def main(argv: list[str]) -> int:
-    if not argv or argv[0] not in VERBS:
-        print(f"usage: ops.py {{{','.join(VERBS)}}}", file=sys.stderr)
-        return 2
-    return VERBS[argv[0]](argv[1:])
+# bundle and pack keep their full grammar beside their code.
+USAGES = {
+    **ops_cli.usages(__doc__),
+    "bundle": bundle_ops.USAGE,
+    "pack": bundle_ops.PACK_USAGE,
+}
+
+
+def main(argv: list[str], needs_env: tuple[str, ...] = ()) -> int:
+    return ops_cli.main(
+        VERBS, USAGES, argv, __doc__, needs_env=needs_env, offline=("types",)
+    )
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], needs_env=("PROJECT_NAME", "ENVIRONMENT")))

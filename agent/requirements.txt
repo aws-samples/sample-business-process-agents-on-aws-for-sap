@@ -1,9 +1,10 @@
 # Strands agent dependencies with pinned versions
-strands-agents==1.57.1
+strands-agents==1.69.0
+# bedrock-agentcore[strands-agents] caps mcp below 2.0.
 mcp==1.30.0
-bedrock-agentcore[strands-agents]==1.23.1
-ag-ui-strands==0.2.3
-ag-ui-protocol==0.1.19
+bedrock-agentcore[strands-agents]==1.30.0
+ag-ui-strands==1.2.0
+ag-ui-protocol==1.0.0
 fastapi==0.141.1
 uvicorn==0.52.1
 PyJWT[crypto]>=2.15.1

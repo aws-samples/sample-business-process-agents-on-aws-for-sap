@@ -25,8 +25,11 @@
  * is also why the import below names a `.ts` file.
  */
 
-import { RunFollower, type AppliedFrame, type Message } from "../src/index.ts"
-import { subscribeRunEvents } from "../src/channel.ts"
+// The app kit's run protocol, by its source path: Node strips types only outside
+// node_modules.
+import { RunFollower, type AppliedFrame } from "../../../../../sap_kit/app-kit/run/runFollower.ts"
+import type { Message } from "../../../../../sap_kit/app-kit/run/types.ts"
+import { subscribeRunEvents } from "../../../../../sap_kit/app-kit/run/channel.ts"
 
 const USAGE = `Start an agent run and follow it to completion.
 

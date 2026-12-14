@@ -3,7 +3,10 @@
 
 import { getConfig } from "@/lib/config"
 import { apiFetch, readApiError } from "@/lib/apiFetch"
-import type { PackAccess } from "@/lib/registry"
+import type { PackDocument, PackStatuses, PackWritten } from "@/types/generated-api"
+import type { PackSpec } from "@/types/generated-pack-spec"
+
+type PackStatus = PackStatuses["packs"][number]
 
 /**
  * `/packs` and `/packs/{pack_id}`: the pack document itself, read whole and changed by part.
@@ -25,21 +28,6 @@ export const PACK_PARTS: readonly PackPart[] = [
   "evaluations",
 ]
 
-/** `GET /packs/{pack_id}`: the published document, and the part each top-level key is in. */
-export interface PackDocument {
-  pack_id: string
-  /** The active version; null before the first verb stores version 0. */
-  version: number | null
-  /** How the active version arrived, as `GET /packs/status` says it. */
-  origin: PackStatus["origin"]
-  pack: Record<string, unknown>
-  /** Top-level key → part, for the keys the document carries (`pack_tiers.PARTS`). */
-  parts: Record<string, PackPart>
-  /** Constants that belong to a part other than Procedures: the two limits, Controls. */
-  constant_parts: Record<string, PackPart>
-  access: PackAccess
-}
-
 export async function fetchPack(packId: string, token: string): Promise<PackDocument> {
   const { apiUrl } = await getConfig()
   return apiFetch(
@@ -55,41 +43,8 @@ export function keysOfPart(doc: Pick<PackDocument, "pack" | "parts">, part: Pack
   return Object.keys(doc.pack).filter(k => doc.parts[k] === part)
 }
 
-/** One attribute a created pack carries. Its SAP path is written as a survey marker. */
-export interface PackAttributeSpec {
-  name: string
-  label: string
-  type: "string" | "date" | "amount" | "decimal"
-  /** Required on an `amount`, and must name another attribute in the same spec. */
-  currency_field?: string
-  /** false keeps the field out of the case page. */
-  panel?: boolean
-}
-
-/**
- * What the create form collects. Mirrors `SPEC_KEYS` in `api/layer/python/pack_compose.py`:
- * a key this does not declare is refused by the API rather than dropped.
- */
-export interface PackSpec {
-  display_name: string
-  description: string
-  /** The prefix of every case id this pack mints. No two packs may claim the same one. */
-  short_id: string
-  kind: "filter" | "absence" | "aging"
-  /** What makes a record an exception, in the analyst's own words. */
-  definition: string
-  process_types: string[]
-  attributes?: PackAttributeSpec[]
-  constants?: Record<string, number>
-  /** Required for `kind: "aging"`, refused for anything else. */
-  older_than_days?: number
-}
-
-export interface WriteResult {
-  pack_id?: string
-  /** The pack version the write made, in a development stack. */
-  version?: number
-}
+/** What the create form collects: `types/pack-spec.schema.json`, which the API enforces. */
+export type { PackAttributeSpec, PackSpec } from "@/types/generated-pack-spec"
 
 /**
  * `POST /packs`: mint a pack. It is born incomplete, every SAP value a survey marker, so
@@ -101,7 +56,7 @@ export async function createPack(
   packId: string,
   spec: PackSpec,
   token: string
-): Promise<WriteResult> {
+): Promise<PackWritten> {
   const { apiUrl } = await getConfig()
   return apiFetch(
     `${apiUrl}/packs`,
@@ -126,7 +81,7 @@ export async function patchPack(
   patch: PackPatch,
   token: string,
   expectedVersion?: number | null
-): Promise<WriteResult> {
+): Promise<PackWritten> {
   const { apiUrl } = await getConfig()
   const expected = expectedVersion == null ? {} : { expected_version: expectedVersion }
   return apiFetch(
@@ -155,25 +110,9 @@ export async function fetchBasePrompt(
   return { text: body.base_prompt ?? "", version: body.version ?? null }
 }
 
-/** One pack's live state, `GET /packs/status`: what `ops.py pack status` shows, in short. */
-export interface PackStatus {
-  pack_id: string
-  /** The active version; null before the first verb stores version 0. */
-  version: number | null
-  /** `via` is `seed`, `adopted`, `import`, `edit`, `create`, `export`, `rollback` or `retired`. */
-  origin: { via: string; at?: string | null; by?: string | null; change_ref?: string | null } | null
-  marked: boolean
-  /** The process types that route to this pack now. */
-  routes: string[]
-  /** Why nothing routes to it, when the pack is the reason. Empty means it may route. */
-  unroutable: string[]
-  /** The last write the pack composer refused, with the rule that refused it. */
-  last_refusal: { at: string; verb: string; error: string; detail?: string | null } | null
-}
-
 export async function fetchPackStatus(token: string): Promise<PackStatus[]> {
   const { apiUrl } = await getConfig()
-  const body = await apiFetch<{ packs: PackStatus[] }>(
+  const body = await apiFetch<PackStatuses>(
     `${apiUrl}/packs/status`,
     { token },
     "Could not read pack status",

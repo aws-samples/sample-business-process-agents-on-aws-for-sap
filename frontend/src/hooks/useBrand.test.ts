@@ -17,7 +17,7 @@ describe("useBrand", () => {
     expect(result.current).toEqual(BRAND)
   })
 
-  it("takes the name and subtitle from console.brand, with a monogram from the name", async () => {
+  it("takes the name and subtitle from app.brand, with a monogram from the name", async () => {
     config.brand = { name: "Accounts Desk", subtitle: "Supplier invoices" }
     const { result } = renderHook(() => useBrand())
     await waitFor(() => expect(result.current.name).toBe("Accounts Desk"))
@@ -26,7 +26,7 @@ describe("useBrand", () => {
     expect(document.title).toBe("Accounts Desk")
   })
 
-  it("takes console.brand.monogram when set, and only letters or digits", async () => {
+  it("takes app.brand.monogram when set, and only letters or digits", async () => {
     config.brand = { name: "Accounts Desk", subtitle: "Supplier invoices", monogram: "AP3" }
     const first = renderHook(() => useBrand())
     await waitFor(() => expect(first.result.current.monogram).toBe("AP3"))

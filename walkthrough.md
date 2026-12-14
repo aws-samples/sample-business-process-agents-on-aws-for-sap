@@ -1,6 +1,6 @@
 # SAP exception handling walkthrough
 
-Terms are defined in the [glossary](docs/glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](docs/glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 In this use case, a business process agent works on SAP exceptions, such as an invoice blocked
 for payment, a price variance or a missing goods receipt:
@@ -43,7 +43,7 @@ rest of its documentation are in its [README](README.md).
   over HTTPS with a service user. On S/4HANA the shipped `finance_ops` pack reads services that SAP
   already publishes. If the system lacks a service, build it with the ABAP RESTful Application
   Programming Model (RAP) on S/4HANA, or with the classic approach on SAP ERP Central Component
-  (ECC). The SAP side is covered by the [SAP layer](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md).
+  (ECC). The SAP side is covered by the [SAP layer](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/walkthrough.md).
 - A centralized or distributed platform. The federated topology is not supported yet: the
   use case needs Memory, which the federated platform account does not have, and the SAP
   layer, which needs the Gateway a workload account does not have. `design` refuses it on
@@ -100,6 +100,14 @@ agents:
     strategies: []
 ```
 
+Company documents are optional and off. With the platform's knowledge layer, the agent can search
+policies and supplier contracts, in every pack. That needs `layers.knowledge`, `kb-` in the run
+checks' `target_prefixes` and `knowledge.enterprise_documents`
+([Configuration](docs/configuration.md#knowledge)). Every pack's runs read everything those bases
+hold, so turn them on only after the
+[production checklist](docs/production-checklist.md#guardrails-and-data-protection) item on
+company documents.
+
 ## SAP
 
 Each entry under `layers.sap.systems` is one AWS for SAP MCP Server and its Gateway target,
@@ -110,7 +118,7 @@ Each entry under `layers.sap.systems` is one AWS for SAP MCP Server and its Gate
 layers:
   sap:
     systems:
-      s4:                                   # at most 16 characters
+      s4:                                   # short: the SAP layer caps a system name's length
         system_role: sandbox                  # required: sandbox, development, quality, production
         base_url: https://<sap-host>/sap/opu/odata/sap/
         client: "100"
@@ -186,7 +194,7 @@ Every other setting has a default: [Configuration](docs/configuration.md).
 Then set the contacts that the shipped procedures cite (`{{CONTACT_AP_TEAM}}` is `ap_team`). They
 are not in `platform.yaml`: they live in the deployed stack, so set them after the first deploy.
 Until one is set, a case whose procedure cites it is held for a person. `verify` names the unset
-ones in its `OK:` line and does not fail on them. Set them on the console's Deployment settings
+ones in its `OK:` line and does not fail on them. Set them on the Business Operations app's Deployment settings
 page as an admin, or from the terminal:
 
 ```bash
@@ -212,7 +220,7 @@ Without those variables it looks for `agentcore-workshop-dev` and fails with `Pa
 
 ## User access
 
-A user needs `business-operations-users` to reach anything in the console. A federated user is
+A user needs `business-operations-users` to reach anything in the app. A federated user is
 in the user pool after their first sign-in. With `identity.idp: cognito` the pool starts empty,
 so `--create` creates the user (Amazon Cognito mails a temporary password):
 
@@ -232,8 +240,8 @@ What each option lets the user do:
 - `--case-worker`: start the agent on a case. A run that a case worker starts may post SAP writes
   under the pack's auto-write limit with no approval.
 - `--remote-author`: use this use case's tools on the platform's people Gateway, from a remote
-  Model Context Protocol (MCP) client such as AWS Quick. Each tool also needs what its console
-  route needs, so authoring there also needs `--author`.
+  Model Context Protocol (MCP) client such as AWS Quick. Each tool also needs what its route
+  in the app needs, so authoring there also needs `--author`.
 - `--pack-admin`: change a pack's structure in development.
 - `--groups`: add a pack's own groups, such as its `entitlement.approve_groups`. Only groups that
   start with `business-operations-` are allowed, because the user pool is shared.
@@ -251,16 +259,16 @@ identity:
 ```
 
 A token gets its groups at sign-in and at refresh, so a user must sign in again after a change.
-Who may do what: [Security](docs/security.md#console-permissions).
+Who may do what: [Security](docs/security.md#app-permissions).
 
 ## First case
 
-Open the console URL and sign in. On **Cases**, press **Briefing**: if the agent's summary
+Open the app URL and sign in. On **Cases**, press **Briefing**: if the agent's summary
 streams into the assistant panel, the agent is reachable.
 
 No run starts on a new exception until a person starts it. The trigger mode starts as `manual`:
 the poller creates cases in `detected` and queues nothing, and you start each case from the
-console. On a demo system with `test_data.enabled: true` (set above), make an exception and a case
+app. On a demo system with `test_data.enabled: true` (set above), make an exception and a case
 now. The seeder posts **real SAP documents**
 ([Configuration](docs/configuration.md#api-contacts-test-data-alarms)).
 
@@ -287,7 +295,7 @@ The pack's cases are then queued as they are found. A case is queued only when b
 `auto` on its own. On a fresh deploy, `auto` queues every open exception that SAP shows, and
 each one is a paid run ([Lifecycle](docs/lifecycle.md#3-queueing)).
 
-To change what the agent does, open the pack in the console's **Packs**. Edit a procedure or a
+To change what the agent does, open the pack in the app's **Packs**. Edit a procedure or a
 rule on its **Procedures** tab, and rehearse it there ([Packs](docs/packs.md)). When something
 fails, start at [Operations: troubleshooting](docs/operating.md#troubleshooting). To remove the
 use case, follow [Operations: remove](docs/operating.md#remove).

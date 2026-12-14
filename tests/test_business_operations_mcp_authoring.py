@@ -432,7 +432,7 @@ def test_every_tool_schema_is_closed():
 
 def test_delete_sop_is_absent():
     """Deleting a SOP removes its process types from the pack, so every case routed
-    to them loses its procedure. It stays on the console's pack pages and in a
+    to them loses its procedure. It stays on the app's pack pages and in a
     checkout."""
     assert not [tool for tool in TOOLS if "delete" in tool.name]
 

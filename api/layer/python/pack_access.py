@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 """What one caller may do in one pack, by pack part: what `GET /registry` returns as
-each pack's `access`, so the console can badge and disable its controls.
+each pack's `access`, so the app can badge and disable its controls.
 
 Every answer calls the function the write's own route calls, with the caller's groups
 and this stack's promotion role, so the two cannot disagree. It decides nothing: each
@@ -27,7 +27,7 @@ ROLE = os.environ.get("PROMOTION_ROLE") or pack_tiers.DEVELOPMENT
 #: The content `PATCH /packs/{pack_id}` takes beside a SOP: name, description, prompt.
 TEXT_KEYS = frozenset({"display_name", "description", "base_prompt"})
 #: The `pack.json` keys each structure part holds, as `PATCH /packs/{pack_id}` takes
-#: them: `pack_tiers.PARTS`, so the console's grouping and these answers are one map.
+#: them: `pack_tiers.PARTS`, so the app's grouping and these answers are one map.
 #: Procedures' structure is its keys less the text, `constants` (read by value) and
 #: `pack_id` (not patchable). `seed` is Evaluations' one key; its example cases are
 #: `example_cases`.

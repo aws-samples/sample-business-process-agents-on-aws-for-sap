@@ -32,7 +32,7 @@ async function settle(p: Page) {
   await p.mouse.move(0, 899)
 }
 
-test("console-briefing: Cases, with the briefing in the assistant", async ({ page: p }) => {
+test("app-briefing: Cases, with the briefing in the assistant", async ({ page: p }) => {
   await start(p, "operator")
   await p.goto("/cases")
   await p.getByRole("button", { name: "Briefing" }).click()
@@ -40,31 +40,31 @@ test("console-briefing: Cases, with the briefing in the assistant", async ({ pag
   // The recorded answer streams a few words at a time; wait for it to finish.
   await expect(p.getByRole("button", { name: "Stop" })).toBeHidden({ timeout: 30_000 })
   await settle(p)
-  await p.screenshot({ path: `${OUT}/console-briefing.png` })
+  await p.screenshot({ path: `${OUT}/app-briefing.png` })
 })
 
-test("console-case-run: a completed case and its steps", async ({ page: p }) => {
+test("app-case-run: a completed case and its steps", async ({ page: p }) => {
   await start(p, "operator")
   await p.goto("/cases?view=done")
   await p.getByRole("row").filter({ hasText: "5100001972" }).click()
   await p.getByRole("tab", { name: "Activity" }).click()
   await settle(p)
-  await p.screenshot({ path: `${OUT}/console-case-run.png` })
+  await p.screenshot({ path: `${OUT}/app-case-run.png` })
 })
 
-test("console-approval: a case waiting for approval", async ({ page: p }) => {
+test("app-approval: a case waiting for approval", async ({ page: p }) => {
   await start(p, "approver")
   await p.goto("/cases?view=needs-you")
   await p.getByRole("row").filter({ hasText: "5100001976" }).click()
   await expect(p.getByRole("button", { name: "Approve as billed" })).toBeVisible()
   await settle(p)
-  await p.screenshot({ path: `${OUT}/console-approval.png` })
+  await p.screenshot({ path: `${OUT}/app-approval.png` })
 })
 
-test("console-packs: a pack's Procedures part", async ({ page: p }) => {
+test("app-packs: a pack's Procedures part", async ({ page: p }) => {
   await start(p, "analyst")
   await p.goto("/packs/finance_ops?tab=procedures")
   await expect(p.getByRole("row", { name: /PRICE_VARIANCE_PCT/ })).toContainText("Price variance")
   await settle(p)
-  await p.screenshot({ path: `${OUT}/console-packs.png` })
+  await p.screenshot({ path: `${OUT}/app-packs.png` })
 })

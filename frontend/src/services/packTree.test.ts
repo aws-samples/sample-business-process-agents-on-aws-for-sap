@@ -21,7 +21,7 @@ import {
 import { fetchEvaluations, saveExampleCase } from "@/services/evaluationsService"
 
 /**
- * The console on the API's resource tree: a pack's parts under `/packs/{pack_id}/…`, what
+ * The app on the API's resource tree: a pack's parts under `/packs/{pack_id}/…`, what
  * applies to every pack under `/deployment/…`, and no old path (`/config`, `/autonomy`,
  * `/sops?key=`, `/packs/publish`) anywhere.
  */

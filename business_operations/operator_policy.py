@@ -21,8 +21,10 @@ Groups, and the verbs each one covers:
   so it renders only for a stack whose published promotion role is `development`, and
   it may not write a case's `action_log`, where approvals live.
 
-`evals-setup`, `kb-sync` and `deploy.sh` are left to a deployment principal: they
-create evaluators, start ingestion jobs, or deploy.
+`evals-setup`, `kb-sync`, `ratings-migrate`, `lessons`, `lessons-migrate` and `deploy.sh`
+are left to a deployment principal: they install the judges' SDK, start ingestion jobs, rewrite
+every case's ratings once after an upgrade, retire or remove lessons through the lessons
+function, or deploy.
 """
 
 from __future__ import annotations
@@ -43,17 +45,19 @@ _FUNCTIONS = {
     "evals": ("test-data-function", "invoker-function", "pack-composer-function"),
     "trigger-mode": ("stop-function",),
 }
-#: The custom judge's model (`evals/setup_evaluations.py`, which a test pins it to).
-#: AgentCore Evaluations takes no `global.` profile, so it is the geography's.
+#: The custom judges' model when the stack publishes none (`evaluations.py`, which a
+#: test pins it to). AgentCore Evaluations takes no `global.` profile, so it is the
+#: geography's.
 JUDGE_BASE = "anthropic.claude-sonnet-5-5"
+#: The model the stack's judges run on (`test_data.judge_model`).
+JUDGE_MODEL_KEY = f"use-cases/{NAME}/judge-model"
 #: The stack's promotion role, which the composer also runs under (`packs.py`).
 ROLE_KEY = f"use-cases/{NAME}/promotion-role"
-#: Case attributes the evals policy may not write: approvals live in `action_log`, and
-#: the invoker trusts a `human_approved` entry there.
+#: Case attributes the evals policy may not write: `action_log` is the case's record of
+#: who replied and decided.
 _EVALS_DENIED_CASE_ATTRIBUTES = ("action_log",)
 _EVALS_KEYS = (
     f"use-cases/{NAME}/cases-table",
-    f"use-cases/{NAME}/tickets-table",
     f"runtimes/{NAME}/arn",
     "evals/results-bucket",
     "evals/lease-table",
@@ -69,7 +73,7 @@ def parameters(group: str) -> list[str]:
     if group == "users":
         keys.append("auth/user-pool-id")
     if group == "evals":
-        keys += [*_EVALS_KEYS, ROLE_KEY]
+        keys += [*_EVALS_KEYS, ROLE_KEY, JUDGE_MODEL_KEY]
     return keys
 
 
@@ -167,7 +171,7 @@ def _evals_statements(
 ) -> list[dict]:
     """What `evals-run` reads and writes beyond its three functions; a resource the
     deployment does not publish is left out."""
-    cases, tickets, runtime, bucket, leases = (values.get(k) for k in _EVALS_KEYS)
+    cases, runtime, bucket, leases = (values.get(k) for k in _EVALS_KEYS)
 
     def table(name: str) -> str:
         return f"arn:aws:dynamodb:{region}:{account}:table/{name}"
@@ -197,18 +201,12 @@ def _evals_statements(
             ],
         },
         {
-            "Sid": "FindTheCustomJudge",
-            "Effect": "Allow",
-            "Action": ["bedrock-agentcore:ListEvaluators"],
-            "Resource": ["*"],
-        },
-        {
             # A custom judge's model runs on the caller's permissions.
             "Sid": "InvokeTheCustomJudgesModel",
             "Effect": "Allow",
             "Action": ["bedrock:InvokeModel"],
             "Resource": allowed_model_resources(
-                [inference_profile(JUDGE_BASE, region)]
+                [inference_profile(values.get(JUDGE_MODEL_KEY) or JUDGE_BASE, region)]
             ),
         },
         {
@@ -269,15 +267,6 @@ def _evals_statements(
                 },
             }
         )
-    if tickets:
-        out.append(
-            {
-                "Sid": "ReadTheirTickets",
-                "Effect": "Allow",
-                "Action": ["dynamodb:GetItem"],
-                "Resource": [table(tickets)],
-            }
-        )
     if bucket:
         out.append(
             {
@@ -298,7 +287,7 @@ def _evals_statements(
                     "dynamodb:DeleteItem",
                 ],
                 "Resource": [table(leases)],
-                # This environment's lease only: the table holds every lane's.
+                # This environment's lease only: the table holds every environment's.
                 "Condition": {
                     "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [env]}
                 },

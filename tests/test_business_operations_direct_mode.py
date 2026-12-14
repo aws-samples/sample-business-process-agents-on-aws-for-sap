@@ -119,9 +119,7 @@ def _claims(**over):
     }
 
 
-def test_a_console_access_token_is_allowed_with_its_claims_as_context(
-    authorizer, rsa_key
-):
+def test_an_app_access_token_is_allowed_with_its_claims_as_context(authorizer, rsa_key):
     out = authorizer.handler(
         {
             "authorizationToken": f"Bearer {_sign(rsa_key, _claims())}",
@@ -408,7 +406,7 @@ def test_brokered_mode_refuses_an_entra_block():
     assert identity.cedar_principals(_ctx("brokered"), uc_config.load({})) is None
 
 
-def test_the_console_holds_scopes_only_when_its_token_is_forwarded():
+def test_the_app_client_holds_scopes_only_when_its_token_is_forwarded():
     plain = uc_config.load({"entra": ENTRA})
     assert identity.cedar_principals(_ctx(), plain) == {
         "read": ["reader", "writer"],
@@ -445,7 +443,7 @@ def entitlement(monkeypatch):
     return entitlement
 
 
-def test_direct_mode_reads_roles_and_the_console_app(entitlement):
+def test_direct_mode_reads_roles_and_the_app_client(entitlement):
     assert entitlement.admit(_entra_event([USERS])) is None
     assert entitlement.admit(_entra_event([])) == entitlement.NOT_A_USER
     assert entitlement.admit(_entra_event([USERS], azp="other")) == (
@@ -518,7 +516,7 @@ def test_a_forwarded_token_binds_the_grant_and_rides_as_a_header(invoker, monkey
 
     monkeypatch.setattr(invoker.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(
-        invoker, "_drain_stream", lambda resp, deadline: (1, "RUN_FINISHED")
+        invoker, "_drain_stream", lambda resp, deadline, read: (1, "RUN_FINISHED")
     )
     invoker._handle_direct(
         {
@@ -582,7 +580,9 @@ def test_runs_hands_the_invoker_the_bearer_only_when_forwarding(runs, forward):
     event = _entra_event([USERS], resource="/runs")
     event.update(
         httpMethod="POST",
-        body=json.dumps({"prompt": "hello", "session_id": "s" * 33}),
+        body=json.dumps(
+            {"prompt": "hello", "session_id": "0b6f3c1e-2a4d-4e8f-9c71-5d2e8a9b0c13"}
+        ),
         headers={"Authorization": "Bearer the-person-token"},
     )
     response = mod.handler(event, None)
@@ -642,6 +642,8 @@ def test_the_run_route_forwards_and_mints_at_entra(out):
         f["Environment"]["Variables"]
         for f in _of(_resources(out, MAIN), "AWS::Lambda::Function")
         if "FORWARD_USER_TOKEN" in (f.get("Environment") or {}).get("Variables", {})
+        # The proposals route forwards its decider's token too, and mints nothing.
+        and "DELEGATING_TOKEN_URL" in f["Environment"]["Variables"]
     ]
     assert runs["DELEGATING_TOKEN_URL"].startswith("https://login.microsoftonline.com/")
     assert runs["DELEGATING_SCOPE"] == "REPLACE_WITH_DELEGATING_APP_ID/.default"
@@ -675,3 +677,23 @@ def test_the_runtime_admits_the_delegating_app_and_the_person_token(out):
     (api,) = _of(resources, "AWS::AppSync::Api")
     modes = {p["AuthType"] for p in api["EventConfig"]["AuthProviders"]}
     assert modes == {"AWS_IAM", "OPENID_CONNECT"}
+
+
+def test_the_subscribe_check_reads_the_app_client_and_the_roles(out):
+    (fn,) = [
+        f["Environment"]["Variables"]
+        for f in _of(_resources(out, f"{MAIN}-runtime"), "AWS::Lambda::Function")
+        if "RUN_HOOKS" in (f.get("Environment") or {}).get("Variables", {})
+    ]
+    # The kit's check finds the app client in the token's `azp` and the groups in `roles`.
+    assert fn["GROUP_CLAIMS"] == "roles"
+    assert fn["RUN_HOOKS"] == "run_hooks"
+    # The SSM parameter the main stack fills from `entra.console_client_id`, below.
+    assert "consoleclientid" in json.dumps(fn["CONSOLE_CLIENT_ID"])
+    published = [
+        p["Value"]
+        for p in _of(_resources(out, MAIN), "AWS::SSM::Parameter")
+        if str(p["Name"]).endswith("/console-client-id")
+        if isinstance(p.get("Name"), str)
+    ]
+    assert published == ["REPLACE_WITH_CONSOLE_APP_ID"]

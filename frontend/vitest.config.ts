@@ -23,17 +23,20 @@ export default defineConfig({
     include: [
       "src/**/*.{test,spec}.{ts,tsx}",
       "test/**/*.{test,spec}.{ts,tsx}",
-      "../packages/*/src/**/*.{test,spec}.ts",
+      "../packages/*/examples/**/*.{test,spec}.ts",
+      // The app kit's own tests, in its installed copy.
+      "node_modules/@sap-kit/app/**/*.{test,spec}.{ts,tsx}",
     ],
+    // Vitest leaves node_modules out by default; the include above names the one folder in it to run.
+    exclude: ["**/.git/**"],
   },
-  // The package sits outside this project root, and Vite serves nothing outside the root
-  // unless it is allowed — without this the sibling tests are collected and then fail to
-  // load with `Cannot find module '/@fs/…'`.
-  server: { fs: { allow: [path.resolve(__dirname, ".."), __dirname] } },
+  // The run client's example, and the kit's `run/` source it imports, sit outside this
+  // project root, and Vite serves nothing outside the root unless it is allowed: without
+  // this the example's test is collected and then fails to load with `Cannot find module`.
+  server: { fs: { allow: [path.resolve(__dirname, "../../.."), __dirname] } },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
-      "@business-operations/run-client": path.resolve(__dirname, "../packages/run-client/src/index.ts"),
     },
   },
 })

@@ -28,7 +28,9 @@ Only the restore offset is suppressed. Eviction itself, and the state Strands
 persists, are unchanged.
 
 The second is that the same filter leaves a message list Amazon Bedrock rejects — see
-``sanitize_restored_messages``.
+``sanitize_restored_messages``. The third is the same refusal on a thread paused on an
+interrupt: the filter drops the paused turn's toolUse, and resuming it appends a toolResult
+for that toolUse — see ``with_paused_call``.
 
 Separately, ``read_session`` and ``read_agent`` fall back to looking for events under
 the SDK's legacy actor ids (``session_<id>``, ``agent_<id>``) when the runtime's own
@@ -145,6 +147,45 @@ def sanitize_restored_messages(
     return kept
 
 
+#: The user turn a resumed call follows when the filter left no history before
+#: it: Amazon Bedrock refuses a conversation that starts with the assistant.
+EARLIER_TURN = (
+    "[the earlier turn of this case is not kept; its paused tool call resumes here]"
+)
+
+
+def with_paused_call(messages: list[dict], interrupt_state: Any) -> list[dict]:
+    """`messages` ending in the toolUse a paused tool call resumes from.
+
+    A thread paused on an interrupt resumes by replaying the paused assistant message from
+    the interrupt state, not from `messages`, and appends only its toolResults. The restore
+    filter dropped that message's toolUse blocks, so Amazon Bedrock refuses the next model
+    call ("The number of toolResult blocks ... exceeds the number of toolUse blocks of
+    previous turn"): every resume, an approval's or the cancel before a new turn, failed.
+    The paused toolUse blocks go back on the last assistant message, whose text the restore
+    kept, or on one of their own.
+    """
+    pending = (
+        getattr(interrupt_state, "pending_tool_execution", None)
+        if getattr(interrupt_state, "activated", False)
+        else None
+    )
+    uses = (
+        [b for b in (pending.assistant_message.get("content") or []) if "toolUse" in b]
+        if pending is not None
+        else []
+    )
+    if not uses:
+        return messages
+    if messages and messages[-1]["role"] == "assistant":
+        last = messages[-1]
+        held = {b["toolUse"]["toolUseId"] for b in last["content"] if "toolUse" in b}
+        missing = [b for b in uses if b["toolUse"]["toolUseId"] not in held]
+        return [*messages[:-1], {**last, "content": [*last["content"], *missing]}]
+    head = messages or [{"role": "user", "content": [{"text": EARLIER_TURN}]}]
+    return [*head, {"role": "assistant", "content": uses}]
+
+
 #: What a tool result holds in Memory instead of the SAP data it carried.
 NOT_STORED = "[not stored: tool data is kept out of Memory]"
 
@@ -198,11 +239,22 @@ class MemorySafeSessionManager(AgentCoreMemorySessionManager):
     def list_messages(self, *args: Any, **kwargs: Any) -> list[SessionMessage]:
         return sanitize_restored_messages(super().list_messages(*args, **kwargs))
 
+    def initialize(self, agent: Any, **kwargs: Any) -> None:
+        super().initialize(agent, **kwargs)
+        restore_paused_call(agent)
+
     def read_session(self, *args: Any, **kwargs: Any) -> Any:
         return _absent_if_denied(super().read_session, *args, **kwargs)
 
     def read_agent(self, *args: Any, **kwargs: Any) -> Any:
         return _absent_if_denied(super().read_agent, *args, **kwargs)
+
+
+def restore_paused_call(agent: Any) -> None:
+    """Put a restored agent's paused tool call back in its messages (`with_paused_call`)."""
+    agent.messages = with_paused_call(
+        agent.messages, getattr(agent, "_interrupt_state", None)
+    )
 
 
 def _stored(session_message: SessionMessage) -> SessionMessage:

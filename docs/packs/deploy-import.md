@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Pack import at deploy
 
-After a stack's first deploy, no pack change needs a deploy. Packs change through the console,
+After a stack's first deploy, no pack change needs a deploy. Packs change through the Business Operations app,
 REST, MCP (Model Context Protocol) or `bundle import`. In development, a deploy is still one way
 to bring a pack in. This page describes what a deploy does with `packs/` in each stack.
 
@@ -19,13 +19,13 @@ resource imports these packs as the stack's next version:
 
 The import is recorded with the verb `seed` (the verb keeps its stored name), by `deploy`, with
 the change reference `checkout`. A deploy that changes nothing in `packs/<id>` does not touch that
-pack, so a deploy never reverts a console edit.
+pack, so a deploy never reverts an edit in the app.
 
 ## Conflicts
 
-A pack can change in both places since the last deploy imported it: in the checkout, and by a
-console, REST or MCP edit. Then the deploy fails and rolls back. The error names the checkout
-files, and each edit's version and author. The pack's `last refused` says the same.
+A pack can change in both places since the last deploy imported it: in the checkout, and by an
+edit in the app, over REST or from an MCP client. Then the deploy fails and rolls back. The
+error names the checkout files, and each edit's version and author. The pack's `last refused` says the same.
 
 Resolve the conflict in one of two ways, then deploy again:
 

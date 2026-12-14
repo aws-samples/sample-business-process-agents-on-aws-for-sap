@@ -1,6 +1,6 @@
 # Design decisions
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 Why this use case is built the way it is. Most decisions come from the earlier sample that this
 use case grew from. Where this repository changed a decision, the entry describes it as it is now.
@@ -93,7 +93,7 @@ resolver is for SAP ECC (ERP Central Component), or for a system that lacks a se
 ### Deterministic checks at the Gateway, not instructions in the prompt
 
 The run checks are a check in the Gateway interceptor. They run before Cedar, in every Cedar
-mode, for this use case's checked tools: SAP writes, the case, ticket, process-type and pack
+mode, for this use case's checked tools: SAP writes, the case, process-type and pack
 tools, and the agent's own SAP reads. (The operator's `reader` app client reads without a grant.)
 For a checked call, the run checks:
 
@@ -175,7 +175,7 @@ followed.
 are not numbered. An exact text match always gives the same result, and an auditor can follow
 it. A verified quote also has `section`: the number of the clause that the quote starts in. The
 runtime reads it from the same text, from the nearest clause number above the quote, so the
-console can show "Price variance 2.2". `section` is null for a quote that is not verified and for
+Business Operations app can show "Price variance 2.2". `section` is null for a quote that is not verified and for
 a procedure without numbers. The clause number that the agent writes is never used. **Where:** `agent/utils/evidence.py`.
 
 ### Case audit fields are written by the server
@@ -183,14 +183,12 @@ a procedure without numbers. The clause number that the agent writes is never us
 The case Lambda function sets `updated_at` and adds entries to `action_log`. When a case enters
 `awaiting_human_input`, it sets `inquiry_sent_at`. That value stays while the case is in that
 status, and is removed when the case leaves it. Values that the model sends for these fields are
-ignored. Because every wait sets `inquiry_sent_at`, it does not say what the case waits for. The
-ticket tool records that: when it links a ticket to a case, it writes the ticket's `response_type`
-on the case as `ticket_response_type`. The console shows **Needs approval** for `approval` and
-**Needs a reply** for `free_text`. A case with no ticket is shown as needing approval when it offers
-outcomes or a proposed change, and as needing a reply otherwise.
+ignored. Because every wait sets `inquiry_sent_at`, it does not say what the case waits for. The app
+shows a case as needing approval when it offers outcomes or a proposed change, and as needing a
+reply otherwise.
 
 **Why:** the record of how long a case has waited for a person must not depend on the model. **Where:**
-`case_management/handler.py`, `tickets_tool/handler.py`.
+`case_management/handler.py`.
 
 ## Packs and SOPs
 
@@ -273,8 +271,7 @@ address, so the case waits for a person instead. **Where:** `api/config/index.py
 ### Creating a pack is a spec, and the pack is born incomplete
 
 `POST /packs` with a `create` body accepts a fixed set of spec keys, and builds the pack
-document itself. Its `gateway_tools` is a set that the stack decides: reads, case state and a
-ticket, never an SAP write or `send_notification`. Every SAP value is an `<AWAITING_SURVEY>`
+document itself. Its `gateway_tools` is a set that the stack decides: reads and case state, never an SAP write or `send_notification`. Every SAP value is an `<AWAITING_SURVEY>`
 placeholder. So the poller never sees the pack, and no case routes to it, until a pack admin
 completes it with SAP values. Creates are refused outside development.
 
@@ -291,17 +288,21 @@ past its turn limit, or its token or cost budget, through the same `agent.cancel
 runs with prompt caching (`CacheConfig(strategy="auto")`), because the system prompt is large and
 is the same across cases of one process type.
 
-A daily job, the exemplar builder, takes the best-rated completed cases of each process type. It
-shortens them into exemplars: worked examples of the steps that resolved a case. The agent reads
-them when a run starts. Agent knowledge (`knowledge.agent_knowledge`) is off by default. When it
-is on, the same job also writes two more kinds of record:
-
-- precedents: what happened on comparable cases of the same supplier;
-- lessons: a pack author's comment on a case that they rated down.
-
-The agent reads both through `get_precedent`. A team needs agent knowledge only when its procedures use that supplier history
-or links between suppliers, because it adds a standing database cost
+A daily job, the exemplar builder, takes the best-rated completed cases of each process type,
+counting only ratings from the pack's authors, approvers and case workers who took no part in a
+run on the case. It records each one as an exemplar: the tools it called in order, its outcome and its SOP version,
+read off the trace with no model call. The agent reads them, fenced as data, when a run starts. Agent knowledge (`knowledge.agent_knowledge`) is off by default. When it
+is on, the same job also writes precedents: what happened on comparable cases of the same
+supplier. A team needs agent knowledge only when its procedures use that supplier history or
+links between suppliers, because it adds a standing database cost
 ([Configuration](configuration.md#knowledge)).
+
+Lessons are taught, not measured, so a person reviews each one. A pack author's comment on a case
+they rated down is proposed as a lesson, screened by a prompt-attack guardrail, and approved by a
+second author of the pack before any run reads it. Approved lessons live in this use case's own
+AgentCore Memory, with no strategy, so no model rewrites what was approved; the review queue in
+DynamoDB decides which records count. The agent reads them through `get_precedent`, with or
+without agent knowledge ([Lifecycle](lifecycle.md#lesson-review)).
 
 **Why:** most turns are routine tool calls, so the cheapest model tier that passes the
 evaluations should run them. The earlier sample's split into an orchestrator agent and specialist
@@ -336,12 +337,12 @@ does not run the case twice. **Where:** `pipeline/batch_runner.py`, `business_op
 
 `ops.py evals-run` creates each evaluation case in SAP, runs it through the deployed invoker,
 and grades it. It grades the stored case, SAP's own record and built-in judges, plus the
-`SAPActionAccuracy` judge from `evals-setup`. Evaluation cases are stored with the pack
+`SAPActionAccuracy` judge that the stack deploys with the seeder. Evaluation cases are stored with the pack
 (`packs/<pack_id>/evals.json`).
 
 **Why:** an agent that writes to financial systems is judged on the actions it took, not on its
 answer. A model or procedure change that breaks a case must be found before it is promoted. **Where:**
-`evals/run_regression.py`, `evals/setup_evaluations.py`, `evals/oracle.py`.
+`evals/run_regression.py`, `business_operations/evaluations.py`, `evals/oracle.py`.
 
 Two `expected` keys test the controls, not the agent:
 
@@ -381,7 +382,7 @@ call to the person or schedule behind it. **Where:**
 `layers/sap/lib/sap_layer/config.py`, `business_operations/identity.py`,
 `agent/utils/mcp_topology.py` (`audit_headers`), `layers/sap/stack.py` (`AUDIT_HEADERS`).
 
-## Console
+## App
 
 ### Text never takes an alpha modifier
 

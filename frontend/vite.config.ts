@@ -76,13 +76,19 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
-      // A sibling source tree rather than an npm dependency: there is no workspace here,
-      // and the package ships no build output. Vite compiles its TypeScript with the app's.
-      "@business-operations/run-client": path.resolve(
-        __dirname,
-        "../packages/run-client/src/index.ts"
-      ),
     },
+  },
+
+  // Vite's dependency cache would hide an edit to a kit file after `npm run kit`.
+  // The kit is excluded, so its CommonJS deps must be pre-bundled here.
+  optimizeDeps: {
+    exclude: ["@sap-kit/app"],
+    include: [
+      "use-sync-external-store/shim",
+      "use-sync-external-store/shim/with-selector",
+      "react-markdown",
+      "remark-gfm",
+    ],
   },
 
   build: {

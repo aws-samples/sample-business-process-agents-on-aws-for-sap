@@ -11,16 +11,15 @@ cannot miss the verifier.
 
 ## Sampling
 
-Sonnet 5/5.5, Haiku 5.5 and the Opus 4.7+ line (Opus 5.5 included) reject `temperature`/`top_p`/`top_k` —
+`temperature` is sent only when a pack sets it (`pack.json` `temperature`). Sonnet 5/5.5,
+Haiku 5.5 and the Opus 4.7+ line (Opus 5.5 included) reject `temperature`/`top_p`/`top_k`:
 Amazon Bedrock returns ValidationException "`temperature` is deprecated for this model",
-so a model swap alone turns every agent call into a 400. Strands forwards
-whatever `temperature` it is constructed with and omits the field entirely when
-unset, so the guard belongs at construction time, here, rather than in each
-caller.
+so sending it by default turned every call to a model this file did not yet list into a
+400. Strands omits the field entirely when unset.
 
-Older models (Sonnet 4.5, Haiku 4.5) still accept it, and the low value is a
-deliberate determinism nudge for financial reasoning, so it is kept where it
-still works. Note it never guaranteed identical outputs on those models either.
+A pack that sets it on one of those models is still not sent it: the substring list below
+is the safety net. On an older model (Sonnet 4.5, Haiku 4.5) a low value is a
+determinism nudge for financial reasoning; it never guaranteed identical outputs.
 
 ## Thinking and effort
 
@@ -48,9 +47,9 @@ _NO_SAMPLING_PARAMS = (
 )
 
 
-def sampling_kwargs(model_id: str, temperature: float) -> dict:
-    """`{"temperature": ...}` when the model accepts it, else `{}`."""
-    if any(marker in model_id for marker in _NO_SAMPLING_PARAMS):
+def sampling_kwargs(model_id: str, temperature: float | None) -> dict:
+    """`{"temperature": ...}` when one is configured and the model accepts it, else `{}`."""
+    if temperature is None or any(m in model_id for m in _NO_SAMPLING_PARAMS):
         return {}
     return {"temperature": temperature}
 

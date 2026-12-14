@@ -3,7 +3,7 @@
 
 /**
  * The people mock mode can sign in as. Groups are the shipped finance_ops pack's
- * entitlement groups and the deployment's admins group, so the console's own checks
+ * entitlement groups and the deployment's admins group, so the app's own checks
  * (admin links, who may approve, who may author) decide what each one sees.
  */
 export const ADMINS_GROUP = "business-operations-admins"

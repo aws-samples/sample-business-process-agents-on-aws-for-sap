@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The colour pairs the console draws, measured from the tokens in globals.css in both
+ * The colour pairs the app draws, measured from the tokens in globals.css in both
  * themes (WCAG 2.2 contrast): text 4.5:1 on what it sits on, a status dot or a focus ring
  * 3:1 against the page. axe in the Playwright screens measures what is on screen; this
  * measures every tone on its wash, including the ones no fixture shows.
@@ -12,7 +12,10 @@ import { describe, expect, it } from "vitest"
 import { readFileSync } from "fs"
 import { resolve } from "path"
 
-const css = readFileSync(resolve(__dirname, "../../src/styles/globals.css"), "utf-8")
+// The tokens are the kit's (installed copy) followed by this app's own globals.css.
+const css = ["node_modules/@sap-kit/app/styles/tokens.css", "src/styles/globals.css"]
+  .map(f => readFileSync(resolve(__dirname, "../..", f), "utf-8"))
+  .join("\n")
 
 function block(selector: string): Record<string, string> {
   const start = css.indexOf(`${selector} {`)

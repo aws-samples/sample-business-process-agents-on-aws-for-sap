@@ -3,8 +3,8 @@
 
 /**
  * The run channel in mock mode: an AppSync Events socket served by MSW, speaking the same
- * `aws-appsync-event-ws` frames `@business-operations/run-client` subscribes with, and a
- * replay that publishes a recorded run's AG-UI events on it at a steady pace. So the console
+ * `aws-appsync-event-ws` frames the app kit's `run/channel.ts` subscribes with, and a
+ * replay that publishes a recorded run's AG-UI events on it at a steady pace. So the app
  * follows a mock run with the code it follows a real one with: the channel, the run follower
  * and the transcript store.
  */
@@ -45,7 +45,8 @@ function carries(channel: string, slot: string): boolean {
     const prefix = channel.slice("/runs/".length, -2)
     return slot.startsWith(`${prefix}-`)
   }
-  return channel === `/runs/${slot}`
+  // A case's channel names its pack by the case id's first segment (handlers.ts, `POST /runs`).
+  return channel === `/runs/${slot}` || channel === `/runs/${slot.split("-")[0]}/${slot}`
 }
 
 /** Other listeners on every envelope published, for a test. */
@@ -56,7 +57,7 @@ export function listen(fn: (slot: string, payload: string) => void): () => void 
 }
 
 function publish(slot: string, runId: string, seq: number, event: Record<string, unknown>) {
-  const payload = JSON.stringify({ caseId: slot, runId, seq, event })
+  const payload = JSON.stringify({ key: slot, runId, seq, event })
   for (const fn of listeners) fn(slot, payload)
   for (const [client, channels] of subscriptions)
     if ([...channels].some(c => carries(c, slot)))

@@ -10,13 +10,13 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { Checkbox } from "@/components/ui/checkbox"
-import { Alert, AlertDescription } from "@/components/ui/alert"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+} from "@sap-kit/app/ui/dialog"
+import { Button } from "@sap-kit/app/ui/button"
+import { Input } from "@sap-kit/app/ui/input"
+import { Textarea } from "@sap-kit/app/ui/textarea"
+import { Checkbox } from "@sap-kit/app/ui/checkbox"
+import { Alert, AlertDescription } from "@sap-kit/app/ui/alert"
+import { NativeSelect, NativeSelectOption } from "@sap-kit/app/ui/native-select"
 import {
   Field,
   FieldDescription,
@@ -24,8 +24,16 @@ import {
   FieldLabel,
   FieldLegend,
   FieldSet,
-} from "@/components/ui/field"
-import type { PackAttributeSpec, PackSpec } from "@/services/packsService"
+} from "@sap-kit/app/ui/field"
+import type { PackSpec } from "@/services/packsService"
+import { PACK_ID_PATTERN, SHORT_ID_PATTERN } from "@/types/generated-cases"
+import {
+  AttributeType,
+  CreateKind,
+  PACK_SPEC_CONSTANT_PATTERN,
+  PACK_SPEC_MAX_TEXT as MAX_TEXT,
+  PACK_SPEC_NAME_PATTERN,
+} from "@/types/generated-pack-spec"
 
 /**
  * New pack: mint a use case pack from the browser, on stock components.
@@ -47,9 +55,9 @@ import type { PackAttributeSpec, PackSpec } from "@/services/packsService"
  * And `fields`/`field_map` are privileged, so an attribute left out now is a checkout
  * change later rather than another visit to this dialog. The copy says both.
  *
- * Validation mirrors `pack_compose.check_spec` rather than guessing stricter: a value this
- * accepts and the API refuses comes back as the same sentence, after the analyst filled in
- * the whole form.
+ * Validation mirrors `pack_compose.check_spec` rather than guessing stricter, on the patterns
+ * and limits generated from `types/pack-spec.schema.json`: a value this accepts and the API
+ * refuses comes back as the API's sentence, after the analyst filled in the whole form.
  *
  * **One create path.** A scaffold drafted elsewhere — a use-case scoping server interviews the
  * analyst and emits one — arrives through the same route this form
@@ -58,25 +66,33 @@ import type { PackAttributeSpec, PackSpec } from "@/services/packsService"
  * different acts.
  */
 
-/** `packs/pack.schema.json`'s own patterns, which the API checks again. */
-const PACK_ID = /^[a-z][a-z0-9_]*$/
-const SHORT_ID = /^[a-z][a-z0-9]{1,7}$/
-const NAME = /^[a-z][a-z0-9_]*$/
-const MAX_TEXT = 2000
+/** The schemas' own patterns, which the API checks again. */
+const PACK_ID = new RegExp(PACK_ID_PATTERN)
+const SHORT_ID = new RegExp(SHORT_ID_PATTERN)
+const NAME = new RegExp(PACK_SPEC_NAME_PATTERN)
+const CONSTANT = new RegExp(PACK_SPEC_CONSTANT_PATTERN)
 
-const KINDS: { value: PackSpec["kind"]; label: string; hint: string }[] = [
-  { value: "filter", label: "Filter", hint: "A record whose own values make it an exception." },
-  { value: "absence", label: "Absence", hint: "A record missing a document that should exist." },
-  { value: "aging", label: "Aging", hint: "A record older than a window and still open." },
+const KINDS: { value: CreateKind; label: string; hint: string }[] = [
+  {
+    value: CreateKind.Filter,
+    label: "Filter",
+    hint: "A record whose own values make it an exception.",
+  },
+  {
+    value: CreateKind.Absence,
+    label: "Absence",
+    hint: "A record missing a document that should exist.",
+  },
+  { value: CreateKind.Aging, label: "Aging", hint: "A record older than a window and still open." },
 ]
 
-const TYPES: PackAttributeSpec["type"][] = ["string", "date", "amount", "decimal"]
+const TYPES = Object.values(AttributeType)
 
 /** A row while it is being typed: every field is a string, and blanks are normal. */
 interface AttrRow {
   name: string
   label: string
-  type: PackAttributeSpec["type"]
+  type: AttributeType
   currency_field: string
   panel: boolean
 }
@@ -86,7 +102,13 @@ interface ConstantRow {
   value: string
 }
 
-const BLANK_ATTR: AttrRow = { name: "", label: "", type: "string", currency_field: "", panel: true }
+const BLANK_ATTR: AttrRow = {
+  name: "",
+  label: "",
+  type: AttributeType.String,
+  currency_field: "",
+  panel: true,
+}
 
 export interface NewPackDialogProps {
   open: boolean
@@ -102,7 +124,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
   const [displayName, setDisplayName] = useState("")
   const [description, setDescription] = useState("")
   const [shortId, setShortId] = useState("")
-  const [kind, setKind] = useState<PackSpec["kind"]>("filter")
+  const [kind, setKind] = useState<CreateKind>(CreateKind.Filter)
   const [definition, setDefinition] = useState("")
   const [processTypes, setProcessTypes] = useState("")
   const [olderThanDays, setOlderThanDays] = useState("30")
@@ -134,7 +156,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
     if (names.some(n => !NAME.test(n)))
       list.push("A process type is lowercase letters, digits and underscores.")
     if (new Set(names).size !== names.length) list.push("Process types must be distinct.")
-    if (kind === "aging" && !(Number(olderThanDays) >= 1))
+    if (kind === CreateKind.Aging && !(Number(olderThanDays) >= 1))
       list.push("An aging pack needs a window of at least one day.")
     for (const [text, what] of [
       [displayName, "display name"],
@@ -151,7 +173,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
     if (new Set(attrNames).size !== attrNames.length) list.push("Attribute names must be distinct.")
     if (declared.some(a => !a.label.trim())) list.push("Every attribute needs a label.")
     for (const a of declared) {
-      if (a.type !== "amount") continue
+      if (a.type !== AttributeType.Amount) continue
       const currency = a.currency_field.trim()
       if (!currency || !attrNames.includes(currency))
         list.push(`${a.name || "An amount"} needs a currency field naming another attribute.`)
@@ -159,7 +181,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
 
     for (const c of constants) {
       if (!c.symbol.trim() && !c.value.trim()) continue
-      if (!/^[A-Z][A-Z0-9_]*$/.test(c.symbol.trim()))
+      if (!CONSTANT.test(c.symbol.trim()))
         list.push("A rule name is upper case letters, digits and underscores.")
       if (!Number.isFinite(Number(c.value))) list.push(`${c.symbol || "A rule"} is not a number.`)
     }
@@ -193,7 +215,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
         name: a.name.trim(),
         label: a.label.trim(),
         type: a.type,
-        ...(a.type === "amount" ? { currency_field: a.currency_field.trim() } : {}),
+        ...(a.type === AttributeType.Amount ? { currency_field: a.currency_field.trim() } : {}),
         // Sent only when false: the schema's default is true, and a pack document
         // carrying `panel: true` on every field says nothing the default did not.
         ...(a.panel ? {} : { panel: false }),
@@ -203,7 +225,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
       constants.filter(c => c.symbol.trim()).map(c => [c.symbol.trim(), Number(c.value)])
     )
     if (Object.keys(numbers).length > 0) spec.constants = numbers
-    if (kind === "aging") spec.older_than_days = Number(olderThanDays)
+    if (kind === CreateKind.Aging) spec.older_than_days = Number(olderThanDays)
     return spec
   }
 
@@ -236,8 +258,8 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
           <DialogDescription>
             The pack is created waiting for a SAP survey: its rules are live and its SOPs and
             instructions can be edited, but nothing polls it and no process type routes to it until
-            someone completes it with a SAP service. Write one SOP per process type before you rehearse
-            it.
+            someone completes it with a SAP service. Write one SOP per process type before you
+            rehearse it.
           </DialogDescription>
         </DialogHeader>
 
@@ -303,7 +325,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
                 <NativeSelect
                   id="pack-kind"
                   value={kind}
-                  onChange={e => setKind(e.target.value as PackSpec["kind"])}
+                  onChange={e => setKind(e.target.value as CreateKind)}
                 >
                   {KINDS.map(k => (
                     <NativeSelectOption key={k.value} value={k.value}>
@@ -313,7 +335,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
                 </NativeSelect>
                 <FieldDescription>{KINDS.find(k => k.value === kind)?.hint}</FieldDescription>
               </Field>
-              {kind === "aging" && (
+              {kind === CreateKind.Aging && (
                 <Field>
                   <FieldLabel htmlFor="pack-older-than">Older than (days)</FieldLabel>
                   <Input
@@ -382,7 +404,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
                 <NativeSelect
                   aria-label={`Attribute ${i + 1} type`}
                   value={row.type}
-                  onChange={e => setAttr(i, { type: e.target.value as PackAttributeSpec["type"] })}
+                  onChange={e => setAttr(i, { type: e.target.value as AttributeType })}
                 >
                   {TYPES.map(t => (
                     <NativeSelectOption key={t} value={t}>
@@ -391,7 +413,7 @@ export function NewPackDialog({ open, taken, onClose, onCreate }: NewPackDialogP
                   ))}
                 </NativeSelect>
                 {/* Only an amount reads it, and the API refuses it anywhere else. */}
-                {row.type === "amount" ? (
+                {row.type === AttributeType.Amount ? (
                   <Input
                     aria-label={`Attribute ${i + 1} currency field`}
                     className="w-32 font-mono"

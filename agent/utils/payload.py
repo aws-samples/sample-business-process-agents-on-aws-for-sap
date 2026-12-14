@@ -11,7 +11,7 @@ can be built:
   prompt, model tier, and turn budget. When the caller does not state one, the case
   id is recovered from whatever the payload does carry and looked up.
 * **Which prompt?** ``_build_prompt`` — one branch per trigger. This is where
-  untrusted text (a ticket reply, a webhook body) is sanitized and fenced, so the
+  untrusted text (a person's reply, a webhook body) is sanitized and fenced, so the
   branch that reads external content is the same branch that neutralizes it.
 * **Which session?** ``_safe_session_id`` / ``_case_session_id`` — AgentCore Memory
   restricts the id charset, and a caller-supplied thread id does not respect it.
@@ -86,10 +86,6 @@ out of SAP — correct them in SAP, not on the case.
 """
 
 
-#: A ticket category reaches the prompt unfenced, so it must be an identifier, not prose.
-_TICKET_CATEGORY = re.compile(r"[a-z][a-z0-9_]{0,63}")
-
-
 #: Appended to whatever prompt a rehearsal run assembles. The withholding itself is done
 #: by `mcp_topology.build_tool_filters` — telling the agent is what stops it planning a
 #: write, failing on a tool that is simply absent, and reporting that as a blocked case.
@@ -97,7 +93,7 @@ REHEARSAL_NOTE = """
 
 ## THIS RUN IS A REHEARSAL
 This pack is being exercised before it goes live. No tool that writes SAP, moves a case,
-cuts a ticket or sends a notification is loaded — do not plan around one being available.
+or sends a notification is loaded — do not plan around one being available.
 Read what you need, follow the SOP to the point of the decision, and then say plainly what
 you WOULD post: the entity, the fields and the values. That statement is the deliverable.
 """
@@ -111,11 +107,10 @@ you WOULD post: the entity, the fields and the values. That statement is the del
 ASK_NOTE = """
 
 ## THIS TURN ANSWERS A QUESTION
-A person is asking you something. No tool that writes SAP, changes a case, opens a ticket or
-sends a notification is loaded in this turn, and none will be: read what you need and answer.
+A person is asking you something. No tool that writes SAP, changes a case or sends a
+notification is loaded in this turn, and none will be: read what you need and answer.
 Any procedure above describes a full run; follow it here only to explain or to look things up.
-If the person asks you to act (post, release, change or close the case, open a ticket, notify
-someone), do not just decline. Say what you would do and why, then say where they do it: Process
+If the person asks you to act (post, release, change or close the case, notify someone), do not just decline. Say what you would do and why, then say where they do it: Process
 on the case runs the procedure, which writes within its limits; a change already waiting for a
 person is approved or denied in the case's decision.
 """
@@ -128,10 +123,12 @@ ASK_KEY = "ask"
 _OPTION_ID = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 
-def _approves(decision: object) -> str:
-    if decision == "approved":
-        return "It approves the write that option names."
-    return "It approves no SAP write."
+# An option makes no write (decision_options.py): its write is made after, and waits for
+# people's approval when it needs one.
+_OPTION_APPROVES = (
+    "It approves no SAP write by itself: make that outcome's write, which waits for "
+    "people's approval when it needs one."
+)
 
 
 def _option_lines(option: object, *, source: str) -> tuple[str, str] | None:
@@ -327,83 +324,18 @@ def _build_prompt(payload: dict) -> str:
     trigger = payload.get("trigger", "")
     ctx = payload.get("payload", {})
 
-    # Ticket action — reviewer approved/denied/replied
-    if trigger == "ticket-action":
-        ticket_id = ctx.get("ticket_id", "")
-        decision = ctx.get("ticket_decision", "")
-        response_text = ctx.get("response_text", "")
-        if decision == "replied":
-            if response_text:
-                fenced_response = fence_data(
-                    sanitize_external_content(response_text, source="ticket-reply"),
-                    source="ticket-reply",
-                    ticket_id=ticket_id,
-                )
-                return (
-                    f"Resume case: {case_id}\n"
-                    f"Ticket {ticket_id} received a free-text reply from a human reviewer.\n\n"
-                    f"{fenced_response}\n\n"
-                    f"Call demo_get_ticket for full details, then incorporate this response and continue per SOP."
-                )
-            return (
-                f"Resume case: {case_id}\n"
-                f"Ticket {ticket_id} received a free-text reply from a human reviewer.\n"
-                f"Call demo_get_ticket to read the durable response, then continue per SOP."
-            )
-        # `category` is outside the fence because an SOP clause keys on it, so it is
-        # admitted only as a bare identifier. The title is agent-written prose: data.
-        category = ctx.get("category", "")
-        category_line = (
-            f"Ticket category: {category}\n"
-            if isinstance(category, str) and _TICKET_CATEGORY.fullmatch(category)
-            else ""
-        )
-        title = ctx.get("title", "")
-        title_block = (
-            fence_data(
-                sanitize_external_content(title, source="ticket-title"),
-                source="ticket-title",
-                ticket_id=ticket_id,
-            )
-            + "\n"
-            if isinstance(title, str) and title
-            else ""
-        )
-        chosen = _option_lines(ctx.get("option"), source="ticket-option")
-        if chosen:
-            line, block = chosen
-            return (
-                f"Resume case: {case_id}\n"
-                f"A human reviewer chose the option '{line}' on ticket {ticket_id}. "
-                f"{_approves(decision)}\n"
-                f"{category_line}{block}"
-                f"Retrieve case state, then carry out that outcome per SOP."
-            )
-        return (
-            f"Resume case: {case_id}\n"
-            f"Ticket {ticket_id} has been {decision} by a human reviewer.\n"
-            f"{category_line}{title_block}"
-            f"Call demo_get_ticket for full details, then continue per SOP.\n"
-            f"If approved, proceed with next steps. If denied, update case status and close."
-        )
-
-    # Console action — an operator decided inline, with no ticket in between. Same trust
-    # split as the ticket branch above, and for the same reason: a decision is an
-    # instruction to proceed, so it cannot live inside a block the agent is told to treat
-    # as data, while the operator's own prose is untrusted human input like any other.
+    # App action — an operator replied inline. A choice is an instruction to proceed,
+    # so it cannot live inside a block the agent is told to treat as data, while the
+    # operator's own prose is untrusted human input like any other.
     if trigger == "console-action":
         # Both server-asserted: `case_id` off the request path, `decision` off the reply
         # route's three-member allowlist. No IdP-supplied display name reaches this
         # sentence — the acting human is the message's top-level `subject`, which is what
         # the audit trail reads.
         decision = ctx.get("decision", "") or "replied"
-        instruction = {
-            "approved": "Retrieve case state, then proceed with the next steps per SOP.",
-            "denied": "Retrieve case state, then update case status and close.",
-        }.get(
-            decision,
-            # Anything else is a reply, which authorizes nothing on its own.
-            "Retrieve case state, then incorporate this response and continue per SOP.",
+        # A reply authorizes nothing on its own; a write is decided on its proposal.
+        instruction = (
+            "Retrieve case state, then incorporate this response and continue per SOP."
         )
         message = ctx.get("message", "")
         # A decision with no prose is valid — a bare approve — so no empty fence.
@@ -420,14 +352,14 @@ def _build_prompt(payload: dict) -> str:
             line, block = chosen
             return (
                 f"Resume case: {case_id}\n"
-                f"An authorized operator chose the option '{line}' in the console. "
-                f"{_approves(decision)}\n"
+                f"An authorized operator chose the option '{line}' in the app. "
+                f"{_OPTION_APPROVES}\n"
                 f"{block}\n{fenced}"
                 "Retrieve case state, then carry out that outcome per SOP."
             )
         return (
             f"Resume case: {case_id}\n"
-            f"An authorized operator recorded the decision '{decision}' in the console.\n\n"
+            f"An authorized operator recorded the decision '{decision}' in the app.\n\n"
             f"{fenced}"
             f"{instruction}"
         )
@@ -529,5 +461,9 @@ def _input_with_prompt(input_data: RunAgentInput, prompt: str) -> RunAgentInput:
         )
 
     # Client-defined proxy tools are intentionally disabled. All ERP tools are selected
-    # server-side by the skill router and enforced by Gateway/Cedar.
-    return input_data.model_copy(update={"messages": messages, "tools": []})
+    # server-side by the skill router and enforced by Gateway/Cedar. Client context is
+    # dropped too: the adapter hands it to the model as a user message, beside the
+    # server-built prompt.
+    return input_data.model_copy(
+        update={"messages": messages, "tools": [], "context": []}
+    )

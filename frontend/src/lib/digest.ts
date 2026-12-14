@@ -3,7 +3,6 @@
 
 import { CaseStatus } from "@/types/cases"
 import type { AgentTrace, Citation, WorkItem } from "@/types/cases"
-import type { Ticket } from "@/types/tickets"
 import { caseHeadline } from "@/lib/caseKey"
 import { caseMoney, caseReason, type PackIndex } from "@/lib/registry"
 import { citationOf, segmentsOf } from "@/lib/caseTimeline"
@@ -23,9 +22,6 @@ import { isUnattended } from "@/lib/transports"
 
 /** Currency bucket for a posted case whose `DocumentCurrency` was not polled. */
 export const UNKNOWN_CURRENCY = "unknown"
-
-/** Group label for awaiting cases with no ticket, and so no recorded recipient. */
-export const UNRECORDED_OWNER = "recipient not recorded"
 
 /** Statuses that mean the case left the queue having been written to SAP. */
 const TERMINAL: readonly CaseStatus[] = [CaseStatus.Complete, CaseStatus.SapUpdated]
@@ -75,9 +71,8 @@ export interface DigestGroup {
   /** Who holds it, or what kind of work it is when nobody is recorded. */
   label: string
   /**
-   * False when `label` is not a person: either no ticket recorded the recipient, or
-   * ticketing is off and the grouping fell back to `process_type`. The panel must not
-   * present these as someone to chase.
+   * False when `label` is not a person. Awaiting cases group by `process_type`, so it is
+   * false for every group: the panel must not present one as someone to chase.
    */
   ownerKnown: boolean
   rows: DigestRow[]
@@ -118,8 +113,6 @@ export interface Digest {
   spend: number
   /** An in-window case had no `cost_summary`, so `spend` is a floor, not a total. */
   spendPartial: boolean
-  /** Grouping fell back to `process_type` because no tickets were available. */
-  groupedByProcess: boolean
   /** Cases in the window at all — zero means "nothing happened", not "nothing to show". */
   total: number
 }
@@ -205,9 +198,6 @@ export function byOldestFirst(a: DigestRow, b: DigestRow): number {
  *
  * @param cases - Whole case records, as `GET /cases` returns them.
  * @param sinceHours - Window width. Matches the Analytics hours selector's values.
- * @param tickets - Optional, and last: the briefing consumer does not need owner
- * grouping, and with `demo.ticketing` off there are none to pass. Absent, awaiting
- * cases group by `process_type` and `groupedByProcess` says so.
  * @param packs - The registry, which is what says which attribute holds a case's money
  * and which holds its reason. Absent — or unreachable — every case reads as carrying
  * neither, so amounts render as no figure and `valuePartial` says the total is a floor.
@@ -215,7 +205,6 @@ export function byOldestFirst(a: DigestRow, b: DigestRow): number {
 export function digest(
   cases: WorkItem[],
   sinceHours: number,
-  tickets?: Ticket[],
   packs: PackIndex = {}
 ): Digest {
   const cutoff = Date.now() - sinceHours * 3_600_000
@@ -223,14 +212,6 @@ export function digest(
     const t = Date.parse(c.updated_at ?? "")
     return Number.isFinite(t) && t >= cutoff
   })
-
-  const ownerByTicket = new Map<string, string>()
-  for (const t of tickets ?? []) {
-    if (t.assigned_to) ownerByTicket.set(t.ticket_id, t.assigned_to)
-  }
-  // Tickets exist but none is assigned is still "we have ticket data" — the fallback is
-  // for having no ticket data at all, which is what `demo.ticketing` off looks like.
-  const groupedByProcess = tickets === undefined
 
   let postedCount = 0
   const posted: DigestRow[] = []
@@ -250,8 +231,8 @@ export function digest(
     else spendPartial = true
 
     if (TERMINAL.includes(c.status)) {
-      // Terminal alone is not "the agent did it": a case a human approved through a
-      // ticket also ends complete. The last run's trigger is what distinguishes them.
+      // Terminal alone is not "the agent did it": a case a human approved from the
+      // app also ends complete. The last run's trigger is what distinguishes them.
       // `error` never reaches here — the schema calls it terminal-until-retried, which
       // is not posted.
       const last = lastTrace(c)
@@ -287,15 +268,9 @@ export function digest(
     }
 
     if (c.status === CaseStatus.AwaitingHumanInput) {
-      const owner = c.ticket_id ? ownerByTicket.get(c.ticket_id) : undefined
-      // Three honesty cases, and only the first names a person: an assigned ticket; a
-      // case with no recorded recipient; and no ticket data at all, where the process
-      // type is the most we can truthfully say.
-      const [label, ownerKnown] = owner
-        ? [owner, true]
-        : groupedByProcess
-          ? [c.process_type, false]
-          : [UNRECORDED_OWNER, false]
+      // Nothing records who holds a waiting case, so the process type is the most we can
+      // truthfully say.
+      const [label, ownerKnown] = [c.process_type, false]
       const group = waitingGroups.get(label) ?? { label, ownerKnown, rows: [] }
       // The pack's own reason field, falling back to the process type — a
       // classification rather than a cause, but always true.
@@ -332,7 +307,6 @@ export function digest(
     blocked,
     spend,
     spendPartial,
-    groupedByProcess,
     total: inWindow.length,
   }
 }

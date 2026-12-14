@@ -433,7 +433,7 @@ def is_incomplete(source: dict | None) -> bool:
     """Does this `source` block still carry a survey marker, anywhere in it?
 
     The one scan. `build` publishes its answer as each pack's `incomplete`, and every reader,
-    the interceptor and the console included, reads that flag rather than scanning again.
+    the interceptor and the app included, reads that flag rather than scanning again.
 
     The whole block, not just `service` and `entity`. A use-case scoping server's scaffold
     marks eight places, and every one of them is load-bearing at query
@@ -619,6 +619,16 @@ def sop_index() -> dict[str, dict]:
         }
         for pack_id, entry in packs().items()
     }
+
+
+#: The currency of a pack's money constants when it declares no `limit_currency`.
+DEFAULT_LIMIT_CURRENCY = "USD"
+
+
+def limit_currency(pack_id: str) -> str:
+    """The currency the pack's limits and tolerances are in (`limit_currency`)."""
+    pack = (packs().get(str(pack_id)) or {}).get("pack") or {}
+    return str(pack.get("limit_currency") or DEFAULT_LIMIT_CURRENCY)
 
 
 def constants() -> dict[str, dict]:

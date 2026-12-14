@@ -35,8 +35,13 @@ gateway:
       target_prefixes: [sap-]
       request_headers: true
     - path: use-cases/business-operations/business_operations_check
-      target_prefixes: [business-operations-, sap-]
+      target_prefixes: [business-operations-, sap-]   # add kb- with company documents, below
       request_headers: true
+    # Optional, with company documents (use_cases...knowledge.enterprise_documents): the
+    # knowledge layer's check (layers/knowledge/walkthrough.md).
+    # - path: layers/knowledge/knowledge_check
+    #   target_prefixes: [kb-]
+    #   request_headers: true
 
 layers:
   sap:
@@ -64,13 +69,26 @@ layers:
       # named. A pack that creates or updates adds it here, `{s4: [function_import,
       # update]}`; `write: "*"` is every write each system has on.
       business-operations: {read: "*", write: {s4: [function_import]}, bypass_gateway: [s4]}
+  # Optional: company documents the agent searches with Retrieve, in every pack. acl: false
+  # is the only mode, so every pack's runs read everything a base holds: scope site_urls to
+  # what every pack's readers may see (docs/production-checklist.md).
+  # knowledge:
+  #   bases:
+  #     policies:
+  #       description: Finance policies and supplier contracts
+  #       acl: false
+  #       connectors: []     # the SharePoint connector: layers/knowledge/walkthrough.md
+  #   access:
+  #     business-operations: [policies]
 
 use_cases:
   # Contacts ({{CONTACT_<NAME>}} in the SOPs) are not set here: set them after the deploy,
-  # in the console or with `usecase run business-operations contacts set`.
+  # in the Business Operations app or with `usecase run business-operations contacts set`.
   business-operations:
     test_data:
       enabled: false       # true lets ops.py seed post real SAP documents: demo systems only
+    # knowledge:
+    #   enterprise_documents: [policies]   # optional: needs layers.knowledge and kb- above
     # promotion:
     #   role: quality      # only on a QAS stack; unset follows deployment.mode
 

@@ -58,10 +58,6 @@ MODES = {"auto", "manual"}
 #: cannot mistake it for one.
 ACTOR_SUFFIX = "-last-changed-by"
 
-#: Whether anything unattended reads the mode: false until the agent queue is
-#: deployed, so a stored `auto` is reported as inert rather than as live writes.
-AUTONOMOUS_CAPABLE = os.environ.get("AUTONOMOUS_CAPABLE") == "true"
-
 
 @route(refresh=False)
 def handler(event):
@@ -78,16 +74,15 @@ def handler(event):
         return respond(405, {"error": "Method not allowed"}, event)
 
     if method == "GET":
-        # The actor rides with the mode, for the same reason `autonomous-capable` does:
-        # a stored `auto` and who put it there are one fact to an operator. None on a
-        # stack whose last flip predates the field, which is not the same as nobody.
+        # The actor rides with the mode: a stored `auto` and who put it there are one
+        # fact to an operator. None on a stack whose last flip predates the field, which
+        # is not the same as nobody.
         switch = _read(MODE)
         return respond(
             200,
             {
                 MODE: switch,
                 f"{MODE}{ACTOR_SUFFIX}": _read(f"{MODE}{ACTOR_SUFFIX}"),
-                "autonomous-capable": AUTONOMOUS_CAPABLE,
                 "packs": _pack_modes(event, switch),
             },
             event,
@@ -96,7 +91,7 @@ def handler(event):
     if method == "PUT":
         val = _mode(json_body(event))
         _stop_gate(val)
-        actor = _actor(event)
+        actor = caller_identity(event).signed
         ssm.put_parameter(
             Name=f"{PREFIX}/{MODE}",
             Value=val,
@@ -146,7 +141,7 @@ def _get_pack(event: dict, pack_id: str) -> dict:
     switch = _read(MODE)
     found = _read_many([f"{PACK_PREFIX}/{pack_id}", f"{ACTOR_PREFIX}/{pack_id}"])
     mode = found.get(f"{PACK_PREFIX}/{pack_id}")
-    on = AUTONOMOUS_CAPABLE and switch == "auto"
+    on = switch == "auto"
     return respond(
         200,
         {
@@ -173,7 +168,7 @@ def _pack_modes(event: dict, switch: str | None) -> dict | None:
     except Exception:
         logger.exception("pack trigger modes unreadable")
         return None
-    on = AUTONOMOUS_CAPABLE and switch == "auto"
+    on = switch == "auto"
     return {
         p: {
             MODE: modes.get(f"{PACK_PREFIX}/{p}"),
@@ -203,7 +198,7 @@ def _put_pack(event: dict, pack_id: str, val: str) -> dict:
     registry.refresh_for_request()
     if pack_id not in registry.packs():
         raise HttpError(404, f"No published pack {pack_id!r}")
-    actor = _actor(event)
+    actor = caller_identity(event).signed
     ssm.put_parameter(
         Name=f"{PACK_PREFIX}/{pack_id}",
         Value=val,
@@ -222,23 +217,6 @@ def _read(param: str) -> str | None:
         return ssm.get_parameter(Name=f"{PREFIX}/{param}")["Parameter"]["Value"]
     except Exception:  # noqa: BLE001 - absent or unreadable reads as None
         return None
-
-
-def _actor(event) -> str:
-    """Who flipped it, from the trusted authorizer context and never from the body.
-
-    A caller-supplied actor would let anyone sign someone else's name to the switch that
-    starts unattended SAP writes, so this reads the authorizer's claims and nothing else.
-
-    Both identities, because each alone is a worse record: `display` is email-first so a
-    person can read it back, and an email address in Cognito is mutable; `subject` is the
-    immutable `sub`, which is what still resolves after a rename. The shared resolver
-    rather than a local claims ladder — a case approval and a settings override stamp
-    themselves with the same one, so the operator named here is the operator named there.
-    """
-    identity = caller_identity(event)
-    display = identity.display or "unknown"
-    return f"{display} ({identity.subject or 'no sub'})"
 
 
 def _attribute(param: str, val: str, actor: str) -> None:

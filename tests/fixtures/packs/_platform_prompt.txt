@@ -1,0 +1,1 @@
+../../../packs/_platform_prompt.txt

@@ -53,7 +53,8 @@ observability:
 layers:
   sap:
     systems:
-      s4:                          # keep the key s4: the shipped pack's tools are sap-s4___...
+      s4:                          # keep the key s4: finance_ops' gateway_tools name sap-s4___... as written
+                                   # (nothing derives them from sap_system; docs/packs.md#a-second-sap-process)
         system_role: sandbox         # only a sandbox may receive test data
         base_url: https://sap.example.com/sap/opu/odata/sap/   # CHANGE: your SAP host
         client: "100"              # CHANGE: your SAP client
@@ -65,4 +66,6 @@ use_cases:
   business-operations:
     test_data:
       enabled: true                # sandbox only: the seeder posts real SAP documents
+    # knowledge: {enterprise_documents: [policies]}   # optional company documents: needs
+    #   layers.knowledge and kb- in the run checks' target_prefixes (platform.example.yaml)
     # api: {set_account_cloudwatch_role: true}   # only if quickstart step 2 says so

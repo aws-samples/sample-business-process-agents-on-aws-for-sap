@@ -3,6 +3,10 @@
 
 import { getConfig } from "@/lib/config"
 import { apiFetch, readApiError } from "@/lib/apiFetch"
+import type { LimitsSaved, PackControls } from "@/types/generated-api"
+
+export type { PackControls }
+export type LimitValue = PackControls["limits"][string]
 
 /**
  * `/packs/{pack_id}/controls`: what the agent may change on its own, who approves, and the
@@ -13,38 +17,6 @@ import { apiFetch, readApiError } from "@/lib/apiFetch"
  * stack's own setting: `PUT` takes the lowered limits only, so a stack setting and a pack
  * version never share a request.
  */
-
-export interface LimitValue {
-  /** What this stack applies: the ceiling, or lower. */
-  value: number
-  kind: "limit"
-  /** `pack v7` or `stack override (lowered from 100000)`. */
-  source: string
-  guarded_by: string[]
-  /** The pack's value, which no stack may exceed. */
-  ceiling: number
-}
-
-export interface PackControls {
-  pack_id: string
-  limits: Record<string, LimitValue>
-  /** SYMBOL → [low, high]: the form offers no value outside it. */
-  bounds: Record<string, [number, number]>
-  entitlement: {
-    groups: string[]
-    approve_groups?: string[]
-    /** Narrows who may lower a limit in this pack, within the limit owners group. */
-    limit_groups?: string[]
-    /** Narrows who may start Process in this pack, within the case workers group. */
-    process_groups?: string[]
-  } | null
-  write_guards: string[] | null
-  verifier: { enabled?: boolean; model_tier?: string } | null
-  write_amount_field: string | null
-  write_limit_waiver: unknown
-  /** `access.lower_limits`. */
-  may_lower: boolean
-}
 
 /** The stack group whose members may lower a pack's write limits (round six, 6.2). */
 export const LIMIT_OWNERS_GROUP = "business-operations-limit-owners"
@@ -88,7 +60,7 @@ export async function lowerLimits(
   packId: string,
   limits: Record<string, number | null>,
   token: string
-): Promise<{ updated: number; updated_by: string }> {
+): Promise<LimitsSaved> {
   const { apiUrl } = await getConfig()
   return apiFetch(
     `${apiUrl}/packs/${encodeURIComponent(packId)}/controls`,

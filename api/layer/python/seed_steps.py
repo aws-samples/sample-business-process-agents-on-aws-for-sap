@@ -31,7 +31,7 @@ import math
 import operator
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 TEMPLATE_RE = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
 #: A step POSTs to `<service>/<entity>` under the OData root, and nowhere else on SAP.
@@ -50,7 +50,7 @@ class TemplateError(ValueError):
 
 def _date(iso) -> datetime:
     try:
-        return datetime.strptime(str(iso), DATE_FORMAT).replace(tzinfo=timezone.utc)
+        return datetime.strptime(str(iso), DATE_FORMAT).replace(tzinfo=UTC)
     except ValueError:
         raise TemplateError(f"{iso!r} is not a date (YYYY-MM-DD)") from None
 

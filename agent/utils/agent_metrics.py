@@ -107,23 +107,37 @@ _PRICING = {
         "cache_write": 1.375,
     },
 }
-# What an unlisted model is priced at: the sonnet tier's default, the most common case.
-_FALLBACK_MODEL = "anthropic.claude-sonnet-5-5"
+#: What an unlisted model is budgeted at: the highest listed rate of each kind, so a
+#: `run_budget` stops it no later than it stops the dearest listed model. Its cost is
+#: reported as unpriced (`is_priced`), never as another model's.
+_UNPRICED_BOUND = {
+    kind: max(rates[kind] for rates in _PRICING.values())
+    for kind in ("input", "output", "cache_read", "cache_write")
+}
+_unpriced_logged: set[str] = set()
 
 
-def model_prices(model_id: str) -> dict:
-    """Per-1M rates for an Amazon Bedrock model id, by the longest listed fragment it contains.
+def is_priced(model_id: str) -> bool:
+    """Whether the price list has a row for this model id."""
+    return any(key in model_id for key in _PRICING)
+
+
+def model_prices(model_id: str) -> dict | None:
+    """Per-1M rates for an Amazon Bedrock model id, by the longest listed fragment it
+    contains, or None for an unlisted model (logged once per id).
 
     Longest wins so `us.anthropic.claude-sonnet-5-5` is never priced as Sonnet 5 and a
-    `global.` profile takes its own row. An unlisted model logs and falls back rather
-    than raising: a metric must never fail the run it describes.
+    `global.` profile takes its own row.
     """
     matches = [key for key in _PRICING if key in model_id]
     if not matches:
-        print(
-            f"[METRICS] No price for model {model_id!r}; estimating at {_FALLBACK_MODEL}"
-        )
-        return _PRICING[_FALLBACK_MODEL]
+        if model_id not in _unpriced_logged:
+            _unpriced_logged.add(model_id)
+            print(
+                f"[METRICS] No price for model {model_id!r}: its cost is reported as "
+                "unpriced, and budgeted at the highest listed rates"
+            )
+        return None
     return _PRICING[max(matches, key=len)]
 
 
@@ -144,7 +158,9 @@ def _estimate_cost(
     cache_read_tokens: int,
     cache_write_tokens: int = 0,
 ) -> float:
-    prices = model_prices(model_id)
+    # A metric must never fail the run it describes, so an unlisted model is estimated
+    # at the bound rather than raising.
+    prices = model_prices(model_id) or _UNPRICED_BOUND
     billable_input = max(0, input_tokens - cache_read_tokens)
     return (
         billable_input * prices["input"]

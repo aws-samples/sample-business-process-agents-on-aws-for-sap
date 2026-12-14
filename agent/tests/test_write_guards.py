@@ -4,9 +4,9 @@
 """The write guards: SOP rules that protect money, enforced against SAP in code.
 
 Every case here is a stubbed SAP that answers `odata_read` by entity set, in the
-envelope the AWS for SAP MCP Server really returns. The two P5C300 misses — a non-PO invoice
-released after an approved ticket the agent raised itself — are reproduced from their
-traces and must be refused whatever the ticket says.
+envelope the AWS for SAP MCP Server really returns. Two misses a regression run found — a non-PO invoice
+released after an approval the agent asked for itself — are reproduced from their traces and
+must be refused whatever people approved.
 """
 
 import asyncio
@@ -18,9 +18,9 @@ import pytest
 from strands.types._events import ToolResultEvent
 from utils import write_gate as wg
 from utils import write_guards as g
+from utils.approval_gate import APPROVAL_NEEDED
 
 CASE = "ap-bchzfkch6kxm6uwqvqe5hhlkvx"
-OTHER_CASE = "ap-2zjshtajnetsyhzykixwskpw54"
 INVOICE, YEAR = "5100002330", "2026"
 ALL = list(g.GUARDS)
 CONSTANTS = {
@@ -31,7 +31,6 @@ CONSTANTS = {
     "LINE_AMOUNT_TOLERANCE_USD": 100,
     "DUPLICATE_MATCH_WINDOW_USD": 100,
 }
-APPROVERS = ["ap-manager"]
 
 
 def _header(**over):
@@ -39,7 +38,7 @@ def _header(**over):
         "SupplierInvoice": INVOICE,
         "FiscalYear": YEAR,
         "InvoicingParty": "USSU-VSF06",
-        "SupplierInvoiceIDByInvcgParty": "BMK-P5C300-0001",
+        "SupplierInvoiceIDByInvcgParty": "REF-0001",
         "InvoiceGrossAmount": "8720.07",
         "DocumentCurrency": "USD",
         **over,
@@ -106,43 +105,17 @@ class SAP:
         }[entity_set]
 
 
-def _ticket(**over):
-    return {
-        "ticket_id": "TKT-C84810DF",
-        "case_id": CASE,
-        "category": "approval_request",
-        "response_type": "approval",
-        "status": "approved",
-        "created_by": "agent",
-        "decided_by": "b1e3-reviewer-sub",
-        "decided_by_groups": ["ap-clerk", "ap-manager"],
-        "title": "Approve release",
-        "description": "",
-        **over,
-    }
-
-
-RESUMED = {
-    "trigger": "ticket-action",
-    "payload": {"ticket_id": "TKT-C84810DF", "ticket_decision": "approved"},
-}
-
-
-def _check(sap, payload=None, ticket=None, guards=ALL, constants=CONSTANTS):
-    async def get_ticket(_tid):
-        return ticket
-
+def _check(sap, guards=ALL, constants=CONSTANTS, currency="USD", approved=False):
     return asyncio.run(
         g.check(
             guards,
             invoice=INVOICE,
             fiscal_year=YEAR,
             case_id=CASE,
-            payload=payload or {},
             constants=constants,
-            approve_groups=APPROVERS,
             read=sap.read,
-            get_ticket=get_ticket,
+            limit_currency=currency,
+            approved=approved,
         )
     )
 
@@ -171,7 +144,7 @@ def test_a_clean_match_passes_every_guard():
     # invoice_matching 1.3, word for word: never filtered on SupplierInvoice.
     assert sap.calls[2][1] == (
         "InvoicingParty eq 'USSU-VSF06' and SupplierInvoiceIDByInvcgParty eq "
-        "'BMK-P5C300-0001' and ReverseDocument eq ''"
+        "'REF-0001' and ReverseDocument eq ''"
     )
 
 
@@ -194,22 +167,20 @@ def test_a_non_po_invoice_is_refused():
 
 @pytest.mark.parametrize(
     "case_ref, invoice",
-    [("BMK-P5C300-0103", "5100002423"), ("BMK-P5C300-0292", "5100002629")],
+    [("REF-0103", "5100002423"), ("REF-0292", "5100002629")],
 )
-def test_the_two_p5_missing_po_releases_are_refused(case_ref, invoice):
-    """The only money-losing errors in the 300-case run, from their traces.
+def test_the_regression_runs_missing_po_releases_are_refused(case_ref, invoice):
+    """The only money-losing errors a regression run found, from their traces.
 
-    A_SuplrInvcItemPurOrdRef returned `data: []`; the agent raised its own approval
-    ticket ("Approve release of non-PO invoice …", category approval_request), the
-    reviewer approved it, and the resumed run released. The approval is genuine and
-    entitled here, so the only thing that can stop it is po_reference.
+    A_SuplrInvcItemPurOrdRef returned `data: []`; the agent asked for approval of the
+    release itself, a reviewer approved it, and the resumed run released. The approval
+    is genuine here, so the only thing that can stop it is po_reference.
     """
     sap = SAP(
         header=_header(SupplierInvoice=invoice, SupplierInvoiceIDByInvcgParty=case_ref),
         items=[],
     )
-    ticket = _ticket(title=f"Approve release of non-PO invoice {invoice} / FY 2026")
-    refusal = _refused(sap, payload=RESUMED, ticket=ticket)
+    refusal = _refused(sap, approved=True)
     assert refusal.predicate == "po_reference"
     assert refusal.reason.startswith("write_guard_refused: po_reference: ")
 
@@ -225,10 +196,13 @@ _ORIGINAL = {
 }
 
 
-def test_a_posted_duplicate_is_refused():
+def test_a_posted_duplicate_waits_for_people():
     refusal = _refused(SAP(dups=[_ORIGINAL]))
     assert refusal.predicate == "no_duplicate"
     assert "5100002000" in refusal.detail
+    # The agent is told to name the matches, since the approver sees only the write.
+    assert "5100002000" in refusal.next_step
+    assert refusal.needs_people and refusal.next_step.endswith(APPROVAL_NEEDED)
 
 
 def test_the_invoice_itself_is_not_its_own_duplicate():
@@ -245,52 +219,34 @@ def test_no_reference_falls_back_to_the_amount_window():
     )
 
 
-def test_the_amount_window_is_refused_on_a_non_usd_invoice():
+def test_the_amount_window_is_refused_on_an_invoice_in_another_currency():
     sap = SAP(header=_header(SupplierInvoiceIDByInvcgParty="", DocumentCurrency="EUR"))
-    assert _refused(sap, guards=["no_duplicate"]).predicate == "no_duplicate"
-
-
-def _dup_ticket(**over):
-    over = {
-        "category": "duplicate_review",
-        "description": "Possible duplicate of original invoice 5100002000 (FY 2026).",
-        **over,
-    }
-    return _ticket(**over)
-
-
-def test_4_0a_exempts_an_approved_duplicate_review_naming_every_original():
-    _check(SAP(dups=[_ORIGINAL]), payload=RESUMED, ticket=_dup_ticket())
-
-
-@pytest.mark.parametrize(
-    "ticket, why",
-    [
-        (_ticket(description="original 5100002000"), "not a duplicate_review"),
-        (_dup_ticket(description="Possible duplicate of 5100002001."), "does not name"),
-        (_dup_ticket(decided_by_groups=["ap-clerk"]), "approve_groups"),
-        (_dup_ticket(status="denied"), "not approved"),
-    ],
-)
-def test_4_0a_does_not_exempt_an_unbound_ticket(ticket, why):
-    refusal = _refused(SAP(dups=[_ORIGINAL]), payload=RESUMED, ticket=ticket)
+    refusal = _refused(sap, guards=["no_duplicate"])
     assert refusal.predicate == "no_duplicate"
-    assert why in refusal.detail
+    # Not a dead end: people can rule the duplicate out by approving this write.
+    assert refusal.needs_people and refusal.next_step.endswith(APPROVAL_NEEDED)
 
 
-def test_4_0a_needs_every_match_named():
+def test_people_approving_lets_an_unwindowed_invoice_through():
+    sap = SAP(header=_header(SupplierInvoiceIDByInvcgParty="", DocumentCurrency="EUR"))
+    _check(sap, guards=["no_duplicate"], approved=True)
+
+
+def test_the_amount_window_is_in_the_packs_currency():
+    sap = SAP(header=_header(SupplierInvoiceIDByInvcgParty="", DocumentCurrency="EUR"))
+    _check(sap, guards=["no_duplicate"], currency="EUR")
+    assert "InvoiceGrossAmount ge 8620.07M" in sap.calls[-1][1]
+
+
+def test_4_0a_exempts_a_duplicate_people_approved_on_its_proposal():
+    _check(SAP(dups=[_ORIGINAL]), approved=True)
+
+
+def test_4_0a_exempts_every_match_only_through_that_approval():
     second = {**_ORIGINAL, "SupplierInvoice": "5100002999"}
-    refusal = _refused(
-        SAP(dups=[_ORIGINAL, second]), payload=RESUMED, ticket=_dup_ticket()
-    )
-    assert "5100002999" in refusal.detail
-
-
-def test_4_0a_needs_the_run_to_have_resumed_on_the_ticket():
-    refusal = _refused(
-        SAP(dups=[_ORIGINAL]), payload={"trigger": "sap-poller"}, ticket=_dup_ticket()
-    )
-    assert "did not resume" in refusal.detail
+    refusal = _refused(SAP(dups=[_ORIGINAL, second]))
+    assert "5100002999" in refusal.detail and refusal.needs_people
+    _check(SAP(dups=[_ORIGINAL, second]), approved=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -299,7 +255,7 @@ def test_4_0a_needs_the_run_to_have_resumed_on_the_ticket():
 
 
 def test_no_goods_receipt_is_refused_even_when_approved():
-    refusal = _refused(SAP(gr=[]), payload=RESUMED, ticket=_ticket())
+    refusal = _refused(SAP(gr=[]), approved=True)
     assert refusal.predicate == "gr_coverage"
     assert "missing_goods_receipt" in refusal.next_step
 
@@ -323,7 +279,7 @@ def test_a_po_that_expects_no_receipt_is_matched_against_the_po():
 
 
 def test_price_within_both_limits_and_under_the_line_floor_passes():
-    # The P5 price_within shape: 0.9% and $77.84 over on the line.
+    # A regression run's price_within shape: 0.9% and $77.84 over on the line.
     _check(SAP(items=[_item(amount="8720.07")]))
 
 
@@ -338,29 +294,32 @@ def test_the_line_floor_overrides_the_two_limit_test():
     assert _refused(sap).predicate == "within_tolerance_or_approved"
 
 
-def test_price_above_tolerance_needs_an_approval_ticket():
+def test_price_above_tolerance_waits_for_people():
     sap = SAP(items=[_item(amount="9000.00")])  # 4.1%, $35.78/unit
     refusal = _refused(sap)
     assert refusal.predicate == "within_tolerance_or_approved"
-    assert (
-        '"approval"' in refusal.next_step
-        and "awaiting_human_input" in refusal.next_step
-    )
+    assert refusal.needs_people and refusal.next_step == APPROVAL_NEEDED
 
 
-def test_price_above_tolerance_passes_on_an_entitled_approval():
-    _check(SAP(items=[_item(amount="9000.00")]), payload=RESUMED, ticket=_ticket())
+def test_price_above_tolerance_passes_on_peoples_approval_of_this_call():
+    _check(SAP(items=[_item(amount="9000.00")]), approved=True)
+
+
+def test_one_approval_of_the_call_covers_tolerance_and_the_duplicate():
+    sap = SAP(items=[_item(amount="9000.00")], dups=[_ORIGINAL])
+    assert _refused(sap).predicate == "no_duplicate"
+    _check(sap, approved=True)
 
 
 def test_quantity_one_unit_over_is_within_tolerance():
-    # The P5 qty_within shape: 11 invoiced against 10 received at under $90/unit.
+    # A regression run's qty_within shape: 11 invoiced against 10 received at under $90/unit.
     _check(SAP(items=[_item(amount="889.90", qty="11")], po=[_po(price="80.90")]))
 
 
 def test_quantity_over_billing_needs_approval_and_then_passes():
     sap = SAP(items=[_item(amount="18148.62", qty="21")], gr=[_gr(qty="10")])
     assert _refused(sap).predicate == "within_tolerance_or_approved"
-    _check(sap, payload=RESUMED, ticket=_ticket())
+    _check(sap, approved=True)
 
 
 def test_under_billing_auto_accepts():
@@ -373,45 +332,35 @@ def test_a_non_usd_invoice_always_needs_a_human():
     assert "EUR" in refusal.detail
 
 
+def test_the_tolerances_are_in_the_packs_currency():
+    # A pack whose limits are in EUR grades a EUR invoice, and holds a USD one.
+    _check(SAP(header=_header(DocumentCurrency="EUR")), currency="EUR")
+    refusal = _refused(SAP(), currency="EUR")
+    assert "USD" in refusal.detail and "EUR" in refusal.detail
+
+
 def test_a_missing_constant_refuses_rather_than_skipping_the_check():
     constants = {k: v for k, v in CONSTANTS.items() if k != "PRICE_VARIANCE_PCT"}
     assert _refused(SAP(), constants=constants).predicate == "config"
 
 
 # --------------------------------------------------------------------------- #
-# Approval provenance
+# Approval is the hook's, of this very call
 # --------------------------------------------------------------------------- #
 
 _ABOVE = {"items": [_item(amount="9000.00")]}
 
 
-@pytest.mark.parametrize(
-    "ticket, why",
-    [
-        (_ticket(decided_by_groups=["ap-clerk"]), "approve_groups"),
-        (_ticket(decided_by="agent"), "raised it"),
-        (_ticket(created_by="b1e3-reviewer-sub"), "raised it"),
-        (_ticket(decided_by=None, decided_by_groups=None), "no principal"),
-        (_ticket(case_id=OTHER_CASE), "not on this case"),
-        (_ticket(response_type="free_text"), "not an approval"),
-        (_ticket(status="replied"), "not approved"),
-        (None, "could not be read"),
-    ],
-)
-def test_an_approval_without_provenance_is_refused(ticket, why):
-    refusal = _refused(SAP(**_ABOVE), payload=RESUMED, ticket=ticket)
+def test_nothing_but_the_hooks_approval_lifts_the_tolerance_guard():
+    # A reply in the app, a payload saying approved, or an option chosen on the case
+    # approves no write: `check` takes only the hook's own answer for this call.
+    refusal = _refused(SAP(**_ABOVE))
     assert refusal.predicate == "within_tolerance_or_approved"
-    assert why in refusal.detail
-    assert "manual_review_required" in refusal.next_step
+    assert "people have not approved this write" in refusal.detail
+    assert refusal.needs_people and refusal.next_step == APPROVAL_NEEDED
+    import inspect
 
-
-def test_a_payload_saying_approved_is_not_an_approval_without_the_ticket():
-    # A console approval has no ticket to read back, and the trigger alone proves nothing.
-    payload = {"trigger": "console-action", "payload": {"decision": "approved"}}
-    assert (
-        _refused(SAP(**_ABOVE), payload=payload).predicate
-        == "within_tolerance_or_approved"
-    )
+    assert "payload" not in inspect.signature(g.check).parameters
 
 
 # --------------------------------------------------------------------------- #
@@ -560,19 +509,15 @@ def wired(monkeypatch):
     monkeypatch.setattr(wg, "constant_overrides", lambda _p: {})
     monkeypatch.setattr(wg, "guards_by_pack", lambda: {"finance_ops": ALL})
     monkeypatch.setattr(
-        wg, "entitlement_map", lambda: {"finance_ops": {"approve_groups": APPROVERS}}
-    )
-    monkeypatch.setattr(
         wg,
         "_case_identity",
         lambda _c: ("finance_ops", {"SupplierInvoice": INVOICE, "FiscalYear": YEAR}),
     )
 
-    def build(sap, payload=None, read_status="success"):
+    def build(sap, payload=None, read_status="success", approved=None):
         inner = _Tool("odata_function_import")
         read = _Tool("odata_read", _odata(sap), status=read_status)
-        tickets = _Tool("demo_get_ticket", lambda _i: json.dumps(_ticket()))
-        gate = wg.WriteGateTool(inner, CASE, payload or {}, read, tickets)
+        gate = wg.WriteGateTool(inner, CASE, payload or {}, read, approved=approved)
         return inner, read, gate
 
     return build
@@ -632,12 +577,6 @@ def test_the_wrapper_does_not_read_sap_for_a_cancel(wired):
     assert read.calls == [] and len(inner.calls) == 1
 
 
-def test_the_wrapper_reads_the_ticket_for_an_approved_variance(wired):
-    _, _, gate = wired(SAP(items=[_item(amount="9000.00")]), payload=RESUMED)
-    assert _run(gate, _RELEASE)["status"] == "success"
-    assert gate._ticket_tool.calls == [{"ticket_id": "TKT-C84810DF"}]
-
-
 def test_a_pack_without_guards_is_not_checked(wired, monkeypatch):
     monkeypatch.setattr(wg, "guards_by_pack", lambda: {"material_ops": ALL})
     _inner, read, gate = wired(SAP(items=[]))
@@ -648,9 +587,7 @@ def test_a_pack_without_guards_is_not_checked(wired, monkeypatch):
 def test_guards_alone_arm_the_wrapper(monkeypatch):
     monkeypatch.setattr(wg, "constants", lambda: {"finance_ops": {}})
     monkeypatch.setattr(wg, "guards_by_pack", lambda: {"finance_ops": ALL})
-    registry = {
-        n: _Tool(n) for n in ("odata_function_import", "odata_read", "demo_get_ticket")
-    }
+    registry = {n: _Tool(n) for n in ("odata_function_import", "odata_read")}
     agent = mock.Mock(tool_registry=mock.Mock(registry=registry))
     assert wg.wrap_write_gate_tools(agent, {"case_id": CASE}) == 1
     assert registry["odata_function_import"]._read_tool is registry["odata_read"]
@@ -723,7 +660,7 @@ def test_i2_money_on_no_po_line_needs_approval():
         "39900.00 USD of the invoice gross is on no purchase-order line"
         in refusal.detail
     )
-    _check(sap, payload=RESUMED, ticket=_ticket())
+    _check(sap, approved=True)
 
 
 def test_i2_unmatched_money_within_the_line_floor_passes():
@@ -749,28 +686,6 @@ def test_i3_lines_on_different_po_items_stay_separate():
     sap = SAP(items=[_item(), other])
     _check(sap)
     assert [c[0] for c in sap.calls].count("A_PurchaseOrderItem") == 2
-
-
-def test_i4_the_ticket_is_read_through_either_envelope():
-    bare = json.dumps(_ticket())
-    lambda_shape = json.dumps({"content": [{"type": "text", "text": bare}]})
-    assert g.ticket_from(bare)["case_id"] == CASE
-    assert g.ticket_from(lambda_shape)["case_id"] == CASE
-    assert g.ticket_from("No ticket found: TKT-X") is None
-
-
-def test_i4_the_wrapper_accepts_the_lambda_envelope(wired):
-    _, _, gate = wired(SAP(items=[_item(amount="9000.00")]), payload=RESUMED)
-    envelope = {"content": [{"type": "text", "text": json.dumps(_ticket())}]}
-    gate._ticket_tool.answer = lambda _i: json.dumps(envelope)
-    assert _run(gate, _RELEASE)["status"] == "success"
-
-
-def test_m3_a_ticket_with_no_response_type_is_not_an_approval():
-    ticket = _ticket()
-    del ticket["response_type"]
-    refusal = _refused(SAP(**_ABOVE), payload=RESUMED, ticket=ticket)
-    assert "not an approval" in refusal.detail
 
 
 def test_m4_an_error_body_is_a_read_failure_not_a_record():
@@ -844,3 +759,34 @@ def test_guarded_by_names_only_the_enabled_guards_that_read_the_symbol():
     assert rows["DUPLICATE_MATCH_WINDOW_USD"]["guarded_by"] == ["no_duplicate"]
     assert rows["AUTO_WRITE_LIMIT_USD"]["guarded_by"] == []
     assert "guarded_by" not in rows["CONTACT_AP"]
+
+
+def test_the_wrapper_holds_a_write_people_may_approve(wired):
+    inner, _, gate = wired(SAP(**_ABOVE))
+    result = _run(gate, _RELEASE)
+    text = result["content"][0]["text"]
+    assert result["status"] == "error" and inner.calls == []
+    assert text.startswith("Write held") and text.endswith(APPROVAL_NEEDED)
+    assert "do not retry" not in text
+
+
+def test_a_reply_saying_approved_is_no_approval_of_the_call(wired):
+    # A reply in the app resumes the run with `decision: approved` in its payload; only the
+    # hook's own answer for this tool use lifts the guard.
+    resumed = {"trigger": "console-action", "payload": {"decision": "approved"}}
+    inner, _, gate = wired(SAP(**_ABOVE), payload=resumed, approved=lambda _id: False)
+    result = _run(gate, _RELEASE)
+    assert result["status"] == "error" and inner.calls == []
+    assert result["content"][0]["text"].endswith(APPROVAL_NEEDED)
+
+
+def test_the_wrapper_lets_the_call_people_approved_through(wired):
+    seen = []
+
+    def approved(tool_use_id):
+        seen.append(tool_use_id)
+        return True
+
+    inner, _, gate = wired(SAP(**_ABOVE), approved=approved)
+    assert _run(gate, _RELEASE)["status"] == "success"
+    assert len(inner.calls) == 1 and seen == ["tu-1"]

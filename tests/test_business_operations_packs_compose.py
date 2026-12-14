@@ -149,6 +149,39 @@ def test_the_composed_pack_declares_no_entitlement():
     assert "entitlement" not in document
 
 
+def test_the_spec_schema_states_the_pack_schemas_own_rules():
+    """The spec is checked by `types/pack-spec.schema.json`, the composed document by
+    `pack.schema.json`. Where they cover the same value they must agree, or a spec that
+    passes composes a document the composer then refuses."""
+    spec_schema, pack = pack_compose.SPEC_SCHEMA, _PACK_SCHEMA["properties"]
+    defs = spec_schema["definitions"]
+    fields = pack["fields"]
+    assert (
+        spec_schema["properties"]["short_id"]["pattern"]
+        == pack["source"]["properties"]["short_id"]["pattern"]
+    )
+    assert (
+        defs["Name"]["pattern"]
+        == pack["process_type_to_sop"]["propertyNames"]["pattern"]
+        == fields["propertyNames"]["pattern"]
+    )
+    assert (
+        defs["AttributeType"]["enum"]
+        == fields["additionalProperties"]["properties"]["type"]["enum"]
+    )
+    without_description = {
+        k: v
+        for k, v in spec_schema["properties"]["constants"].items()
+        if k != "description"
+    }
+    assert without_description == {
+        k: v for k, v in pack["constants"].items() if k != "description"
+    }
+    assert set(pack_compose.CREATE_KINDS) <= set(
+        pack["source"]["properties"]["kind"]["enum"]
+    )
+
+
 # --- what the spec may not carry --------------------------------------------
 
 

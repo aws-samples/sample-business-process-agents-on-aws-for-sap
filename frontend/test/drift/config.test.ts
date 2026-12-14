@@ -5,11 +5,23 @@ import { describe, it, expect } from "vitest"
 import { readFileSync, readdirSync } from "fs"
 import { resolve } from "path"
 
+// The app's tokens are split across the kit's tokens.css (installed copy) and this
+// app's own globals.css, so a check on a token reads both, kit first like the @import.
+const tokenSources = () =>
+  ["node_modules/@sap-kit/app/styles/tokens.css", "src/styles/globals.css"]
+    .map(f => readFileSync(resolve(__dirname, "../..", f), "utf-8"))
+    .join("\n")
+
 describe("Configuration Verification Tests", () => {
   describe("pre-paint theme script", () => {
     const indexHtml = () => readFileSync(resolve(__dirname, "../../index.html"), "utf-8")
     const themeInit = () => readFileSync(resolve(__dirname, "../../public/theme-init.js"), "utf-8")
-    const useTheme = () => readFileSync(resolve(__dirname, "../../src/hooks/useTheme.ts"), "utf-8")
+    // useTheme is the app kit's, read from its installed copy.
+    const useTheme = () =>
+      readFileSync(
+        resolve(__dirname, "../../node_modules/@sap-kit/app/hooks/useTheme.ts"),
+        "utf-8"
+      )
 
     it("agrees with useTheme on the storage key", () => {
       expect(themeInit()).toContain('localStorage.getItem("ui.theme")')
@@ -23,7 +35,7 @@ describe("Configuration Verification Tests", () => {
 
     it("stays a same-origin file, not an inline block the CSP would have to hash", () => {
       expect(indexHtml()).toContain('<script src="/theme-init.js"></script>')
-      // Inline <script> in index.html would need a sha256 in the console stack's CSP.
+      // Inline <script> in index.html would need a sha256 in the app stack's CSP.
       // The app bundle's own module tag is the only other one, and it is src= too.
       expect(indexHtml()).not.toMatch(/<script(?![^>]*\ssrc=)[^>]*>/)
     })
@@ -44,8 +56,7 @@ describe("Configuration Verification Tests", () => {
   // `@theme inline` gets baked into the utility and becomes unreachable — that is
   // the failure these catch, not a typo.
   describe("type scale", () => {
-    const globalsCss = () =>
-      readFileSync(resolve(__dirname, "../../src/styles/globals.css"), "utf-8")
+    const globalsCss = tokenSources
 
     it("has no density class: density is a table setting, not a token change", () => {
       expect(globalsCss()).not.toContain(".compact")
@@ -66,7 +77,7 @@ describe("Configuration Verification Tests", () => {
 
   describe("type pairing", () => {
     const read = (f: string) => readFileSync(resolve(__dirname, "../..", f), "utf-8")
-    const globalsCss = () => read("src/styles/globals.css")
+    const globalsCss = tokenSources
 
     it("self-hosts both faces the design uses", () => {
       const main = read("src/main.tsx")
@@ -98,11 +109,15 @@ describe("Configuration Verification Tests", () => {
 // Every assertion here pins the mechanism, not the number: that a token exists and
 // that it derives from --spacing. A literal rem would fail on every future tuning pass.
 describe("chrome sizing contract", () => {
-  const globals = () => readFileSync(resolve(__dirname, "../../src/styles/globals.css"), "utf-8")
+  // The sizes are split: the kit's tokens.css holds the shared ones, globals.css the
+  // app's own, each in its own :root block.
   const rootBlock = () => {
-    const css = globals()
-    const start = css.indexOf(":root {")
-    return css.slice(start, css.indexOf("}", start))
+    const css = tokenSources()
+    let out = ""
+    for (let start = css.indexOf(":root {"); start >= 0; start = css.indexOf(":root {", start + 1)) {
+      out += css.slice(start, css.indexOf("}", start))
+    }
+    return out
   }
 
   it("declares the shell's sizes in :root", () => {

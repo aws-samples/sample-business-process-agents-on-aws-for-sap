@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """send_notification: the agent's path to a person, over one channel per deployment.
 
-`NOTIFICATION_CHANNEL` is `ses` (the default) or `tickets` (the sample ticketing
-table).
+`NOTIFICATION_CHANNEL` is `ses` (the default) or `log` (the function's log, for a
+deployment with no mail sender).
 
 Every message is screened before any channel sees it: `ApplyGuardrail`, on this
 function's own role, refuses one that carries a credential, an SSN or a card number.
@@ -24,12 +24,11 @@ import logging
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import boto3
 from case_key import try_normalize_case_id
 from persist_mask import WITHHELD, mask
-from ticket_record import new_ticket
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -46,9 +45,7 @@ _clients: dict = {}
 
 def _client(service: str):
     if service not in _clients:
-        _clients[service] = (
-            boto3.resource(service) if service == "dynamodb" else boto3.client(service)
-        )
+        _clients[service] = boto3.client(service)
     return _clients[service]
 
 
@@ -190,38 +187,29 @@ def send_ses(*, recipient: str, subject: str, body: str, **_) -> dict:
         "channel": "ses",
         "message_id": resp["MessageId"],
         "recipient": recipient,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
 
-# ── The sample ticketing table ──
+# ── The function's log, where no mail is set up ──
 
 
-def send_ticket(
+def send_log(
     *, recipient: str, subject: str, body: str, case_id, priority: str
 ) -> dict:
-    ticket = new_ticket(
-        subject or "Agent notification",
-        created_by="agent",
-        description=body,
-        priority=priority,
-        assigned_to=recipient,
-        case_id=case_id,
-        category="agent_notification",
-        # A notification asks for no decision; unset, the console reads it as an
-        # approval and offers Approve and Deny.
-        response_type="free_text",
+    """Screened and masked like a mail, then logged: a workshop's stand-in for a sender.
+    The case's trace keeps the notification too, which is where the app shows it."""
+    logger.info(
+        "Notification for %s (%s, case %s): %s", recipient, priority, case_id, subject
     )
-    _client("dynamodb").Table(os.environ["TICKETS_TABLE"]).put_item(Item=ticket)
     return {
-        "channel": "tickets",
-        "ticket_id": ticket["ticket_id"],
-        "assigned_to": recipient,
-        "timestamp": ticket["created_at"],
+        "channel": "log",
+        "recipient": recipient,
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
 
-CHANNELS = {"ses": send_ses, "tickets": send_ticket}
+CHANNELS = {"ses": send_ses, "log": send_log}
 
 
 def handler(event, context):

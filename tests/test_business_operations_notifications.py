@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""business-operations: send_notification, the sample ticket tools, and their stack.
+"""business-operations: send_notification and its stack.
 
 The SES adapter's allowlist and the guardrail screen are the notification's own
 exfiltration controls, in every Cedar mode, and a dead channel is the one failure the
@@ -16,13 +16,9 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import aws_cdk as cdk
+import bo_sap_helper
 import boto3
 import pytest
-from aws_cdk.assertions import Template
-
-from infra_utils.platform_config import load_platform_config
-from infra_utils.use_case_context import UseCaseContext
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
@@ -205,136 +201,47 @@ def test_a_direct_invoke_is_turned_away(ses):
     assert "Gateway" in out["error"]
 
 
-def test_the_tickets_channel_files_an_fyi_not_an_approval(monkeypatch):
-    mod = _load(
-        "notification",
-        monkeypatch,
-        {"NOTIFICATION_CHANNEL": "tickets", "TICKETS_TABLE": "t"},
-    )
-    table = MagicMock()
-    mod._clients["dynamodb"] = MagicMock(Table=lambda name: table)
+def test_the_log_channel_logs_the_screened_message_and_sends_nothing(monkeypatch):
+    mod = _load("notification", monkeypatch, {"NOTIFICATION_CHANNEL": "log"})
     out = mod.handler(
         {"recipient": "ap", "subject": "s", "body": "b", "case_id": CASE}, _ctx()
     )
-    assert json.loads(out["content"][0]["text"])["channel"] == "tickets"
-    item = table.put_item.call_args.kwargs["Item"]
-    assert item["response_type"] == "free_text"
-    assert item["case_id"] == CASE
-
-
-# ── the ticket tools ──
-
-
-@pytest.fixture
-def tickets(monkeypatch):
-    mod = _load("tickets_tool", monkeypatch, {"TICKETS_TABLE": "t", "CASES_TABLE": "c"})
-    tables = {"t": MagicMock(), "c": MagicMock()}
-    mod._dynamodb = MagicMock(Table=lambda name: tables[name])
-    return mod, tables
-
-
-def _tool(name):
-    return _ctx(f"business-operations-tickets___{name}")
-
-
-def test_create_ticket_links_the_case_and_drops_a_bad_case_id(tickets):
-    mod, tables = tickets
-    mod.handler({"title": "Approve", "case_id": CASE}, _tool("demo_create_ticket"))
-    item = tables["t"].put_item.call_args.kwargs["Item"]
-    assert item["created_by"] == "agent" and item["response_type"] == "approval"
-    assert tables["c"].update_item.call_args.kwargs["Key"] == {"case_id": CASE}
-
-    tables["c"].reset_mock()
-    mod.handler({"title": "x", "case_id": "not a case"}, _tool("demo_create_ticket"))
-    assert tables["t"].put_item.call_args.kwargs["Item"]["case_id"] == ""
-    tables["c"].update_item.assert_not_called()
-
-
-@pytest.mark.parametrize("response_type", ["approval", "free_text"])
-def test_create_ticket_stamps_its_kind_on_the_case(tickets, response_type):
-    # The case list tells "Needs approval" from "Needs a reply" by this, without
-    # reading each case's ticket.
-    mod, tables = tickets
-    mod.handler(
-        {"title": "Ask", "case_id": CASE, "response_type": response_type},
-        _tool("demo_create_ticket"),
-    )
-    call = tables["c"].update_item.call_args.kwargs
-    assert "ticket_response_type = :rt" in call["UpdateExpression"]
-    assert call["ExpressionAttributeValues"][":rt"] == response_type
-
-
-def test_create_ticket_refuses_a_bad_response_type_and_no_title(tickets):
-    mod, tables = tickets
-    assert "error" in mod.handler(
-        {"title": "x", "response_type": "yes"}, _tool("demo_create_ticket")
-    )
-    assert "error" in mod.handler({"title": " "}, _tool("demo_create_ticket"))
-    tables["t"].put_item.assert_not_called()
-
-
-def test_the_run_checks_hold_a_ticket_to_the_runs_packs():
-    from business_operations_check import run_checks
-
-    assert run_checks.gated("business-operations-tickets___demo_create_ticket")
-    assert run_checks.gated("business-operations-tickets___demo_get_ticket")
+    sent = json.loads(out["content"][0]["text"])
+    assert sent["channel"] == "log" and sent["recipient"] == "ap"
+    assert "sesv2" not in mod._clients and "ses" not in mod._clients
 
 
 # ── config and stack ──
 
 
-def test_the_tickets_channel_needs_sample_ticketing():
+def test_an_old_tickets_channel_or_sample_ticketing_key_is_refused():
     from business_operations import config as uc_config
 
+    with pytest.raises(ValueError, match="channel"):
+        uc_config.load({"notification": {"channel": "tickets"}})
     with pytest.raises(ValueError, match="sample_ticketing"):
-        uc_config.load(
-            {"notification": {"channel": "tickets"}, "api": {"sample_ticketing": False}}
-        )
+        uc_config.load({"api": {"sample_ticketing": True}})
     with pytest.raises(ValueError, match="not an email"):
         uc_config.load({"notification": {"ses_sender_email": "nope"}})
 
 
 @pytest.mark.parametrize(
-    "notification, ticketing, channel",
+    "notification, channel",
     [
-        ({}, True, "tickets"),  # no sender: SES setup is manual, tickets work today
-        ({"ses_sender_email": "a@corp.example"}, True, "ses"),
-        ({"channel": "ses"}, True, "ses"),  # chosen explicitly: stays a failure
-        ({}, False, "ses"),  # nowhere else to send: channel failure + synth warning
+        ({}, "log"),  # no sender: SES setup is manual, the log works today
+        ({"ses_sender_email": "a@corp.example"}, "ses"),
+        ({"channel": "ses"}, "ses"),  # chosen explicitly: stays a failure
+        ({"channel": "log"}, "log"),
     ],
 )
-def test_the_channel_defaults_to_tickets_without_a_sender(
-    notification, ticketing, channel
-):
+def test_the_channel_defaults_to_log_without_a_sender(notification, channel):
     from business_operations import config as uc_config
 
-    cfg = uc_config.load(
-        {"notification": notification, "api": {"sample_ticketing": ticketing}}
-    )
+    cfg = uc_config.load({"notification": notification})
     assert cfg.notification_channel == channel
 
 
-def _stack(settings: dict | None = None) -> dict:
-    spec = importlib.util.spec_from_file_location("bo_stack_n", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    from business_operations import config as uc_config
-
-    stack = mod.BusinessOperationsStack(
-        cdk.App(),
-        "p-dev-uc-business-operations",
-        ctx=UseCaseContext(
-            project="p",
-            environment="dev",
-            platform=load_platform_config(
-                REPO
-                / "use-cases/business-operations/fixtures/contract/business-operations.yaml"
-            ),
-        ),
-        config=uc_config.load(settings),
-        env=cdk.Environment(account="111111111111", region="us-east-1"),
-    )
-    return Template.from_stack(stack).to_json()
+_stack = bo_sap_helper.template
 
 
 def _of(t: dict, kind: str) -> dict:
@@ -352,21 +259,20 @@ def _policies(t: dict) -> dict:
     return _of(t, "AWS::BedrockAgentCore::Policy")
 
 
-def test_default_stack_attaches_both_targets_and_alarms_to_the_ops_topic():
+def test_default_stack_attaches_the_notification_target_and_alarms_to_the_ops_topic():
     t = _stack()
-    assert {"business-operations-notification", "business-operations-tickets"} <= (
-        _target_names(t)
-    )
+    assert "business-operations-notification" in _target_names(t)
+    assert "business-operations-tickets" not in _target_names(t)
     created = _policies(t)
-    for p in ("Policynotifications", "Policyticketscreate"):
-        assert p in created
+    assert "Policynotifications" in created
+    assert not [p for p in created if "ticket" in p.lower()]
     # Cedar copies neither the recipient allowlist nor the PII check.
     assert {"Policynotificationegress", "Policypiiguardrail"}.isdisjoint(created)
     envs = [
         f["Properties"].get("Environment", {}).get("Variables", {})
         for f in _of(t, "AWS::Lambda::Function").values()
     ]
-    assert {"NOTIFICATION_CHANNEL": "tickets"}.items() <= next(
+    assert {"NOTIFICATION_CHANNEL": "log"}.items() <= next(
         e for e in envs if "NOTIFICATION_CHANNEL" in e
     ).items()
     alarm = next(iter(_of(t, "AWS::CloudWatch::Alarm").values()))["Properties"]
@@ -385,7 +291,7 @@ def test_the_notification_function_screens_with_its_own_guardrail():
     """Provisioned with the target, PII set to BLOCK, and callable only by the
     notification function's own role: nothing is granted to the shared Gateway role."""
     t = _stack()
-    (guardrail,) = _of(t, "AWS::Bedrock::Guardrail").values()
+    guardrail = _of(t, "AWS::Bedrock::Guardrail")["NotificationGuardrail"]
     pii = guardrail["Properties"]["SensitiveInformationPolicyConfig"][
         "PiiEntitiesConfig"
     ]
@@ -397,7 +303,7 @@ def test_the_notification_function_screens_with_its_own_guardrail():
         "PASSWORD",
     }
     assert {e["Action"] for e in pii} == {"BLOCK"}
-    (logical_id,) = _of(t, "AWS::Bedrock::Guardrail")
+    logical_id = "NotificationGuardrail"
     env = next(
         f["Properties"]["Environment"]["Variables"]
         for f in _of(t, "AWS::Lambda::Function").values()
@@ -409,8 +315,12 @@ def test_the_notification_function_screens_with_its_own_guardrail():
         (p["Properties"]["Roles"], s)
         for p in _of(t, "AWS::IAM::Policy").values()
         for s in p["Properties"]["PolicyDocument"]["Statement"]
-        if "bedrock:ApplyGuardrail" in json.dumps(s.get("Action"))
-        or "InvokeGuardrailChecks" in json.dumps(s.get("Action"))
+        if (
+            "bedrock:ApplyGuardrail" in json.dumps(s.get("Action"))
+            or "InvokeGuardrailChecks" in json.dumps(s.get("Action"))
+        )
+        # The lesson guardrail's grants are the lessons' (test_business_operations_lessons).
+        and "LessonGuardrail" not in json.dumps(s.get("Resource"))
     ]
     assert len(grants) == 1
     roles, statement = grants[0]
@@ -429,9 +339,3 @@ def test_a_sender_pins_ses():
     assert ses[0]["Condition"] == {
         "StringEquals": {"ses:FromAddress": "agent@corp.example"}
     }
-
-
-def test_no_sample_ticketing_means_no_ticket_target_or_statements():
-    t = _stack({"api": {"sample_ticketing": False}})
-    assert "business-operations-tickets" not in _target_names(t)
-    assert "Policyticketscreate" not in _policies(t)

@@ -1,6 +1,6 @@
 DUPLICATE INVOICE — EXCEPTION RESOLUTION
 STANDARD OPERATING PROCEDURE (SOP)
-Version 1.4
+Version 1.5
 
 ================================================================================
 PURPOSE
@@ -108,23 +108,20 @@ STEP 3: APPLY RESOLUTION LOGIC
 
 3.2  IF the amount difference exceeds ${{DUPLICATE_MATCH_WINDOW_USD}} OR line items
      differ:
-     - The invoice MAY be a partial, corrective, or resubmitted invoice. The
-       agent MUST raise an approval ticket to {{CONTACT_AP_TEAM}} with both
-       invoices' numbers, amounts, dates, and the differences identified.
-     - The agent MUST create that ticket with category "duplicate_review",
-       because invoice_matching clause 4.0a recognises the resumed run by that
-       category and by nothing else.
-     - The ticket MUST name every original invoice number the duplicate read
-       returned, because invoice_matching clause 4.0a checks the resumed run
-       against those numbers.
-     - The agent MUST NOT use category "duplicate_review" on any other ticket.
-     - On that ticket, Approve is the answer "post it as a separate invoice",
-       and Deny is the answer "reject it".
-     - The agent MUST update case state to "awaiting_human_input" and STOP.
-     - IF approved, the agent MUST clear the invoice's block with the verb
-       invoice_matching clause 4.1 selects; clause 4.0a of that SOP exempts
-       this run from the duplicate gate.
-     - IF denied, the agent MUST reject the invoice as in clause 3.1.
+     - The invoice MAY be a partial, corrective, or resubmitted invoice, so
+       only people may decide to post it. The agent MUST clear the invoice's
+       block with the verb invoice_matching clause 4.1 selects. The duplicate
+       gate refuses that write as needing a person's approval; the agent MUST
+       make the same call again so that it waits for people to approve it,
+       which invoice_matching clause 4.0a describes.
+     - Before that second call, the agent MUST record in the case notes both
+       invoices' numbers, amounts, dates, and the differences identified,
+       naming every original invoice number the duplicate read returned, and
+       MUST notify {{CONTACT_AP_TEAM}} with the same facts.
+     - Approving that write is the answer "post it as a separate invoice".
+     - IF approved, the write is made; the agent MUST continue with
+       invoice_matching STEP 4's remaining clauses.
+     - IF not approved, the agent MUST reject the invoice as in clause 3.1.
 
 3.3  The agent cannot read payment status — the service exposes
      SupplierInvoiceStatus and PaymentBlockingReason, not a cleared/paid flag.
@@ -154,7 +151,7 @@ ESCALATION RULES
 | Trigger                                   | Action                              |
 |-------------------------------------------|-------------------------------------|
 | True duplicate                            | Reject + notify {{CONTACT_AP_TEAM}} |
-| Amount/line-item difference               | Approval ticket, {{CONTACT_AP_TEAM}}|
+| Amount/line-item difference               | Write waits for approval (3.2)      |
 | Original already paid (double-pay risk)   | Flag {{CONTACT_FINANCE_APPROVALS}}  |
 
 ================================================================================
@@ -183,3 +180,4 @@ REVISION HISTORY
 | 1.2 | 2026-09-10 | Pack author | 1.3: no earlier invoice means reprocess as a three-way match |
 | 1.3 | 2026-09-11 | Pack author | 2.3: no USD window across currencies |
 | 1.4 | 2026-10-23 | Pack author | Approval ticket to AP (3.2), release on Approve; 1.2 uses invoice_matching 1.3's read |
+| 1.5 | 2026-12-10 | Pack author | 3.2: people approve the write itself on the case, which replaces the duplicate_review ticket |

@@ -3,9 +3,9 @@
 
 import { useNavigate, useParams, useSearchParams } from "react-router"
 import { FlaskConical } from "lucide-react"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sap-kit/app/ui/tabs"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@sap-kit/app/ui/empty"
 import { ReasonButton } from "@/components/ReasonButton"
 import { PromotionOnlyBanner } from "@/components/packs/PromotionOnlyBanner"
 import { SandboxMarker } from "@/components/SandboxMarker"

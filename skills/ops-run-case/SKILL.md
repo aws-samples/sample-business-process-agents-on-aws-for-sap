@@ -1,6 +1,6 @@
 ---
 name: ops-run-case
-description: Use when asked to "run a case", "test the pack", "seed and run", "try it end to end" or "did the agent release the invoice" on a deployed business-operations stack. Seeds one SAP exception with `ops.py seed`, makes it a case with `ops.py poll`, starts and follows the run, takes it through a human approval in the console or a ticket, checks the SAP data afterwards, re-runs a case with `ops.py rerun`, and reads the evidence the run left.
+description: Use when asked to "run a case", "test the pack", "seed and run", "try it end to end" or "did the agent release the invoice" on a deployed business-operations stack. Seeds one SAP exception with `ops.py seed`, makes it a case with `ops.py poll`, starts and follows the run, takes it through a human approval in the Business Operations app, checks the SAP data afterwards, re-runs a case with `ops.py rerun`, and reads the evidence the run left.
 ---
 
 # Run one case end to end
@@ -72,27 +72,27 @@ TABLE=$(aws ssm get-parameter --name "/$PROJECT/$ENV/use-cases/business-operatio
 
 - `ops trigger-mode` reads the deployment's trigger mode and each pack's mode. Each one is
   `manual` by default. Unless both read `auto`, the case waits in `detected`. Start it with
-  **Process** on the case page in the console, or with `ops rerun <case_id>`. When both are
+  **Process** on the case page in the Business Operations app, or with `ops rerun <case_id>`. When both are
   `auto`, the poll already queued it.
-- Follow it on the console's case page, which shows the run as it happens. Or read the record
+- Follow it on the app's case page, which shows the run as it happens. Or read the record
   every 20 seconds until the status is no longer `processing`:
 
 ```bash
 aws dynamodb get-item --table-name "$TABLE" --key '{"case_id":{"S":"<case_id>"}}' \
-  --projection-expression "#s,status_reason,ticket_id" --expression-attribute-names '{"#s":"status"}'
+  --projection-expression "#s,status_reason" --expression-attribute-names '{"#s":"status"}'
 ```
 
 A run takes 45 to 90 seconds.
 
 - `sap_updated` and `complete` are final: the agent cannot update the case again, and
   **Process** on it answers 409.
-- `awaiting_human_input` waits for a person; `ticket_id` names the ticket.
+- `awaiting_human_input` waits for a person: a decision on a proposed write, or an answer.
 - `manual_review_required` and `error` give their cause in `status_reason`.
 
 ## 4. Approve
 
 A write over the pack's limit, or a variance that the standard operating procedure (SOP, or
-procedure) sends to a person, stops the case with an approval ticket. Only a member of the
+procedure) sends to a person, pauses the run on a proposal. Only a member of the
 pack's `entitlement.approve_groups` can approve:
 
 ```bash
@@ -100,16 +100,16 @@ ops add-user <approver's email> --create --groups business-operations-ap-manager
 ```
 
 Use a mailbox that the approver reads. `--create` sends the temporary password there. The
-approver sets their own password at the first sign-in on the console.
+approver sets their own password at the first sign-in on the app.
 
-- **Console:** the approver signs in, opens the case, reads the proposed write (the card
-  shows it field by field) and approves it, or answers on the ticket.
-- **Ticket:** the Tickets page, or `POST <ApiUrl>tickets/{id}/action` with
-  `{"action": "approved", "comment": "..."}` and the approver's own token. That is the ID token
-  the console keeps after they sign in, sent as the `Authorization` header.
+- **App:** the approver signs in, opens the case, reads the proposed write (the card
+  shows it field by field) and approves or denies it. A question from the agent is answered on
+  the case.
+- **API:** `GET <ApiUrl>proposals/{id}` shows the write, then `POST <ApiUrl>proposals/{id}/approve`
+  or `.../deny` with the approver's own token. That is the token the app keeps after they
+  sign in, sent as the `Authorization` header.
   - `ApiUrl` is an output of the `<project>-<env>-uc-business-operations` stack.
-  - `GET <ApiUrl>tickets/{id}` first shows them the write they are approving.
-  - The console's app client allows only SRP and the browser's code flow, so there is no token
+  - The app client allows only SRP and the browser's code flow, so there is no token
     without a sign-in.
 
 Either way, the decision is recorded against the approver's token, with the digest of the
@@ -169,8 +169,8 @@ EOF
 ```
 
 - `action_log`: what the business process agent recorded, and every `human_*` decision, with
-  its actor, its source (`console` or `ticket`) and the approved write. `consumed_by_run` names
-  the run that used the approval.
+  its actor and its source (`console`; `ticket` on a record from an older release). A proposal's
+  approval is on the proposal, with its approver and the write's digest.
 - `agent_traces[]`: one per run, with the trigger, the procedure key and version it read, the
   outcome, tokens and estimated cost, and each verifier call. The verifier is a second model that
   must agree with a payment write before it runs.

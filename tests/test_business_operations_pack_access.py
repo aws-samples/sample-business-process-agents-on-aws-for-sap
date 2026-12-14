@@ -13,6 +13,7 @@ from unittest import mock
 import boto3
 import pytest
 import test_business_operations_packs as tp
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 from test_business_operations_packs import _event
 
 USERS = "business-operations-users"
@@ -27,7 +28,7 @@ LIMIT_OWNERS = "business-operations-limit-owners"
 LIMITERS = "business-operations-ap-limiters"
 WORKERS = "business-operations-case-workers"
 PROCESSORS = "business-operations-ap-processors"
-FINANCE = json.loads((tp.UC / "packs" / "finance_ops" / "pack.json").read_text())
+FINANCE = json.loads((FIXTURE_PACKS / "finance_ops" / "pack.json").read_text())
 ENTITLEMENT = {
     "groups": [CLERKS],
     "approve_groups": [APPROVERS],

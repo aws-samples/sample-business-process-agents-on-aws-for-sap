@@ -5,7 +5,7 @@
 The platform's `gateway.people` is a second Gateway for people signed in as themselves
 from a remote MCP client; its interceptor hands every target the verified `caller` and
 never the token (docs/modules/gateway.md#people-gateway). This module attaches one
-target to it, `business-operations-people`, a Lambda on the console's own handler code
+target to it, `business-operations-people`, a Lambda on the app's own handler code
 (`api/people/index.py`), with the tools of the tiers `people_tools` names:
 
 * `read`: packs, SOPs, the lint, the base prompt, rules and versions.
@@ -14,8 +14,8 @@ target to it, `business-operations-people`, a Lambda on the console's own handle
   and the handlers refuse every write outside development anyway.
 
 Every tool needs `business-operations-remote-authors` (created here, mappable with
-`identity.group_map`) on top of the console's groups. The function holds the read
-grants the console's pack, SOP and config functions hold for these routes, and the
+`identity.group_map`) on top of the app's groups. The function holds the read
+grants the app's pack, SOP and config functions hold for these routes, and the
 composer invoke the writes need; nothing on the cases, the trigger mode, the stop or runs.
 Only the people Gateway's role may invoke it.
 """
@@ -153,7 +153,7 @@ def create(
             "PACK_COMPOSER_FUNCTION": composer.function_name,
             "SOPS_BUCKET": data.sops.bucket_name,
             # What `GET /registry` and `GET /packs/{pack_id}/rules` read, as the
-            # console's config function holds them (business_operations/api.py).
+            # app's config function holds them (business_operations/api.py).
             "CONFIG_TABLE": data.config.table_name,
             "SAP_SYSTEM_ROLES": json.dumps(
                 {name: s.system_role for name, s in cfg.sap.systems.items()}

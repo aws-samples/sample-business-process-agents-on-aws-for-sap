@@ -13,7 +13,7 @@ the run's grant before this runs.
 
 A SOP hit comes back with its `{{CONTACT_*}}` and `{{SYMBOL}}` values filled exactly
 as `load_sop` fills them (`config_overrides.substitute`, from the API layer): a raw
-placeholder is what the model copies into a ticket's assignee.
+placeholder is what the model copies into a notification's recipient.
 """
 
 import json

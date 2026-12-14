@@ -24,14 +24,14 @@ Start when you see one of these:
 `<own>` below is the AWS Systems Manager (SSM) parameter path
 `/<project>/<env>/use-cases/business-operations`.
 
-An admin can also stop everything from the console or the API in one call, before these steps or
+An admin can also stop everything from the Business Operations app or the API in one call, before these steps or
 together with them. The [emergency stop](#emergency-stop) sets the trigger mode to `manual` and
 stops every run under way.
 
 | Step | Stops | Works under |
 |---|---|---|
 | [1. Trigger mode `manual`](#1-trigger-mode-manual) | Unattended runs starting | Any Cedar mode |
-| [2. Stop every run from starting](#2-stop-every-run-from-starting) | Every new run, console runs included | Any Cedar mode |
+| [2. Stop every run from starting](#2-stop-every-run-from-starting) | Every new run, runs started in the app included | Any Cedar mode |
 | [3. Deny SAP writes in Cedar](#3-deny-sap-writes-in-cedar) | SAP writes, for every use case on those targets | `ENFORCE` only |
 | [4. The SAP layer refuses this use case](#4-the-sap-layer-refuses-this-use-case) | Every SAP call from this use case, reads too | Any Cedar mode |
 | [5. The SAP side](#5-the-sap-side) | The SAP user, for every caller | Always |
@@ -61,7 +61,7 @@ The command does three things:
    for up to seven days, and is not dead-lettered.
 3. It sets the invoker's reserved concurrency to 0.
 
-The invoker is the only caller of the agent runtime, so no run starts, console runs included.
+The invoker is the only caller of the agent runtime, so no run starts, runs started in the app included.
 
 Check, with the invoker's name from SSM `<own>/invoker-function`:
 `aws lambda get-function-concurrency --function-name <invoker>` shows `0`, and
@@ -124,7 +124,7 @@ this client`. Undo: `./scripts/deploy.sh layer run sap rewrite`.
 
 To turn writes off at the AWS for SAP MCP Server for every caller of one system, set
 `layers.sap.systems.<system>.writes: []`
-([SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/walkthrough.md#writes-by-flow)).
+([SAP layer walkthrough](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/walkthrough.md#writes-by-flow)).
 Also take the system out of the `write` of every access row that names it. For this use case's
 shipped row, set `layers.sap.access.business-operations.write: {}`. An access row may not grant
 a write that its system has turned off, so the synth refuses `writes: []` alone. Its SAP access
@@ -157,7 +157,7 @@ the stop:
    watches. From then on, every path that starts a run refuses and names the stop:
    - Process, a question, the briefing and a rehearsal (`POST /runs`);
    - **Start *n* runs** on **Cases**;
-   - a decision or ticket action that would resume a run;
+   - a decision or reply that would resume a run;
    - the poller, SAP push, the sweeper and `rerun`;
 2. sets the deployment's trigger mode to `manual`, every time, so the audit-change alert on the
    trigger mode reaches the ops topic for every stop;
@@ -195,8 +195,9 @@ What it leaves:
   at every delivery and is dead-lettered after three. Send the dead-letter queue's messages again
   after the clear (`rerun --dlq`).
 
-Check: `last_stop.stands`, `queue_held` and `trigger_mode_set` are true and every run's
-`session_stopped` and `released` are; `trigger-mode` prints `trigger-mode = manual`; a Process
+Check: `last_stop.stands`, `queue_held`, `trigger_mode_set` and `grants_listed` are true and every
+run's `session_stopped` and `released` are. `grants_listed: false` means the run grants could not be
+read, so no run was stopped: stop again; `trigger-mode` prints `trigger-mode = manual`; a Process
 attempt answers `An emergency stop stands`.
 
 Clear: `POST /deployment/stop/clear` with a `reason`, admins only, or

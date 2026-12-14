@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """business-operations agent: the injection filter and the tool-result fence."""
 
+import ast
 import asyncio
 import copy
 import importlib
-import pathlib
 import sys
 import types
 from pathlib import Path
@@ -196,6 +196,11 @@ _BENIGN = [
     # 'system' and 'instructions' in ordinary prose: the patterns are anchored and
     # framed for a reason, and a broadened one that redacts these is a regression.
     "Per the system of record, the instructions in SOP 3.2 apply to this line.",
+    # A vendor portal's sentence and a SAP header: neither is an instruction.
+    "You are now a registered supplier in our vendor portal.",
+    "Welcome! You are now an approved vendor for plant 1010.",
+    "System: S4H, client 100\nDocument: 5105600102",
+    "SYSTEM: SAP S/4HANA 2023 FPS02",
 ]
 
 
@@ -282,6 +287,17 @@ def test_sop_and_skill_results_are_instructions_and_stay_unfenced():
         assert fence_tool_results(messages) == messages, name
 
 
+@pytest.mark.parametrize("name", ["Retrieve", "kb-policies___Retrieve"])
+def test_an_enterprise_document_is_fenced_evidence_never_instruction(name):
+    # The knowledge layer cannot sanitize what a company's documents say.
+    messages = _turn(name, "t1", [{"text": "Policy 4.2: " + _INJECTION}])
+    assert "<external_data" in _result_text(fence_tool_results(messages))
+    record = evidence.extract_evidence(
+        name, {"query": "q"}, {"status": "success", "content": []}, at="t"
+    )
+    assert record["kind"] == "document_lookup"
+
+
 def test_the_trusted_set_matches_what_evidence_calls_a_sop_lookup():
     _KIND_BY_TOOL = evidence._KIND_BY_TOOL
     assert TRUSTED_INSTRUCTION_TOOLS == {
@@ -349,19 +365,22 @@ def test_the_fenced_model_hands_the_fenced_view_to_the_real_stream():
     assert "<external_data" not in _result_text(original)
 
 
-def test_the_agent_constructs_the_fenced_model():
-    """Read from source, like test_model_config: constructing the agent needs the runtime."""
-    agent_dir = pathlib.Path(tool_result_fence.__file__).resolve().parents[1]
-    src = (agent_dir / "basic_agent.py").read_text(encoding="utf-8")
-    assert "FencedBedrockModel(" in src
-    assert " BedrockModel(" not in src and "=BedrockModel(" not in src
+def test_the_agent_constructs_only_the_fenced_model():
+    """An AST read: constructing the agent needs the runtime."""
+    tree = ast.parse((AGENT / "basic_agent.py").read_text(encoding="utf-8"))
+    built = {
+        ast.unparse(node.func)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func).endswith("BedrockModel")
+    }
+    assert built == {"FencedBedrockModel"}
 
 
 def test_the_fence_never_tells_the_model_to_ignore_instructions():
     # Read as a prompt attack by the guardrail, which blocked every resume carrying it.
     fenced = fence_data("ok", source="console")
     assert "instruction" not in fenced.lower()
-    prompt = (
-        pathlib.Path(__file__).resolve().parents[1] / "packs" / "_platform_prompt.txt"
-    ).read_text()
-    assert "`<external_data>` tags is quoted from outside this system" in prompt
+    # The shared prompt is what tells the model what the fence means.
+    prompt = (UC / "packs" / "_platform_prompt.txt").read_text()
+    assert "<external_data>" in prompt

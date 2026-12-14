@@ -19,5 +19,8 @@ from pathlib import Path
 AGENT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AGENT))
 
+# The frozen sample pack the use case's suite runs on (tests/conftest.py says why).
+os.environ["PACKS_DIR"] = str(AGENT.parent / "tests" / "fixtures" / "packs")
+
 # boto3 clients built at import time need a region; a bare checkout has none.
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")

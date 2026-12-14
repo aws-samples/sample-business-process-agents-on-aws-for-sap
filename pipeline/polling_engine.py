@@ -14,7 +14,7 @@ two transports disagree about case identity.
 import os
 import re
 import urllib.parse
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import registry
@@ -100,9 +100,7 @@ def parse_sap_date(val) -> str | None:
             # right in a UTC Lambda, wrong on a developer's machine, which is the
             # difference this function exists to remove.
             return (
-                datetime.fromtimestamp(ms / 1000, timezone.utc)
-                .replace(tzinfo=None)
-                .isoformat()
+                datetime.fromtimestamp(ms / 1000, UTC).replace(tzinfo=None).isoformat()
             )
         except (ValueError, IndexError, OverflowError, OSError):
             return s
@@ -361,7 +359,7 @@ def compose_filter(
 
     aging = config.get("aging")
     if config.get("kind") == "aging" and aging:
-        cutoff = (now or datetime.now(timezone.utc)).date() - timedelta(
+        cutoff = (now or datetime.now(UTC)).date() - timedelta(
             days=int(aging["older_than_days"])
         )
         literal = (
@@ -611,7 +609,7 @@ def process_entities(
                 _log_rejected(label, case_id, e)
                 continue
 
-            now = datetime.now(timezone.utc).isoformat()
+            now = datetime.now(UTC).isoformat()
             case_item = {
                 "case_id": case_id,
                 "key": key,

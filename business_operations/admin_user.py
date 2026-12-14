@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The first console user, `admin_email`, made with the stack so Cognito mails a welcome.
+"""The first app user, `admin_email`, made with the stack so Cognito mails a welcome.
 
 `AdminCreateUser` sends the invitation: the temporary password, valid seven days. The
 email is marked verified, because the pool recovers an account through a verified

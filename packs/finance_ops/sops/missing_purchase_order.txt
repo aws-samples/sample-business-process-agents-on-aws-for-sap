@@ -1,6 +1,6 @@
 MISSING / INVALID PURCHASE ORDER — INVOICE EXCEPTION RESOLUTION
 STANDARD OPERATING PROCEDURE (SOP)
-Version 1.1
+Version 1.2
 
 ================================================================================
 PURPOSE
@@ -65,11 +65,11 @@ STEP 3: APPLY RESOLUTION LOGIC
      - The agent MUST reprocess the invoice through three-way matching.
 
 3.2  IF the PO is genuinely missing or closed:
-     - The agent MUST raise a free-text ticket to {{CONTACT_PROCUREMENT}}
-       asking them to provide the correct PO number or confirm whether a new PO
-       is required. The ticket MUST include invoice#, vendor name, the vendor's
+     - The agent MUST ask {{CONTACT_PROCUREMENT}} on the case to provide
+       the correct PO number or confirm whether a new PO
+       is required. The question MUST include invoice#, vendor name, the vendor's
        PO reference, invoice amount, and line item descriptions.
-     - The agent MUST NOT ask this question by notification, because a
+     - The agent MUST NOT ask this question by notification alone, because a
        notification cannot be answered and the case would never resume.
      - The agent MUST update case state to "awaiting_human_input" and STOP.
      - When the buyer responds with a valid PO, the agent MUST reprocess the
@@ -94,7 +94,7 @@ ESCALATION RULES
 
 | Trigger                          | Action                                |
 |----------------------------------|---------------------------------------|
-| PO missing after normalization   | Ticket to {{CONTACT_PROCUREMENT}}     |
+| PO missing after normalization   | Ask {{CONTACT_PROCUREMENT}}           |
 | Procurement confirms no PO        | Manual review by {{CONTACT_AP_TEAM}} |
 | SAP write failure                | Notify {{CONTACT_AP_TEAM}}, set error |
 
@@ -120,3 +120,4 @@ REVISION HISTORY
 |---|---|---|---|
 | 1.0 | 2026-07-21 | Pack author | Split from invoice_matching v1.0 |
 | 1.1 | 2026-10-23 | Pack author | Free-text ticket to procurement, not an email (3.2) |
+| 1.2 | 2026-12-10 | Pack author | A question on the case replaces the ticket (3.2) |

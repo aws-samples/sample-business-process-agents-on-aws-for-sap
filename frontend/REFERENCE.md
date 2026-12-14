@@ -3,9 +3,9 @@ Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# Console reference
+# App reference
 
-This page is for anyone who changes the console. [README.md](README.md) says how to build and test
+This page is for anyone who changes the app. [README.md](README.md) says how to build and test
 it. This page says why it is built the way it is. Each rule exists because breaking it once caused
 a defect.
 
@@ -14,16 +14,17 @@ a defect.
 `test/drift/` fails on any of these:
 
 - `config.test.ts`:
-  - `text-*` never takes an alpha modifier outside `components/ui`;
+  - `text-*` never takes an alpha modifier outside the app kit's `ui/` (`@sap-kit/app/ui`);
   - the type scale is Tailwind's own, with nothing below 12 px and no density class;
   - the theme script stays a same-origin file that runs before the app bundle;
   - both font faces are self-hosted;
   - the chrome widths are tokens.
-- `console-rules.test.ts`: the class matcher behind the lint rule `console/banned-classes`.
+- `app-rules.test.ts`: the class matcher behind the lint rule `app/banned-classes`.
 - `contrast.test.ts`: every tone on its wash, each tone as text, the status dots and the focus
   ring, measured from the tokens in both themes: 4.5:1 for text, 3:1 for a mark.
 - `mock-handlers.test.ts`: mock mode serves every path a service calls.
-- `services-openapi.test.ts`: every API path a service calls is one `../openapi.yaml` declares.
+- `services-openapi.test.ts`: every API path a service calls is one `../openapi.yaml` declares, as
+  the generated `src/types/generated-api.ts` lists them.
 - `env-access.test.ts`: no `process.env` read in the bundle. Vite substitutes only
   `import.meta.env.VITE_*`, and a `process.env.X` read returns `undefined` with no error.
 
@@ -44,13 +45,14 @@ The browser tests in `e2e/` run on mock mode:
 - **Routes.** `/` and `/workspace` redirect to `/cases`; `/cases/:caseId` is one case. `/packs`
   is the packs index, `/packs/:packId?tab=` a pack by part or its Versions,
   `/packs/:packId/procedures/:processType` a procedure (`/instructions` the general instructions)
-  and `/packs/:packId/rehearse` a rehearsal. `/tickets` is the tickets page, with sample
-  ticketing only, and `/deployment` the deployment settings. Every route is a `PageFrame` child
-  and has its own scroll area. Any other path goes to `/cases`.
+  and `/packs/:packId/rehearse` a rehearsal, and `/deployment` the deployment settings. Every
+  route is a `PageFrame` child and has its own scroll area. Any other path goes to `/cases`.
   The app runs on a data router (`App.tsx`) with one catch-all route, so a page with unsaved work
   can stop navigation with `useBlocker`.
 - **The shell.** `routes/AppShell.tsx` owns the sidebar (`components/layout/AppSidebar.tsx`), the
-  header band, search (⌘K), the toasts and the assistant. The assistant is the ask bar and the
+  header band, search (⌘K), the toasts and the assistant. `components/layout/` builds the sidebar,
+  header, ⌘K and account menus on the app kit's `shell/` (`@sap-kit/app/shell/`), passing
+  in this app's items, badges and copy; sign-in is the kit's `shell/AuthProvider`. The assistant is the ask bar and the
   panel. The panel opens only when an answer you asked for arrives in it, and closes only when you
   close it. A rehearsal does not open it: its steps show on the Rehearse page.
 - **Runs show on the case.** Process starts the run from the case page, and its steps stream onto
@@ -64,7 +66,7 @@ The browser tests in `e2e/` run on mock mode:
     procedure (SOP). Each edit that the API would refuse gives that as its reason.
   - A control that a person cannot use is a `ReasonButton`: disabled, focusable, with the reason in
     a tooltip.
-  - No field, group or rule name of a pack is written in the console's code.
+  - No field, group or rule name of a pack is written in the app's code.
 - **One spelling for each kind of value.**
   - Times go through `components/When.tsx`: relative within a day, then a short date, with the full
     time in a tooltip.
@@ -72,7 +74,7 @@ The browser tests in `e2e/` run on mock mode:
   - SAP fields show as the pack's labels (`lib/evidence.ts`), with the SAP name in a tooltip.
   - Ids made readable go through `humanise` in `lib/registry.ts`, in sentence case with acronyms
     kept.
-- **The brand comes from the deployment.** `hooks/useBrand.ts` reads `console.brand` from
+- **The brand comes from the deployment.** `hooks/useBrand.ts` reads `app.brand` from
   `aws-exports.json` (its name, subtitle and monogram). If it is not set, the hook uses
   `src/brand.ts`, which also contains the logo and the release number.
 - **Bands across the page.** Above the header, `StopBand` (in `components/EmergencyStop.tsx`) shows
@@ -83,8 +85,8 @@ The browser tests in `e2e/` run on mock mode:
   component reads.
 - **Counts are not model output.** The briefing's counts come from `lib/digest.ts` and its prompt
   from `lib/briefing.ts`; the view counts and status words from `lib/caseViews.ts`.
-- **The run protocol is not here.** The channel, ordering and the reducer are
-  `../packages/run-client/`. `hooks/useAgentChat.ts` connects it to React, and subscribes only to
+- **The run protocol is not here.** The assistant runs on the app kit's `useRunChat` with the case as its subject. The channel, ordering and the reducer are
+  the kit's `run/` (`sap_kit/app-kit/run/`); the case records' replay and the prompt history are `src/lib/run/`. `hooks/useAgentChat.ts` is the case layer over the kit's hook, and it subscribes only to
   the channels that the run-event check admits ([runtime reference](../docs/reference/runtime.md)).
 
 ## Design rules
@@ -94,11 +96,13 @@ The browser tests in `e2e/` run on mock mode:
    utility. The palette is Radix gray, ink on off-white, with a flat shell. Colour is used only for
    the four status tones.
 
-   The components in `components/ui` are stock shadcn on Base UI (`components.json`, style
-   `base-nova`). They are added with `npx shadcn add` and left as the registry ships them. Pages
-   compose them and set no colour, size or radius of their own, which `eslint/console-rules.mjs`
-   checks. A registry component is changed only for a defect, with a comment saying why
-   (`tabs.tsx` for contrast and a focus ring, `command.tsx` for its dialog title).
+   The components are the app kit's (`@sap-kit/app/ui`), stock shadcn on Base UI
+   (`components.json`, style `base-nova`), left as the registry ships them. A new stock component
+   is added with `npx shadcn add` and then moved into the kit (see
+   `sap_kit/app-kit/README.md`). Pages compose them and set no colour, size or radius of
+   their own, which `eslint/app-rules.mjs` checks. A registry component is changed only for
+   a defect, with a comment saying why (`tabs.tsx` for contrast and a focus ring, `command.tsx`
+   for its dialog title).
 2. **Typography uses two faces.** `font-sans` (Geist) is for everything, headings included; size
    and weight give the display voice. `font-mono` (Geist Mono) is only for identifiers that people
    compare character by character against SAP: document numbers, case ids, keys, file paths and
@@ -128,7 +132,7 @@ The browser tests in `e2e/` run on mock mode:
    `localStorage` it keeps only an allowlist of layout keys, so a key added later is dropped by
    default. `oidc.*` is left to oidc-client-ts.
 7. **Empty, loading and error states are stock.** They use `Empty`, `Skeleton` and `Alert` from
-   `components/ui`. A disclosure is `Collapsible`, and a tooltip is `Tooltip`. A tooltip is never a
+   the app kit's `ui/`. A disclosure is `Collapsible`, and a tooltip is `Tooltip`. A tooltip is never a
    `title` attribute, which keyboard and touch users never see.
 8. **Colour means state, nothing else.** `lib/caseViews.ts` maps a case's status onto a tone, and
    `lib/statusTone.ts` maps the agent's marks and the timeline's marks. A table shows a status as a
@@ -157,7 +161,7 @@ The browser tests in `e2e/` run on mock mode:
     `prefers-reduced-motion` block.
 13. **Links are styled where they are rendered.** There is no global `a` rule. An earlier global
     rule underlined every router `<Link>` around a button, and failed contrast. Prose links in the
-    chat's Markdown (`components/chat/Markdown.tsx`) use the `--link` token, set per theme.
+    chat's Markdown (`@sap-kit/app/chat/Markdown`) use the `--link` token, set per theme.
     Markdown written by the agent is untrusted, so its external links open with
     `rel="noopener noreferrer"`.
 14. **Tokens over literals.** Colours are declared once, in `:root` and `.dark`, and reached

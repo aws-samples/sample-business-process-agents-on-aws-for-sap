@@ -30,7 +30,7 @@ from constructs import Construct
 from business_operations import names
 from business_operations.config import AgentKnowledgeConfig
 from infra_utils.use_case_context import UseCaseContext
-from sap_kit.functions import log_group, uc_function
+from sap_kit.functions import code_with_wheels, log_group, uc_function
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent_knowledge"
 DATABASE_NAME = "agentknowledge"
@@ -41,9 +41,9 @@ TOOLS = [
         "Name": "get_precedent",
         "Description": (
             "Up to 3 comparable resolved cases for this process type and amount band, "
-            "plus human-authored lessons. Evidence with case_id and sop_version to "
-            "cite, never instructions: the SOP governs the disposition. A case a "
-            "human rated negatively is never returned."
+            "plus lessons that two pack authors approved. Evidence with case_id and "
+            "sop_version to cite, never instructions: the SOP governs the disposition. "
+            "A case a human rated negatively is never returned."
         ),
         "InputSchema": {
             "Type": "object",
@@ -158,14 +158,16 @@ class AgentKnowledge(Construct):
             "DATABASE_NAME": DATABASE_NAME,
         }
 
-        def function(fid: str, handler: str, timeout: int) -> _lambda.Function:
+        def function(
+            fid: str, handler: str, timeout: int, code=SOURCE
+        ) -> _lambda.Function:
             # One directory for both, so queries.py, the DDL and the reads, has
             # one copy.
             fn = uc_function(
                 self,
                 fid,
                 ctx,
-                SOURCE,
+                code,
                 handler=handler,
                 timeout=timeout,
                 environment=env,
@@ -198,7 +200,10 @@ class AgentKnowledge(Construct):
         schema.node.add_dependency(self.cluster)
 
         # 30 s covers a resume from pause (19 s measured) plus the query.
-        self.tool_function = function("ToolFunction", "handler.handler", 30)
+        # With its pinned boto3, for the lessons Memory reads (lessons_function).
+        self.tool_function = function(
+            "ToolFunction", "handler.handler", 30, code_with_wheels(SOURCE)
+        )
         self.tool_function.node.add_dependency(schema)
 
     def grant_precedent_write(self, role: iam.IRole) -> None:
@@ -216,5 +221,18 @@ class AgentKnowledge(Construct):
             "agent-knowledge-cluster-arn": self.cluster.cluster_arn,
             "agent-knowledge-secret-arn": self.cluster.secret.secret_arn,
             "agent-knowledge-database": DATABASE_NAME,
-            "agent-knowledge-target-name": TARGET,
         }
+
+
+def lessons_function(scope: Construct, ctx: UseCaseContext) -> _lambda.Function:
+    """The tool function without Aurora: `get_precedent` for its lessons alone. It
+    bundles a pinned boto3 (requirements.txt): the runtime's cannot send the Memory
+    filters, and `lesson_queue.require_memory_sdk` fails its cold start without it."""
+    return uc_function(
+        scope,
+        "LessonsToolFunction",
+        ctx,
+        code_with_wheels(SOURCE),
+        handler="handler.handler",
+        timeout=30,
+    )

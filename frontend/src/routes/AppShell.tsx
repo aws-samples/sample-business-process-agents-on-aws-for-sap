@@ -3,8 +3,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Outlet, useOutletContext } from "react-router"
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
-import { Toaster } from "@/components/ui/sonner"
+import { SidebarInset, SidebarProvider } from "@sap-kit/app/ui/sidebar"
+import { Toaster } from "@sap-kit/app/ui/sonner"
 import { AppSidebar } from "@/components/layout/AppSidebar"
 import { AppHeader } from "@/components/layout/AppHeader"
 import { CommandMenu } from "@/components/layout/CommandMenu"

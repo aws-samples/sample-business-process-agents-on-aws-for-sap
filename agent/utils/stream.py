@@ -63,7 +63,7 @@ def _sanitized_run_error(event, canonical: dict, *, run_id: str):
     pass through unchanged; everything else is replaced and the detail is logged
     server-side instead.
 
-    ag-ui-strands 0.2.3 converts Strands' typed ``MaxTokensReachedException``
+    ag-ui-strands (1.2.0) converts Strands' typed ``MaxTokensReachedException``
     into a generic ``STRANDS_ERROR``. Recognize only that pinned, fixed prefix so
     queued callers can stop safely without treating unrelated adapter failures as
     non-retryable.

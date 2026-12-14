@@ -6,16 +6,16 @@ import { Link, useParams, useSearchParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { ArrowLeft, FlaskConical, Save } from "lucide-react"
-import { Button, buttonVariants } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Button, buttonVariants } from "@sap-kit/app/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sap-kit/app/ui/card"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@sap-kit/app/ui/field"
+import { Input } from "@sap-kit/app/ui/input"
+import { Textarea } from "@sap-kit/app/ui/textarea"
+import { NativeSelect, NativeSelectOption } from "@sap-kit/app/ui/native-select"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Spinner } from "@sap-kit/app/ui/spinner"
+import { Empty, EmptyHeader, EmptyTitle } from "@sap-kit/app/ui/empty"
 import {
   Dialog,
   DialogContent,
@@ -23,10 +23,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@sap-kit/app/ui/dialog"
 import { DetailLayout } from "@/components/layout/DetailLayout"
 import { ReasonButton } from "@/components/ReasonButton"
-import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer"
+import { MarkdownRenderer } from "@sap-kit/app/chat/MarkdownRenderer"
 import { OUTCOME_LABEL, caseLabel } from "@/components/packs/EvaluationsPart"
 import { useAssistant } from "@/hooks/useAgentChat"
 import { getTranscript, useTranscript } from "@/hooks/transcript"
@@ -57,7 +57,7 @@ const NO_SEED =
 
 /** What a rehearsal is, said where it runs. Not a marker anyone can hide (decision 22). */
 const REHEARSAL =
-  "Nothing is read from or written to a real case; the tools that change SAP, a case or a ticket are withheld."
+  "Nothing is read from or written to a real case; the tools that change SAP or a case are withheld."
 
 /**
  * Rehearse (preview 1.7): pick the SOP, optionally start from an example case, describe the
@@ -135,7 +135,7 @@ function Rehearse({ pack }: { pack: UseCasePack }) {
     : !text.trim()
       ? "Describe the case first."
       : !chat.ready
-        ? "Runs cannot start until the console has its config."
+        ? "Runs cannot start until the app has its config."
         : null
 
   const [refused, setRefused] = useState<string | null>(null)

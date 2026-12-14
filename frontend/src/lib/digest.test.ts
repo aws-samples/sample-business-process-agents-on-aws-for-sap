@@ -2,16 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { digest, UNKNOWN_CURRENCY, UNRECORDED_OWNER } from "@/lib/digest"
+import { digest, UNKNOWN_CURRENCY } from "@/lib/digest"
 import { CaseStatus, EvidenceKind, TraceSegmentType } from "@/types/cases"
 import type { AgentTrace, TraceSegment, WorkItem } from "@/types/cases"
-import type { Ticket } from "@/types/tickets"
 import { AP_PACKS } from "@/test/packs"
 
 /**
  * Every figure the handover renders comes from here, so this is where the honesty
  * rules are pinned: a case a human approved is not "posted without a human", two
- * currencies are not one total, and an unassigned ticket is not an owner.
+ * currencies are not one total, and a process type is not an owner.
  *
  * The digest reads no attribute by name any more: which one holds the money and which
  * holds the reason are pack declarations, so the tests that assert a figure pass the
@@ -56,19 +55,6 @@ function makeCase(
   } as WorkItem
 }
 
-function makeTicket(overrides: Partial<Ticket> = {}): Ticket {
-  return {
-    ticket_id: "TKT-1",
-    title: "Price variance above tolerance",
-    status: "open",
-    priority: "medium",
-    created_by: "agent",
-    created_at: hoursAgo(2),
-    updated_at: hoursAgo(2),
-    ...overrides,
-  } as Ticket
-}
-
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(NOW)
@@ -93,10 +79,10 @@ describe("digest posted", () => {
     expect(d.postedCount).toBe(1)
   })
 
-  it("does not count a terminal case a human drove through a ticket", () => {
+  it("does not count a terminal case a human drove from the app", () => {
     // Both end `complete`; only the last run's trigger distinguishes them, and calling
     // an approved case "posted without a human" is the claim that matters most here.
-    const d = digest([makeCase({ agent_traces: [trace({ trigger: "ticket-action" })] })], 24)
+    const d = digest([makeCase({ agent_traces: [trace({ trigger: "console-action" })] })], 24)
     expect(d.postedCount).toBe(0)
   })
 
@@ -134,7 +120,6 @@ describe("digest posted", () => {
         makeCase({ case_id: "c" }, { amount: 200, currency: "EUR" }),
       ],
       24,
-      undefined,
       AP_PACKS
     )
     expect([...d.postedValue.entries()].sort()).toEqual([
@@ -144,15 +129,15 @@ describe("digest posted", () => {
   })
 
   it("buckets an amount with no currency rather than assuming dollars", () => {
-    const d = digest([makeCase({}, { amount: 100, currency: undefined })], 24, undefined, AP_PACKS)
+    const d = digest([makeCase({}, { amount: 100, currency: undefined })], 24, AP_PACKS)
     expect(d.postedValue.get(UNKNOWN_CURRENCY)).toBe(100)
   })
 
   it("flags the total as unsigned whenever any amount contributed", () => {
     // `abs_decimal` discarded the sign upstream, so a credit memo added rather than
     // subtracted and the figure is a magnitude.
-    expect(digest([makeCase({}, { amount: 100 })], 24, undefined, AP_PACKS).signUnknown).toBe(true)
-    expect(digest([makeCase({}, { amount: undefined })], 24, undefined, AP_PACKS).signUnknown).toBe(
+    expect(digest([makeCase({}, { amount: 100 })], 24, AP_PACKS).signUnknown).toBe(true)
+    expect(digest([makeCase({}, { amount: undefined })], 24, AP_PACKS).signUnknown).toBe(
       false
     )
   })
@@ -164,7 +149,6 @@ describe("digest posted", () => {
         makeCase({ case_id: "b" }, { amount: undefined, currency: "USD" }),
       ],
       24,
-      undefined,
       AP_PACKS
     )
     // The amount-less case contributes nothing at all — no zero row, no bucket of its own.
@@ -246,7 +230,7 @@ describe("digest posted rows", () => {
   })
 
   it("holds no row for a terminal case a human drove", () => {
-    const d = digest([makeCase({ agent_traces: [trace({ trigger: "ticket-action" })] })], 24)
+    const d = digest([makeCase({ agent_traces: [trace({ trigger: "console-action" })] })], 24)
     expect(d.posted).toEqual([])
   })
 })
@@ -269,73 +253,40 @@ describe("digest spend", () => {
 })
 
 describe("digest waiting groups", () => {
-  const awaiting = (caseId: string, ticketId?: string, extra: Partial<WorkItem> = {}) =>
-    makeCase({
-      case_id: caseId,
-      status: CaseStatus.AwaitingHumanInput,
-      ticket_id: ticketId,
-      ...extra,
-    })
+  const awaiting = (caseId: string, extra: Partial<WorkItem> = {}) =>
+    makeCase({ case_id: caseId, status: CaseStatus.AwaitingHumanInput, ...extra })
 
-  it("groups by the ticket's assignee", () => {
-    const d = digest([awaiting("a", "TKT-1"), awaiting("b", "TKT-1"), awaiting("c", "TKT-2")], 24, [
-      makeTicket({ ticket_id: "TKT-1", assigned_to: "dana@example.com" }),
-      makeTicket({ ticket_id: "TKT-2", assigned_to: "sam@example.com" }),
-    ])
-    expect(d.waiting.map(g => [g.label, g.ownerKnown, g.rows.length])).toEqual([
-      ["dana@example.com", true, 2],
-      ["sam@example.com", true, 1],
+  it("groups by process type and names no owner", () => {
+    const d = digest(
+      [
+        awaiting("a"),
+        awaiting("b"),
+        awaiting("c", { process_type: "quantity_variance" }),
+      ],
+      24
+    )
+    expect(d.waiting.map(g => [g.label, g.ownerKnown, g.rows.length]).sort()).toEqual([
+      ["price_variance", false, 2],
+      ["quantity_variance", false, 1],
     ])
     expect(d.waitingCount).toBe(3)
-  })
-
-  it("does not invent an owner for an awaiting case with no ticket", () => {
-    const d = digest([awaiting("a")], 24, [])
-    expect(d.waiting).toEqual([
-      expect.objectContaining({ label: UNRECORDED_OWNER, ownerKnown: false }),
-    ])
-  })
-
-  it("does not invent an owner for a ticket nobody is assigned to", () => {
-    const d = digest([awaiting("a", "TKT-1")], 24, [makeTicket({ assigned_to: undefined })])
-    expect(d.waiting[0].label).toBe(UNRECORDED_OWNER)
-    expect(d.waiting[0].ownerKnown).toBe(false)
-    // Having tickets and none assigned is still ticket data — not the no-ticketing fallback.
-    expect(d.groupedByProcess).toBe(false)
-  })
-
-  it("falls back to process type and says so when there is no ticket data at all", () => {
-    const d = digest([awaiting("a", "TKT-1", { process_type: "quantity_variance" })], 24)
-    expect(d.groupedByProcess).toBe(true)
-    expect(d.waiting[0].label).toBe("quantity_variance")
-    expect(d.waiting[0].ownerKnown).toBe(false)
-  })
-
-  it("sinks the unowned group below every real owner", () => {
-    const d = digest([awaiting("a"), awaiting("b"), awaiting("c", "TKT-1")], 24, [
-      makeTicket({ ticket_id: "TKT-1", assigned_to: "dana@example.com" }),
-    ])
-    // The unowned group is larger, and still last: it is a data gap, not the top queue.
-    expect(d.waiting.map(g => g.label)).toEqual(["dana@example.com", UNRECORDED_OWNER])
   })
 
   it("orders rows oldest first", () => {
     const d = digest(
       [
-        awaiting("recent", undefined, { updated_at: hoursAgo(1) }),
-        awaiting("stale", undefined, { updated_at: hoursAgo(20) }),
+        awaiting("recent", { updated_at: hoursAgo(1) }),
+        awaiting("stale", { updated_at: hoursAgo(20) }),
       ],
-      24,
-      []
+      24
     )
     expect(d.waiting[0].rows.map(r => r.caseId)).toEqual(["stale", "recent"])
   })
 
   it("ages off the inquiry when one was sent, and names that source", () => {
     const d = digest(
-      [awaiting("a", undefined, { inquiry_sent_at: hoursAgo(6), updated_at: hoursAgo(1) })],
-      24,
-      []
+      [awaiting("a", { inquiry_sent_at: hoursAgo(6), updated_at: hoursAgo(1) })],
+      24
     )
     expect(d.waiting[0].rows[0]).toMatchObject({
       since: hoursAgo(6),
@@ -344,7 +295,7 @@ describe("digest waiting groups", () => {
   })
 
   it("falls back to last activity and says that is what it is", () => {
-    const d = digest([awaiting("a", undefined, { updated_at: hoursAgo(2) })], 24, [])
+    const d = digest([awaiting("a", { updated_at: hoursAgo(2) })], 24)
     expect(d.waiting[0].rows[0]).toMatchObject({
       since: hoursAgo(2),
       ageSource: "activity",
@@ -355,15 +306,15 @@ describe("digest waiting groups", () => {
   it("quotes the field the pack marked role: reason", () => {
     const c = awaiting("a")
     c.attributes = { sap_block_reason: "R" }
-    expect(digest([c], 24, [], AP_PACKS).waiting[0].rows[0].reason).toBe("R")
+    expect(digest([c], 24, AP_PACKS).waiting[0].rows[0].reason).toBe("R")
   })
 
   it("falls back to the process type when no pack declares a reason", () => {
     // A classification rather than a cause, but always true — which beats a blank cell
     // and beats reading `sap_block_reason` off a pack that never declared one.
-    const c = awaiting("a", undefined, { process_type: "quantity_variance" })
+    const c = awaiting("a", { process_type: "quantity_variance" })
     c.attributes = { sap_block_reason: "R" }
-    expect(digest([c], 24, []).waiting[0].rows[0].reason).toBe("quantity_variance")
+    expect(digest([c], 24).waiting[0].rows[0].reason).toBe("quantity_variance")
   })
 })
 

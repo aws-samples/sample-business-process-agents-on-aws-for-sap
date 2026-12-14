@@ -150,7 +150,7 @@ def entry(b: dict, before: dict | None, origin: dict | None) -> dict:
         # records every other mint (seed, import, adopt, export) as an export.
         "via": provenance.get("via") or "export",
         "change_note": provenance.get("change_note"),
-        # The door an edit came through: the people Gateway's, or None for the console.
+        # The door an edit came through: the people Gateway's, or None for the app.
         "door": provenance.get("door"),
         "parts": changed_parts(b, before),
         "changes": b.get("changes") or {},

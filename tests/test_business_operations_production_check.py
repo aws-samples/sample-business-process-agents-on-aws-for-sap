@@ -30,7 +30,9 @@ def _ready() -> dict:
     """The production fixture, with every use-case row this check reads made right."""
     raw = _raw("business-operations-production.yaml")
     raw["observability"]["log_retention_days"] = 365
-    raw["use_cases"][UC_KEY] = {"api": {"sample_ticketing": False}}
+    raw["use_cases"][UC_KEY] = {
+        "notification": {"ses_sender_email": "agent@corp.example"}
+    }
     return raw
 
 
@@ -110,9 +112,6 @@ def test_the_contacts_row_reads_each_packs_status():
 def test_each_setting_fails_its_own_row():
     cases = {
         "identity.self_sign_up": lambda r: r["identity"].update(self_sign_up=True),
-        "api.sample_ticketing": lambda r: r["use_cases"][UC_KEY]["api"].update(
-            sample_ticketing=True
-        ),
         "test_data.enabled": lambda r: r["use_cases"][UC_KEY].update(
             test_data={"enabled": True}
         ),
@@ -127,6 +126,10 @@ def test_each_setting_fails_its_own_row():
         raw = copy.deepcopy(_ready())
         mutate(raw)
         assert _by_check(raw)[check].status == pc.FAIL, check
+    # Email is optional: without SES, notifications go to the log and the row warns.
+    raw = copy.deepcopy(_ready())
+    raw["use_cases"][UC_KEY].update(notification={"channel": "log"})
+    assert _by_check(raw)["notification.channel"].status == pc.WARN
     # Production refuses Cedar short of ENFORCE at load, so the row matters elsewhere.
     raw = _raw("business-operations.yaml")
     raw["security"] = {"cedar": {"enabled": True, "mode": "LOG_ONLY"}}

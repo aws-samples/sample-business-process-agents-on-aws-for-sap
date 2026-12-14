@@ -25,7 +25,7 @@ TOOL_RESULT_MAX_BYTES = 512
 TOOL_INPUT_MAX_BYTES = 256
 
 # Per-case trace cap, oldest dropped. Bounds both the DynamoDB item and the
-# GET /cases payload the console aggregates client-side.
+# GET /cases payload the app aggregates client-side.
 MAX_TRACES = 25
 
 # A wide entity must not blow the item budget through `fields` alone.
@@ -54,16 +54,13 @@ QUOTE_MIN_WORDS = 6
 QUOTE_MAX_SENTENCES = 2
 QUOTE_MAX_CHARS = 320
 
-# The prose-carrying arguments across the three tools mapped to `notification`.
-# Ordered subject-then-body so the summary line reads first.
-_NOTIFICATION_PROSE = (
-    "subject",
-    "title",
-    "body",
-    "description",
-    "resolution",
-    "comment",
-)
+# The prose-carrying arguments of `send_notification`, subject first so the summary
+# line reads first.
+_NOTIFICATION_PROSE = ("subject", "body")
+
+# A company document read records where each hit came from, never its text: this many
+# locations, each cut to PROSE_MAX_CHARS.
+MAX_DOCUMENTS = MAX_FIELDS - 1
 
 # In-process tools — no Gateway, so no policy evaluation to report.
 LOCAL_TOOLS = frozenset({"calculator", "current_time", "days_between"})
@@ -83,8 +80,6 @@ _KIND_BY_TOOL = {
     "skills": "sop_lookup",
     "update_case_state": "case_update",
     "send_notification": "notification",
-    # Ticket creation IS the escalation channel, so it is a notification.
-    "demo_create_ticket": "notification",
 }
 
 _OP_BY_TOOL = {
@@ -337,6 +332,52 @@ def verify_citation(prose: str, baseline: str) -> dict | None:
     return {"quote": gradeable, "verified": False, "section": None}
 
 
+def document_read(tool_name: str) -> bool:
+    """The knowledge layer's Retrieve: `kb-<base>___Retrieve`, or bare `Retrieve`, the
+    name the agent gives it when it holds one base (mcp_topology.bare_names). The agent
+    holds no other target's Retrieve, so another target's is not one."""
+    target, sep, tool = (tool_name or "").partition("___")
+    if not sep:
+        return target == "Retrieve"
+    return target.startswith("kb-") and tool == "Retrieve"
+
+
+def _document_locations(text: str) -> list[str]:
+    """Where each Retrieve hit came from: `retrievalResults[].location`, by its
+    type-specific URI or URL (`s3Location.uri`, `sharePointLocation.url`,
+    `webLocation.url`, ...), else the location itself as JSON. Deduplicated, bounded."""
+    try:
+        payload = json.loads(text)
+    except (ValueError, TypeError):
+        return []
+    # The response itself, or one wrapper around it.
+    results = payload.get("retrievalResults") if isinstance(payload, dict) else None
+    if results is None and isinstance(payload, dict):
+        inner = [v for v in payload.values() if isinstance(v, dict)]
+        results = next(
+            (v["retrievalResults"] for v in inner if "retrievalResults" in v), None
+        )
+    locations: list[str] = []
+    for hit in results if isinstance(results, list) else []:
+        location = hit.get("location") if isinstance(hit, dict) else None
+        if not isinstance(location, dict) or not location:
+            continue
+        found = next(
+            (
+                v.get("uri") or v.get("url")
+                for v in location.values()
+                if isinstance(v, dict) and isinstance(v.get("uri") or v.get("url"), str)
+            ),
+            None,
+        )
+        value = (found or json.dumps(location, sort_keys=True))[:PROSE_MAX_CHARS]
+        if value not in locations:
+            locations.append(value)
+        if len(locations) >= MAX_DOCUMENTS:
+            break
+    return locations
+
+
 def _tool_key(tool_name: str) -> str:
     """Strip the Gateway's `target___` prefix. _create_agent renames tools before
     the model sees them, but a direct-MCP (OBO) call can still arrive prefixed."""
@@ -422,44 +463,6 @@ def _sap_result(text: str) -> dict | None:
     return sap_result
 
 
-def _proposed_write(proposal: Any) -> dict | None:
-    """Narrow a model-declared write to the schema's shape, or drop it.
-
-    Unlike everything else here this arrives from the model, so nothing is
-    assumed: a non-dict, a missing op, or a field list with no usable entry all
-    yield None rather than an empty object the console would render as a diff.
-    """
-    if not isinstance(proposal, dict):
-        return None
-    op = proposal.get("op")
-    if op not in _OP_BY_TOOL.values():
-        return None
-    fields = []
-    for field in proposal.get("fields") or []:
-        if not isinstance(field, dict):
-            continue
-        name, proposed = field.get("name"), field.get("proposed")
-        if not isinstance(name, str) or not name:
-            continue
-        if isinstance(proposed, (dict, list)):
-            continue
-        entry = {"name": name, "proposed": "" if proposed is None else str(proposed)}
-        current = field.get("current")
-        if current is not None and not isinstance(current, (dict, list)):
-            entry["current"] = str(current)
-        fields.append(entry)
-        if len(fields) >= MAX_FIELDS:
-            break
-    if not fields:
-        return None
-    narrowed: dict = {"op": op, "fields": fields}
-    for key in ("service", "entity", "key"):
-        value = proposal.get(key)
-        if isinstance(value, str) and value:
-            narrowed[key] = value
-    return narrowed
-
-
 def _key_from(*candidates: Any) -> str:
     """Compact key: quoted filter values or identifier/parameter values, joined."""
     for candidate in candidates:
@@ -535,7 +538,11 @@ def extract_evidence(
     status = (result or {}).get("status") or "error"
     text = result_text(result)
 
-    kind = _KIND_BY_TOOL.get(tool_key, "computation")
+    kind = (
+        "document_lookup"
+        if document_read(tool_name)
+        else _KIND_BY_TOOL.get(tool_key, "computation")
+    )
     evidence: dict = {"kind": kind, "at": at}
 
     if kind == "sap_read":
@@ -579,6 +586,19 @@ def extract_evidence(
         clauses = clauses_in(text)
         if clauses:
             evidence["clauses_retrieved"] = clauses
+    elif kind == "document_lookup":
+        # The query and where each hit came from. No text preview: a document is
+        # untrusted, and what the run read is in its tool_result, fenced.
+        target, sep, _ = tool_name.partition("___")
+        source = _source(target if sep else None, None, "")
+        query = args.get("retrievalQuery")
+        query = query.get("text") if isinstance(query, dict) else query
+        fields = (
+            [{"name": "query", "value": query[:PROSE_MAX_CHARS]}]
+            if isinstance(query, str) and query
+            else []
+        )
+        fields += [{"name": "document", "value": u} for u in _document_locations(text)]
     elif kind == "case_update":
         source = _source(None, None, str(args.get("case_id") or ""))
         # tool_spec declares `updates` as a JSON *string*, so the dict the tests fed
@@ -592,7 +612,7 @@ def extract_evidence(
             evidence["citation"] = citation
     elif kind == "notification":
         source = {}
-        recipient = args.get("recipient") or args.get("assigned_to")
+        recipient = args.get("recipient")
         fields = (
             [{"name": "recipient", "value": str(recipient)}]
             if isinstance(recipient, str) and recipient
@@ -610,12 +630,6 @@ def extract_evidence(
         citation = verify_citation("\n".join(prose), sop_baseline)
         if citation:
             evidence["citation"] = citation
-        # The one model-supplied key in the model — everything else here is a
-        # function of the tool call. The console verifies each `current` against
-        # the run's own reads rather than trusting it.
-        proposal = _proposed_write(args.get("proposed_write"))
-        if proposal:
-            evidence["proposed_write"] = proposal
     else:  # computation — also the unknown-tool fallthrough, deliberately sourceless
         source = {}
         fields = _scalar_fields(args)

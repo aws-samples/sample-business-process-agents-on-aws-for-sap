@@ -2,28 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 """The agent runtime, the run-event channel, and what the runtime may touch.
 
-The runtime is built by the platform's `RuntimeStack` (remote arm64 build of `agent/`,
-the platform's scoped role, model allowlist and guardrail deny) as its own stack,
-`<prefix>-uc-business-operations-runtime`, deployed after the main stack. It finds the
-main stack's tables, buckets and clients through SSM, never by import, so the main
-stack carries no export a runtime change could block.
+The runtime is `sap_kit.agent_stack.sap_agent`'s (the platform's `RuntimeStack`: remote
+arm64 build of `agent/`, the platform's scoped role, model allowlist and guardrail deny)
+in the stack `<prefix>-uc-business-operations-runtime`,
+deployed after the main stack. It finds the main stack's tables, buckets and clients
+through SSM, never by import, so the main stack carries no export a runtime change could
+block.
 
 Who calls it, and as whom:
 
 - **Inbound.** The authorizer admits the delegating client alone (the run route and the
   invoker hold it). Only because of that is the delegated-identity header allowlisted:
-  a caller holding that client may name the acting person, and `agent/utils/auth.py`
-  re-checks both. Adding any other client here while the header is allowlisted lets
-  that client spoof who acted.
+  a caller holding that client may name the acting person, and the kit's
+  `agent/utils/identity.py` re-checks both. Adding any other client here while the
+  header is allowlisted lets that client spoof who acted.
 - **Outbound.** The agent calls the shared Gateway as the use case's `writer` client,
-  drawn from its own token-vault provider (`credential_provider_name`). Cedar keys on
+  drawn from its own token-vault provider (`sap_kit.names.credential_provider_name`). Cedar keys on
   that token's `uc-business-operations/*` scopes, and the run checks on the run grant the
   invoker wrote for that client id.
 
-The run-event channel is an AppSync Events API: the runtime publishes over IAM, the
-console subscribes with a Cognito id token from the console client only, and every
-subscribe is held to the users group and the channel's pack (`run_events_auth`). It
-lives here because the runtime is its only publisher.
+The run-event channel is `sap_kit.agent_stack.agent_channel`'s AppSync Events API, in
+this stack: the runtime and the invoker publish over IAM, the Business Operations app
+subscribes with a token from the app client only, and every subscribe runs the kit's check
+(`sap_kit/runs/run_subscribe.py`), which holds the subscriber to the users group and,
+through this use case's `run_hooks.may_follow`, to the channel's pack.
 
 RuntimeStack has no hook to resolve SSM before it builds the runtime, so values the
 runtime's environment and authorizer need are CloudFormation `{{resolve:ssm:...}}`
@@ -32,20 +34,28 @@ references; anything created after construction uses an SSM parameter as usual.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import aws_cdk as cdk
-from aws_cdk import aws_appsync as appsync
-from aws_cdk import aws_bedrockagentcore as agentcore
-from aws_cdk import aws_cognito as cognito
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_lambda as _lambda
 from aws_cdk import aws_ssm as ssm
 
-from business_operations import console, identity, names, persistence, run_events_auth
-from business_operations.api import ADMINS_GROUP
+from business_operations import (
+    ASSET_EXCLUDE,
+    identity,
+    knowledge,
+    names,
+    persistence,
+    webapp,
+)
+from business_operations.api import ADMINS_GROUP, USERS_GROUP
 from business_operations.config import BusinessOperationsConfig
 from infra_utils.guardrail_policy import CREDENTIAL_FLOOR, output_only_block
 from infra_utils.use_case_context import UseCaseContext
 
 NAME = names.NAME
+SRC = Path(__file__).resolve().parents[1]
 DELEGATED_IDENTITY_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-User-Identity"  # publication-gate: allow wording
 # The run grant's secret, invoker to agent (invoker/index.py RUN_GRANT_HEADER).
 RUN_GRANT_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Grant"  # publication-gate: allow wording
@@ -114,8 +124,19 @@ def unserved_tools(cfg: BusinessOperationsConfig) -> list[str]:
     return [
         *([] if k.sop_search else ["search_sap_sops"]),
         *([] if k.api_docs_search else ["search_sap_api_docs"]),
-        *([] if k.agent_knowledge.enabled else ["get_precedent", "check_vendor_risk"]),
+        *([] if k.agent_knowledge.enabled or k.lessons else ["get_precedent"]),
+        *([] if k.agent_knowledge.enabled else ["check_vendor_risk"]),
+        *([] if k.enterprise_documents else ["Retrieve"]),
     ]
+
+
+def knowledge_tools(ctx: UseCaseContext, cfg: BusinessOperationsConfig) -> str:
+    """`KNOWLEDGE_TOOLS`: the full names of the knowledge layer's tools on the bases
+    `enterprise_documents` names, which every run holds (agent/utils/mcp_topology.py)."""
+    kb = knowledge.enterprise_access(ctx, cfg.knowledge)
+    return (
+        ",".join(kb.tool(b) for b in cfg.knowledge.enterprise_documents) if kb else ""
+    )
 
 
 def guardrail_policy() -> dict:
@@ -213,7 +234,9 @@ def span_env(content_on_spans: bool) -> dict[str, str]:
 def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
     """Build the runtime stack. Imported here so a synth without the use case never
     loads the platform's RuntimeStack on its behalf."""
-    from stacks.runtime_stack import RuntimeStack
+    from sap_kit.agent_stack import agent_channel, sap_agent
+    from sap_kit.approvals import agent_env, allowed, grant_agent
+    from sap_kit.webapp_runs import Hooks
 
     prefix, ssm_prefix = ctx.prefix, ctx.ssm_prefix
     own = f"{ssm_prefix}/use-cases/{NAME}"
@@ -221,77 +244,51 @@ def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
 
     direct = identity.direct(ctx)
     forwards = identity.forwards_person_token(ctx, cfg)
+    # Brokered: Cognito pins the client. Direct: an Entra token has no client_id, so
+    # the authorizer pins the delegating app's own audience, and the container
+    # re-checks `azp` on every call (agent/utils/identity.py, RUNTIME_DELEGATING_ONLY).
     delegating = (
         cfg.entra.delegating_client_id
         if direct
         else ctx.ssm_ref(f"{mine}/delegating-client-id")
     )
-    # Brokered: Cognito pins the client. Direct: an Entra token has no client_id, so
-    # the authorizer pins the delegating app's own audience, and the container
-    # re-checks `azp` on every call (agent/utils/auth.py, RUNTIME_DELEGATING_ONLY).
-    authorizer = (
-        {"cognito_allowed_clients": [], "allowed_audience": [delegating]}
-        if direct
-        else {"cognito_allowed_clients": [delegating]}
-    )
-    direct_env = (
-        {
-            "RUNTIME_DELEGATING_ONLY": "true",
-            **(
-                {"RUNTIME_USER_TOKEN_AUDIENCE": identity.platform_app_id(ctx)}
-                if forwards
-                else {}
-            ),
-        }
-        if direct
-        else {}
-    )
-    provider_name = names.credential_provider_name(prefix)
     tiers = model_ids(ctx, cfg)
-    issuer = ctx.cognito_issuer_url
     cedar = ctx.platform.security.cedar
     namespace = f"{prefix}/{NAME}"
     content_on_spans = log_model_content(ctx, cfg)
 
-    rt = RuntimeStack(
+    rt = sap_agent(
         app,
-        f"{prefix}-uc-{NAME}-runtime",
-        project_name=ctx.project,
-        environment=ctx.environment,
-        component_name=NAME,
-        source_dir=f"use-cases/{NAME}/agent",
-        protocol="AGUI",
-        **authorizer,
-        extra_request_headers=[
-            DELEGATED_IDENTITY_HEADER,
+        ctx,
+        name=NAME,
+        stack_id=f"{prefix}-uc-{NAME}-runtime",
+        source_dir=Path(f"use-cases/{NAME}/agent"),
+        client=AGENT_CLIENT,
+        scopes=("read", "write"),
+        callers=[delegating],
+        headers=[
             RUN_GRANT_HEADER,
             *([identity.USER_TOKEN_HEADER] if forwards else []),
         ],
-        credential_provider_names=[provider_name],
-        memory_actor_prefix=f"uc-{NAME}:",
+        models={TIER_ENV[t]: m for t, m in tiers.items()},
         guardrail_policy=guardrail_policy(),
-        extra_env_vars={
+        run_events=False,
+        env={
+            # The Proposals table and the writes a proposal may make, for the
+            # ApprovalHook that pauses a write people decide.
+            **agent_env(
+                ctx, NAME, allowed=allowed(SRC / "business_operations_check")[0]
+            ),
             "AWS_DEFAULT_REGION": ctx.region,
-            **{TIER_ENV[t]: m for t, m in tiers.items()},
             "AGENT_MAX_TOKENS": str(cfg.runtime.max_tokens),
-            "MEMORY_ID": ctx.ssm_ref("memory/memory-id"),
-            "RUNTIME_JWT_DISCOVERY_URL": f"{issuer}/.well-known/openid-configuration",
-            "RUNTIME_DELEGATING_CLIENTS": delegating,
-            "GATEWAY_URL": ctx.ssm_ref("gateway/url"),
-            "GATEWAY_CREDENTIAL_PROVIDER_NAME": provider_name,
-            # Direct: the platform app's own `.default`, the Gateway's audience.
-            "GATEWAY_SCOPES": f"{identity.platform_app_id(ctx)}/.default"
-            if direct
-            else GATEWAY_SCOPES,
             "CASES_TABLE": ctx.ssm_ref(f"{mine}/cases-table"),
             "CONFIG_TABLE": ctx.ssm_ref(f"{mine}/config-table"),
             "SOP_BUCKET": ctx.ssm_ref(f"{mine}/sops-bucket"),
             "EXEMPLAR_BUCKET": ctx.ssm_ref(f"{mine}/exemplars-bucket"),
             "REGISTRY_BUCKET": ctx.ssm_ref(f"{mine}/registry-bucket"),
-            "RUN_EVENTS_NAMESPACE": RUN_EVENTS_NAMESPACE,
             "CEDAR_ENFORCEMENT_MODE": cedar.mode if cedar.enabled else "OFF",
-            "METRICS_NAMESPACE": namespace,
             "UNSERVED_TOOLS": ",".join(unserved_tools(cfg)),
+            "KNOWLEDGE_TOOLS": knowledge_tools(ctx, cfg),
             # A pack naming SAP tools on a deployment with no SAP system maps no
             # process type, rather than plan reads the Gateway never lists.
             "SAP_MCP_ENABLED": "true" if cfg.sap.systems else "false",
@@ -301,11 +298,16 @@ def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
                 else {}
             ),
             **span_env(content_on_spans),
-            **direct_env,
+            **(
+                {"RUNTIME_USER_TOKEN_AUDIENCE": identity.platform_app_id(ctx)}
+                if direct and forwards
+                else {}
+            ),
         },
-        **ctx.runtime_kwargs(),
-        env=ctx.cdk_env,
     )
+    # The provider's logical id as it stood, so CloudFormation updates it in place: a new
+    # id would create a second provider under the same name, which the vault refuses.
+    rt.node.find_child("GatewayClient").override_logical_id("AgentGatewayClient")
 
     if content_on_spans:
         cdk.Annotations.of(rt).add_warning_v2(
@@ -325,89 +327,69 @@ def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
             "is wanted for that data.",
         )
 
-    # ── The agent's Gateway client, in the token vault ──
-    client = f"gateway/use-case-clients/{NAME}/{AGENT_CLIENT}"
-    agentcore.CfnOAuth2CredentialProvider(
-        rt,
-        "AgentGatewayClient",
-        name=provider_name,
-        credential_provider_vendor="CustomOauth2",
-        oauth2_provider_config_input=agentcore.CfnOAuth2CredentialProvider.Oauth2ProviderConfigInputProperty(
-            custom_oauth2_provider_config=agentcore.CfnOAuth2CredentialProvider.CustomOauth2ProviderConfigInputProperty(
-                oauth_discovery=agentcore.CfnOAuth2CredentialProvider.Oauth2DiscoveryProperty(
-                    discovery_url=f"{issuer}/.well-known/openid-configuration"
-                ),
-                client_id=ctx.ssm_value(rt, f"{client}/client-id"),
-                # A dynamic reference, resolved by CloudFormation: the secret never
-                # appears in the template or cdk.out.
-                client_secret=cdk.SecretValue.secrets_manager(
-                    ctx.ssm_value(rt, f"{client}/client-secret-name")
-                ).unsafe_unwrap(),
-            )
-        ),
-    )
-
     # ── The run-event channel ──
-    iam_auth = appsync.AppSyncAuthProvider(
-        authorization_type=appsync.AppSyncAuthorizationType.IAM
-    )
-    if direct:
-        # OIDC: AppSync checks the issuer and that `aud` is the platform app; the
-        # console app (`azp`), the users role and the pack are run_events_auth's.
-        user_mode = appsync.AppSyncAuthorizationType.OIDC
-        user_auth = appsync.AppSyncAuthProvider(
-            authorization_type=user_mode,
-            open_id_connect_config=appsync.AppSyncOpenIdConnectConfig(
-                oidc_provider=ctx.platform.identity.direct_issuer_url,
-                client_id=identity.platform_app_id(ctx),
-            ),
-        )
-    else:
-        pool = cognito.UserPool.from_user_pool_id(
-            rt, "SharedPool", ctx.ssm_value(rt, "auth/user-pool-id")
-        )
-        user_mode = appsync.AppSyncAuthorizationType.USER_POOL
-        user_auth = appsync.AppSyncAuthProvider(
-            authorization_type=user_mode,
-            cognito_config=appsync.AppSyncCognitoConfig(
-                user_pool=pool,
-                # Pinned to the console client: the pool is shared. The group and the
-                # pack are checked per subscribe (run_events_auth), not here.
-                app_id_client_regex=ctx.ssm_value(rt, f"{mine}/console-client-id"),
-            ),
-        )
-    events = appsync.EventApi(
+    layer = _lambda.LayerVersion(
         rt,
-        "RunEvents",
-        api_name=names.run_events_api_name(prefix),
-        authorization_config=appsync.EventApiAuthConfig(
-            auth_providers=[iam_auth, user_auth],
-            connection_auth_mode_types=[user_mode],
-            default_subscribe_auth_mode_types=[user_mode],
-            default_publish_auth_mode_types=[appsync.AppSyncAuthorizationType.IAM],
+        "RunEventsAuthLayer",
+        # The API's own entitlement and registry modules, not a copy of either.
+        code=_lambda.Code.from_asset(
+            str(SRC / "api" / "layer"),
+            follow_symlinks=cdk.SymlinkFollowMode.ALWAYS,
+            exclude=ASSET_EXCLUDE,
+        ),
+        compatible_runtimes=[_lambda.Runtime.PYTHON_3_13],
+    )
+    console_client_id = ctx.ssm_value(rt, f"{mine}/console-client-id")
+    registry_bucket = ctx.ssm_value(rt, f"{mine}/registry-bucket")
+    events = agent_channel(
+        rt,
+        ctx,
+        name=NAME,
+        console_client_id=console_client_id,
+        users_group=USERS_GROUP,
+        # The construct id that already stood, so a deploy updates the function in place
+        # and the namespace's handler never changes (the threat model's BO-07).
+        subscribe_id="RunEventsAuth",
+        hooks=Hooks(
+            module="run_hooks",
+            layers=[layer],
+            environment={
+                # The hook's entitlement reads these.
+                "API_ALLOWED_CLIENTS": console_client_id,
+                "ADMINS_GROUP": ADMINS_GROUP,
+                "REGISTRY_BUCKET": registry_bucket,
+            },
         ),
     )
-    channel = events.add_channel_namespace(
-        "Runs",
-        channel_namespace_name=RUN_EVENTS_NAMESPACE,
-        subscribe_handler_config=run_events_auth.handler_config(
+    bucket = f"arn:{rt.partition}:s3:::{registry_bucket}"
+    events.subscribe.add_to_role_policy(
+        iam.PolicyStatement(actions=["s3:GetObject"], resources=[f"{bucket}/*"])
+    )
+    if ctx.production:
+        events.subscribe.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["kms:Decrypt"],
+                resources=[ctx.ssm_value(rt, "security/kms-key-arn")],
+                conditions={
+                    "StringEquals": {"kms:ViaService": f"s3.{rt.region}.amazonaws.com"}
+                },
+            )
+        )
+    # The invoker publishes one closing RUN_ERROR for a run that ended without a terminal
+    # event (invoker/index.py). Its role is the main stack's, which deploys first.
+    events.namespace.grant_publish(
+        iam.Role.from_role_arn(
             rt,
-            ctx,
-            events,
-            console_client_id=ctx.ssm_value(rt, f"{mine}/console-client-id"),
-            registry_bucket=ctx.ssm_value(rt, f"{mine}/registry-bucket"),
-            kms_key_arn=ctx.ssm_value(rt, "security/kms-key-arn")
-            if ctx.production
-            else None,
-        ),
-    )
-    channel.grant_publish(rt.runtime_role)
-    rt.runtime.add_property_override(
-        "EnvironmentVariables.RUN_EVENTS_HTTP_DOMAIN", events.http_dns
+            "InvokerRole",
+            ctx.ssm_value(rt, f"{mine}/invoker-role-arn"),
+            mutable=True,
+        )
     )
 
     # ── What the runtime may touch ──
     role = rt.runtime_role
+    # One PutItem of a new proposal's attributes, nothing read back or decided.
+    grant_agent(rt, ctx, name=NAME)
 
     def table_arn(key: str) -> str:
         return rt.format_arn(
@@ -470,29 +452,6 @@ def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
                 ],
             )
         )
-    role.add_to_policy(
-        iam.PolicyStatement(
-            sid="OwnMetrics",
-            actions=["cloudwatch:PutMetricData"],
-            resources=["*"],  # PutMetricData takes no resource; the namespace scopes it
-            conditions={"StringEquals": {"cloudwatch:namespace": namespace}},
-        )
-    )
-    if ctx.platform.security.cloudtrail_alerting:
-        # The platform's Memory is encrypted with the security stack's key, on the
-        # caller's identity: without this every CreateEvent fails and a run hangs.
-        role.add_to_policy(
-            iam.PolicyStatement(
-                sid="MemoryKey",
-                actions=["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
-                resources=[ctx.ssm_value(rt, "security/kms-key-arn")],
-                conditions={
-                    "StringEquals": {
-                        "kms:ViaService": f"bedrock-agentcore.{rt.region}.amazonaws.com"
-                    }
-                },
-            )
-        )
     if ctx.production:
         role.add_to_policy(
             iam.PolicyStatement(
@@ -515,31 +474,30 @@ def create(app: cdk.App, ctx: UseCaseContext, cfg: BusinessOperationsConfig):
             )
         )
 
-    # The console's aws-exports.json, written here because it names this stack's channel.
-    console.publish_config(
+    # The app's aws-exports.json, written here because it names this stack's channel.
+    webapp.publish_config(
         rt,
         ctx,
-        client_id=ctx.ssm_value(rt, f"{mine}/console-client-id"),
+        client_id=console_client_id,
         api_url=ctx.ssm_value(rt, f"{mine}/api-url"),
-        ticketing=cfg.api.sample_ticketing,
         admins_group=ADMINS_GROUP,
-        run_events=(events.http_dns, events.realtime_dns),
+        run_events=(events.api.http_dns, events.api.realtime_dns),
         api_scope=cfg.entra.api_scope if direct else None,
         dashboard_url=ctx.ssm_value(rt, f"{mine}/dashboard-url"),
-        # `test_data` is not a console flag: it mirrors the setting that builds the
-        # seeder and its routes, so the page shows only where the routes exist. Whether
-        # the stack takes packs by promotion only is served after sign-in instead
-        # (`GET /deployment/settings`), as the system roles are.
+        # `test_data` mirrors the setting that builds the seeder and its routes, so the
+        # page shows only where the routes exist. Whether the stack takes packs by
+        # promotion only is served after sign-in instead (`GET /deployment/settings`),
+        # as the system roles are. `lessons` mirrors `knowledge.lessons` the same way:
+        # without it there are no lesson routes.
         features={
-            **cfg.console.features.model_dump(),
             "test_data": cfg.test_data.enabled,
+            "lessons": cfg.knowledge.lessons,
         },
-        brand=cfg.console.brand.model_dump(exclude_none=True),
+        brand=cfg.app.brand.model_dump(exclude_none=True),
     )
 
+    # `run-events-http-domain` and `-realtime-domain` are the channel's (`agent_channel`).
     for key, value in (
-        ("run-events-http-domain", events.http_dns),
-        ("run-events-realtime-domain", events.realtime_dns),
         ("run-events-namespace", RUN_EVENTS_NAMESPACE),
         ("agent-client", AGENT_CLIENT),
         ("metrics-namespace", namespace),

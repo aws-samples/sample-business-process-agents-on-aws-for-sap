@@ -51,13 +51,14 @@ export type Tone = "attention" | "progress" | "success" | "danger" | "neutral"
 
 /**
  * Whether a case parked on a person waits on an answer rather than a decision. Not
- * `inquiry_sent_at`, which every park stamps. The case's ticket kind says it; a case without
- * one (no ticketing, or a ticket raised before cases carried it) is a decision when it offers
- * outcomes or a write, and otherwise a question.
+ * `inquiry_sent_at`, which every park stamps. A case is a decision when its run paused on a
+ * proposal (`open_proposal_id`, which the invoker records), offers outcomes or proposed a write
+ * in its trace, and otherwise a question.
  */
 export function awaitsReply(c: WorkItem): boolean {
-  if (c.ticket_response_type) return c.ticket_response_type === "free_text"
-  return !c.decision_options?.options?.length && !pendingProposal(c.agent_traces)
+  return (
+    !c.open_proposal_id && !c.decision_options?.options?.length && !pendingProposal(c.agent_traces)
+  )
 }
 
 /** What a case is waiting on, in words, with the tone its dot takes. */

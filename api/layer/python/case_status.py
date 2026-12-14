@@ -49,7 +49,7 @@ NOT_STARTED_STATUSES = frozenset({"detected"})
 RUNNING_STATUSES = frozenset({"processing"})
 FAILED_STATUSES = frozenset({"error"})
 
-#: The console's views of the case list (`GET /cases?view=`), in the order it shows
+#: The app's views of the case list (`GET /cases?view=`), in the order it shows
 #: them, each with the order its list takes by default. Every status is in exactly one
 #: view besides `all` and `team`, which a test holds to the schema's statuses; `all` is
 #: filled in by the handler from that list, so a new status cannot fall out of it.
@@ -57,7 +57,7 @@ FAILED_STATUSES = frozenset({"error"})
 #: `needs_you` and `team` read the same statuses, every case waiting on a person, and
 #: differ by pack: `team` reads every pack the caller may see, whoever may decide its
 #: cases; `needs_you`, being in :data:`DECIDER_VIEWS`, only the packs whose cases the
-#: caller may decide (`decisions.authorize`: the pack's `approve_groups`).
+#: caller may decide (`api/cases authorize`: the pack's `approve_groups`).
 VIEWS: dict[str, tuple[frozenset[str] | None, str]] = {
     "needs_you": (PARKED_ON_PERSON_STATUSES, "asc"),
     "team": (PARKED_ON_PERSON_STATUSES, "asc"),

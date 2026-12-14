@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Ident } from "@/components/Ident"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sap-kit/app/ui/card"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
 import { Fact, Facts, PartHeader } from "@/components/packs/PartHeader"
 import { usePackDocument } from "@/hooks/usePack"
 import { humanise, type UseCasePack } from "@/lib/registry"

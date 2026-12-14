@@ -25,8 +25,9 @@ for path in (SRC, LAYER, UC.parents[1] / "layers" / "sap" / "lib" / "sap_client"
         sys.path.insert(0, str(path))
 
 import seed_steps
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 
-PACK = json.loads((UC / "packs/finance_ops/pack.json").read_text())
+PACK = json.loads((FIXTURE_PACKS / "finance_ops/pack.json").read_text())
 SEED = PACK["seed"]
 
 
@@ -254,8 +255,9 @@ def test_a_seed_reports_the_case_the_poller_will_open(seeder):
     assert out["ok"] and out["system"] == "s4"
     from case_key import derive_case_id
 
+    key = {k["field"]: out["case"]["key"][k["field"]] for k in PACK["source"]["key"]}
     assert out["case"]["case_id"] == derive_case_id(
-        "finance_ops", "ap", {"SupplierInvoice": "5105600101", "FiscalYear": "2026"}
+        "finance_ops", PACK["source"]["short_id"], key
     )
     assert not seeder.handler({"pack_id": "finance_ops", "inputs": []}, None)["ok"]
     bad = seeder.handler({"pack_id": "finance_ops", "inputs": {"non_po": True}}, None)
@@ -265,7 +267,7 @@ def test_a_seed_reports_the_case_the_poller_will_open(seeder):
 def test_a_seed_with_no_posting_date_posts_on_the_date_sap_has_open(seeder):
     out = seeder.handler({"pack_id": "finance_ops"}, None)
     assert out["ok"] and out["inputs"]["posting_date"] == "2026-08-31"
-    assert seeder.asked == ["1710"]
+    assert seeder.asked == [SEED["company_code"]]
     assert seeder.fake_sap.posts[1][2]["PostingDate"] == "/Date(1788134400000)/"
 
 
@@ -424,7 +426,7 @@ def test_the_seeder_posts_to_the_pack_system_and_has_no_route():
     fn = _seed_function(t)
     env = fn["Environment"]["Variables"]
     assert list(json.loads(env["SAP_SYSTEMS"])) == ["s4"] and env["REGISTRY_BUCKET"]
-    # API Gateway never invokes the seeder itself: the console's route function does,
+    # API Gateway never invokes the seeder itself: the app's route function does,
     # and IAM is the gate for everyone else (ops.py and verify.py look it up).
     gateway_targets = [
         json.dumps(p["Properties"]["FunctionName"])
@@ -595,14 +597,15 @@ def _ops():
 
 def test_seed_inputs_start_from_the_pack_then_a_preset_then_the_words():
     ops = _ops()
-    spec = json.loads((UC / "packs/finance_ops/pack.json").read_text())["seed"]
-    defaults = ops.seed_inputs(spec, [])
-    assert defaults["po_amount"] == 50000 and defaults["payment_block"] == "R"
-    # Preset 1, the Quickstart's first case: a price variance SAP blocks and the pack
-    # releases (20 units at 1.45 against 1.00). Preset 8 is the exact match.
-    preset = ops.seed_inputs(spec, ["--preset", "1"])
-    assert (preset["po_amount"], preset["invoice_amount"]) == (20, 29)
-    assert ops.seed_inputs(spec, ["--preset", "8"])["invoice_amount"] == 25000
+    spec = json.loads((FIXTURE_PACKS / "finance_ops/pack.json").read_text())["seed"]
+    declared = {i["id"]: i["default"] for i in spec["inputs"] if "default" in i}
+    assert ops.seed_inputs(spec, []) == declared
+    # A preset's values win over the defaults, whichever preset it is.
+    for n, preset in enumerate(spec["presets"], 1):
+        assert ops.seed_inputs(spec, ["--preset", str(n)]) == {
+            **declared,
+            **preset["values"],
+        }
     words = ops.seed_inputs(
         spec, ["--preset", "1", "po_amount=12.5", "skip_gr=yes", "non_po=true"]
     )

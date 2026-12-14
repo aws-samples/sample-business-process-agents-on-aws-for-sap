@@ -24,6 +24,7 @@ from test_business_operations_packs import FakeAws, FakeS3
 # The import above put the API layer on the path.
 import bundle
 import sop_store
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 
 SOP = "finance_ops/price_variance.txt"
 
@@ -31,7 +32,7 @@ SOP = "finance_ops/price_variance.txt"
 @pytest.fixture
 def tree(tmp_path):
     root = tmp_path / "packs"
-    shutil.copytree(tp.UC / "packs", root, ignore=shutil.ignore_patterns("_seed"))
+    shutil.copytree(FIXTURE_PACKS, root, ignore=shutil.ignore_patterns("_seed"))
     tp.second_pack(root)
     return root
 
@@ -239,7 +240,7 @@ def test_pack_status_prints_one_line_per_pack_and_compares_the_checkout(
 ):
     from business_operations import bundle_ops
 
-    live = bundle.file_hashes(bundle.from_dir(tp.UC / "packs" / "finance_ops"))
+    live = bundle.file_hashes(bundle.from_dir(FIXTURE_PACKS / "finance_ops"))
     row = {
         "pack_id": "finance_ops",
         "active": {"version": 4, "stored": True, "retired": False},

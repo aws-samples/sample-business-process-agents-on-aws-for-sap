@@ -70,7 +70,7 @@ export const TRANSPORTS: Record<string, { label: string; kind: TransportKind }> 
   batch: { label: "Batch", kind: "schedule" },
   manual: { label: "Manual", kind: "person" },
   "ticket-action": { label: "Ticket", kind: "person" },
-  "console-action": { label: "Console", kind: "person" },
+  "console-action": { label: "App", kind: "person" },
   "operator-rerun": { label: "Operator re-run", kind: "person" },
   "sap-push": { label: "SAP push", kind: "push" },
   "sap-nudge": { label: "SAP nudge", kind: "push" },

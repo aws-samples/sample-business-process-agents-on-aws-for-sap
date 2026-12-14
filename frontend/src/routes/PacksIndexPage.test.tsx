@@ -20,7 +20,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import PacksIndexPage from "@/routes/PacksIndexPage"
 import { AppSidebar } from "@/components/layout/AppSidebar"
-import { SidebarProvider } from "@/components/ui/sidebar"
+import { SidebarProvider } from "@sap-kit/app/ui/sidebar"
 
 serveMockApi()
 

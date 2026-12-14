@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Link } from "react-router"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sap-kit/app/ui/tooltip"
 import type { Citation as CitationData } from "@/types/cases"
 import { cn } from "@/lib/utils"
 

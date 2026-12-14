@@ -16,7 +16,7 @@ import { CaseStatus, type WorkItem } from "@/types/cases"
 /**
  * The cases in the caller's Needs you that wait on a second approver after their own first
  * approval (round seven, Q10). The index entry behind `GET /cases` carries no action log, so
- * the console reads it: the Needs you list, then the full record of each case waiting for a
+ * the app reads it: the Needs you list, then the full record of each case waiting for a
  * decision whose change needs two approvers, which is the only kind a first approval leaves
  * waiting. Such a case leaves the caller's Needs you, and stays in Waiting on a person.
  *

@@ -5,7 +5,7 @@ import tseslint from "@typescript-eslint/eslint-plugin"
 import tsparser from "@typescript-eslint/parser"
 import jsxA11y from "eslint-plugin-jsx-a11y"
 import reactHooks from "eslint-plugin-react-hooks"
-import consoleRules, { RESTRICTED_IMPORTS, RESTRICTED_SYNTAX } from "./eslint/console-rules.mjs"
+import appRules, { RESTRICTED_IMPORTS, RESTRICTED_SYNTAX } from "./eslint/app-rules.mjs"
 
 const eslintConfig = [
   {
@@ -26,7 +26,7 @@ const eslintConfig = [
       "@typescript-eslint/no-unused-vars": "warn",
     },
   },
-  // The a11y basics the console already has (labels, roles, no click handlers on divs)
+  // The a11y basics the app already has (labels, roles, no click handlers on divs)
   // and the rules of hooks, kept by lint rather than by review. The classic two hooks
   // rules only: the plugin's React Compiler rules flag the latest-value ref pattern this
   // app uses on purpose, and the app does not run the compiler.
@@ -39,37 +39,25 @@ const eslintConfig = [
       "react-hooks/exhaustive-deps": "warn",
     },
   },
-  // Stock shadcn components, kept as the registry ships them. `Label` is tied to its
-  // control by `htmlFor` where it is used, not inside the component; the input group's
-  // addon click only moves focus to an input that is reachable by keyboard anyway.
-  {
-    files: ["src/components/ui/label.tsx", "src/components/ui/input-group.tsx"],
-    rules: {
-      "jsx-a11y/label-has-associated-control": "off",
-      "jsx-a11y/click-events-have-key-events": "off",
-      "jsx-a11y/no-noninteractive-element-interactions": "off",
-    },
-  },
-  // The design rules (console refresh plan, Enforcement): pages compose components/ui and
+  // The design rules (app refresh plan, Enforcement): pages compose the app kit's ui and
   // components/layout and style nothing themselves. Errors since phase 5.
   {
     files: ["src/**/*.tsx"],
     ignores: [
-      "src/components/ui/**",
       "src/components/layout/**",
       "src/**/*.test.tsx",
       "src/test/**",
       "src/mocks/**",
     ],
-    plugins: { console: consoleRules },
+    plugins: { app: appRules },
     rules: {
-      "console/banned-classes": "error",
+      "app/banned-classes": "error",
       "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX],
     },
   },
   {
     files: ["src/**/*.ts", "src/**/*.tsx"],
-    ignores: ["src/components/ui/**", "src/**/*.test.ts", "src/**/*.test.tsx", "src/test/**"],
+    ignores: ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test/**"],
     rules: { "no-restricted-imports": ["error", RESTRICTED_IMPORTS] },
   },
   // Generated from types/*.schema.json (`ops.py types`): an open schema object is an index

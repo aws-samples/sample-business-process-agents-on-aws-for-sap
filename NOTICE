@@ -28,8 +28,13 @@ Apache License 2.0
 The following components are licensed under the Apache License, Version 2.0.
 You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 
+  - @sap-kit/app — Copyright Amazon.com, Inc. or its affiliates
   - aws-opentelemetry-distro — Copyright Amazon.com, Inc. or its affiliates
   - bedrock-agentcore — Copyright Amazon.com, Inc. or its affiliates
+  - boto3 — Copyright Amazon.com, Inc. or its affiliates
+  - botocore — Copyright Amazon.com, Inc. or its affiliates
+  - python-dateutil — Copyright Paul Ganssle, dateutil contributors, Gustavo Niemeyer (Apache-2.0 OR BSD-3-Clause)
+  - s3transfer — Copyright Amazon.com, Inc. or its affiliates
   - strands-agents — Copyright Amazon.com, Inc. or its affiliates
   - uv — Copyright Astral Software Inc. (MIT OR Apache-2.0)
   - cryptography — Copyright The Python Cryptographic Authority and individual contributors (Apache-2.0 OR BSD-3-Clause)
@@ -60,13 +65,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+  - ag-ui-a2ui-toolkit — Copyright Ran Shem Tov
   - ag-ui-protocol — Copyright Markus Ecker
   - ag-ui-strands — Copyright AG-UI Contributors
   - cffi — Copyright Armin Rigo, Maciej Fijalkowski (MIT-0)
   - fastapi — Copyright Sebastián Ramírez
   - httptools — Copyright MagicStack Inc.
+  - jmespath — Copyright Amazon.com, Inc. or its affiliates
   - mcp — Copyright Anthropic, PBC
   - PyJWT — Copyright José Padilla
+  - six — Copyright Benjamin Peterson
+  - urllib3 — Copyright Andrey Petrov and contributors
   - @base-ui/react — Copyright Material-UI SAS
   - @codemirror/autocomplete — Copyright Marijn Haverbeke and others
   - @codemirror/commands — Copyright Marijn Haverbeke and others
@@ -75,7 +84,7 @@ SOFTWARE.
   - @tanstack/react-query — Copyright Tanner Linsley
   - cmdk — Copyright Paco Coursey
   - cn — Copyright shadcn
-  - shadcn/ui, the component source in the console's src/components/ui — Copyright shadcn
+  - shadcn/ui, the component source in the app's src/components/ui — Copyright shadcn
   - react — Copyright Meta Platforms, Inc. and affiliates
   - react-dom — Copyright Meta Platforms, Inc. and affiliates
   - react-markdown — Copyright Espen Hovlandsdal

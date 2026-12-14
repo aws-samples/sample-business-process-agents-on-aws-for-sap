@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Production checklist
 
-Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md).
+Terms are defined in the [glossary](glossary.md) and in [Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md).
 
 The business process agents are sample code. Passing this checklist does not make them a
 finished product, and **the list is not complete**. It names the checks that this repository
@@ -21,7 +21,7 @@ an agent may make, and who may approve them.
 
 This page covers the business process agents (`use-cases/business-operations/`). The platform,
 the SAP layer and the account-level items (identity, SAP users, network, GuardDuty, Security Hub,
-budgets) are in the [platform and SAP layer checklist](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/production-checklist.md).
+budgets) are in the [platform and SAP layer checklist](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/production-checklist.md).
 Work through that one first.
 
 Every command is `./scripts/deploy.sh usecase run business-operations <verb>`, run from the
@@ -59,7 +59,7 @@ The other roles are in [Roles](roles.md).
       mapping IdP groups (`identity.group_map`) or with `add-user`
       ([configuration](configuration.md#api-contacts-test-data-alarms)). Owner: you.
 - [ ] **You know who is in each group.** Why: each group gives these rights
-      ([who may do what](security.md#console-permissions)):
+      ([who may do what](security.md#app-permissions)):
       - `business-operations-admins` may change the trigger mode and the deployment's contacts.
       - `-authors` may change packs, procedures, rule values and a pack's own contacts.
       - `-limit-owners` may lower a pack's write limits.
@@ -78,7 +78,7 @@ The other roles are in [Roles](roles.md).
 - [ ] **Your IdP keeps duties separate.** Why: the kit checks group membership, never who a
       person is. Anyone the IdP admin adds to a group has its rights. One person in two groups has
       the rights of both: an author who is also an approver can edit a rule and approve the write
-      it allows ([who may do what](security.md#console-permissions)). Check: makers (authors,
+      it allows ([who may do what](security.md#app-permissions)). Check: makers (authors,
       pack-admins, limit owners, case workers) and approvers are in separate IdP groups, with no
       person in both. Every change to those groups' membership is reviewed in your IdP, and sends
       an alert. Owner: the IdP admin and the security team.
@@ -88,7 +88,7 @@ The other roles are in [Roles](roles.md).
       development stack, and may not write a case's approvals. Never attach it in a quality or
       production account. Owner: security team.
 - [ ] **CloudTrail data events cover the case records and the functions operators invoke.** Why:
-      management events do not say who read or wrote the cases table outside the console. They
+      management events do not say who read or wrote the cases table outside the Business Operations app. They
       also do not say who invoked `PackComposer`, `TestDataFunction`, `AgentInvoker` or
       `OperatorRerun` with IAM. The composer's own audit records the actor it was told, not the
       IAM principal. Check: a trail with advanced event selectors on the table in
@@ -136,7 +136,7 @@ The other roles are in [Roles](roles.md).
       approver is a different person from the one who started the run. So a case worker who is
       also an approver can start a run and approve its write, and can be one of the two approvers
       above `DUAL_APPROVAL_LIMIT_USD`. This is an accepted risk (threat-model row BO-82). On an
-      `obo` system, a run not started from the console reaches SAP as the system's service
+      `obo` system, a run not started from the app reaches SAP as the system's service
       identity, not as a person. Check: your process's separation-of-duties rule. Where it
       forbids approving your own run, put case workers (`business-operations-case-workers`, the
       pack's `process_groups`) and approvers (`approve_groups`) in separate IdP groups with no
@@ -210,7 +210,7 @@ The other roles are in [Roles](roles.md).
       `security.egress_filter` and `security.egress_request_action` pass (`block`). Owner: you.
 - [ ] **Each PII entity's action follows one rule: allow in the model what the work needs, mask
       it in what is stored or sent.** Why: the model needs supplier names and remit-to addresses
-      to do the work. Logs, traces, notifications and tickets rarely need them. Check:
+      to do the work. Logs, traces and notifications rarely need them. Check:
       - The agent's guardrail blocks Social Security numbers (SSNs) and card numbers, blocks AWS
         keys in its output, anonymizes US bank and tax ids, and does not change names and
         addresses ([runtime](configuration.md#runtime)).
@@ -223,6 +223,22 @@ The other roles are in [Roles](roles.md).
         unscanned.
 
       Owner: you and the security team.
+- [ ] **Company documents, when on, hold only what every pack's readers may see.** Why: the
+      knowledge layer's bases are `acl: false`, so every pack's runs read every base that
+      `knowledge.enterprise_documents` names. What a run quotes in a case note or a
+      notification, and the first 512 bytes of each result on the case's trace, reach everyone
+      entitled to the pack, which is often wider than the source system's own permissions
+      ([threat model](reference/threat-model.md), BO-83 and BO-84). Check:
+      - each base's `site_urls` (SharePoint) or `inclusionPrefixes` (S3) name only documents that
+        every pack's readers may see;
+      - under Cedar `ENFORCE`, the use case's permit on each base's `kb-<base>___Retrieve` is
+        present: the knowledge stack writes it, and without it every search is refused;
+      - `security.egress_unscanned_responses` lists no `kb-` tool, so the Gateway's guardrail
+        still scans what a document returns;
+      - the run checks' entry in `gateway.interceptor_extensions` lists `kb-` (the synth refuses
+        the use case without it).
+
+      Owner: you, the process owner and the security team.
 - [ ] **The agents read only the SAP fields the process needs.** Why: every field read is sent to
       the model, and may be stored in the case and its traces. Check: each pack's `source.select`,
       and the procedure steps that name the fields to read. Owner: you and the process owner.
@@ -239,19 +255,22 @@ The other roles are in [Roles](roles.md).
 - [ ] **Memory keeps short-term history only.** Why: a strategy extracts every stored event, and
       this runtime stores SAP document contents and vendor data. Check:
       `agents.memory.strategies: []` (the synth warns otherwise). Owner: you.
-- [ ] **Notifications go only to domains you name.** Why: the agent picks recipients from case
-      data, which is untrusted ([notifications](security.md#notifications)). Check:
-      `notification.recipient_domains`, and `api.sample_ticketing: false` once your IT service
-      management (ITSM) system is connected (`production-check` row `api.sample_ticketing`).
-      Owner: you.
+- [ ] **Notifications, if you email them, go only to domains you name.** Why: the agent picks
+      recipients from case data, which is untrusted ([notifications](security.md#notifications)).
+      Email is optional: without a verified `notification.ses_sender_email` the channel is `log`,
+      notifications reach no one, and people see each case only in the app (`production-check`
+      warns on row `notification.channel`). Check: `notification.recipient_domains`. Owner: you.
 - [ ] **Every model tier is in a Region you allow.** Why: each tier is its own inference profile.
       Check: `runtime.haiku_model_id`, `runtime.opus_model_id` and `agents.model_id`. Owner: you
       and the security team.
 - [ ] **Every tier a pack names is served.** Why: a tier whose model `agents.allowed_models`
       leaves out is not served, and the synth fails for a pack that names it (`model_tier` or
-      `verifier.model_tier`; `finance_ops` names `haiku`). Check: allow a model for that tier and
-      set `runtime.haiku_model_id` / `runtime.opus_model_id` to it. Setting it to the `sonnet`
-      tier's model runs the tier there, at that model's rates. Owner: you.
+      `verifier.model_tier`; `finance_ops` names `haiku`). The platform's production preset allows
+      only its Sonnet model. Check: add the tier's profile to `agents.allowed_models`
+      (`us.anthropic.claude-haiku-5-5` for `haiku` in a US Region;
+      [Runtime](configuration.md#runtime) gives each tier's model), or set
+      `runtime.haiku_model_id` / `runtime.opus_model_id` to a model the list allows. Setting it to
+      the `sonnet` tier's model runs the tier there, at that model's rates. Owner: you.
 
 ## Evaluation
 
@@ -267,10 +286,11 @@ The other roles are in [Roles](roles.md).
       any of these changes what the agent does. Check: `evals-run`, and a rehearsal before a new
       pack routes cases ([rehearse](packs.md#pack-rehearsal)). Owner: you.
 - [ ] **Someone reviews the ratings that teach the agent.** Why: closed cases that people rate
-      well become the examples later runs of the same kind see. One rating can rank a case first,
-      and the rating route does not stop the person who started or approved a run from rating it
-      (threat-model rows BO-77 to BO-80). Check: after each exemplar build, the process owner reads
-      the cases it picked, which the build logs per process type with their scores, and clears any
+      well become the examples later runs of the same kind see. One eligible rating can rank a
+      case first. The rating route refuses a person who took part in a run on the case, but two
+      people can still cooperate (threat-model rows BO-77 to BO-80). Check: after each exemplar
+      build, the process owner reads its manifest (`builds/<build time>.json` in the exemplars
+      bucket: the cases it picked, their scores and the ratings each counted) and overrides any
       rating that should not teach. Owner: the process owner.
 - [ ] **You know production is not evaluated online yet.** Why: online evaluation of production
       sessions is planned, with code-based evaluators. The LLM judges need model content on

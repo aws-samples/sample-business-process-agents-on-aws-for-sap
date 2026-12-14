@@ -6,12 +6,13 @@ import { CaseStatus, type WorkItem } from "@/types/cases"
 import { AP_PACK } from "@/test/packs"
 import type { PackControls } from "@/services/controlsService"
 import {
+  AWAITS_DECISION,
+  awaitsDecision,
   checksPhrase,
   decisionMode,
   needsTwoApprovers,
   outcomesFor,
   pendingApprovals,
-  submitLabel,
 } from "@/lib/decision"
 import { guardLabel } from "@/lib/packParts"
 
@@ -47,47 +48,35 @@ describe("A decision", () => {
     expect(checksPhrase(controls)).toBe("PO reference, no duplicate, GR coverage")
   })
 
-  it("offers the case's own options when it carries them, else approve, deny and reply", () => {
-    expect(outcomesFor(base).map(o => o.label)).toEqual(["Approve", "Deny", "Reply only"])
+  it("offers the case's own options, then a reply; a write waits on its proposal", () => {
+    expect(outcomesFor(base).map(o => [o.label, o.decision])).toEqual([["Reply only", "replied"]])
     const withOptions = {
       ...base,
       decision_options: {
-        set_id: "3f9c0a1be27d44c1",
         recorded_at: "2026-11-20T09:14:03+00:00",
         options: [
-          {
-            id: "release",
-            label: "Release the invoice",
-            effect: "Removes the payment block.",
-            write: { op: "update", fields: [] },
-          },
           { id: "short_pay", label: "Short pay", effect: "Asks for a credit memo." },
+          { id: "deny", label: "Deny", effect: "The AP team reviews it." },
         ],
       },
     } as unknown as WorkItem
-    const outcomes = outcomesFor(withOptions)
-    expect(outcomes.map(o => [o.label, o.decision, o.optionId])).toEqual([
-      ["Release the invoice", "approved", "release"],
+    expect(outcomesFor(withOptions).map(o => [o.label, o.decision, o.optionId])).toEqual([
       ["Short pay", "chose", "short_pay"],
+      ["Deny", "chose", "deny"],
       ["Reply only", "replied", undefined],
     ])
-    expect(submitLabel(outcomes[0], true)).toBe("Release the invoice in production")
-    expect(submitLabel(outcomes[1], true)).toBe("Short pay")
   })
 
-  it("says in production on an approval that lands there, and only then", () => {
-    const [approve, deny] = outcomesFor(base)
-    expect(submitLabel(approve, true)).toBe("Approve in production")
-    expect(submitLabel(approve, false)).toBe("Approve")
-    expect(submitLabel(deny, true)).toBe("Deny")
-  })
-
-  it("needs two approvers above the limit, or in another currency", () => {
+  it("needs two approvers above the limit, or in another currency than the pack's", () => {
     expect(needsTwoApprovers(base, AP_PACK, controls).needed).toBe(true)
     const small = { ...base, attributes: { amount: 1000, currency: "USD" } }
     expect(needsTwoApprovers(small, AP_PACK, controls).needed).toBe(false)
     const euro = { ...base, attributes: { amount: 1000, currency: "EUR" } }
     expect(needsTwoApprovers(euro, AP_PACK, controls).needed).toBe(true)
+    // A pack whose limits are in EUR compares it, and USD is then the other currency.
+    const inEuro = { ...controls, limit_currency: "EUR" } as PackControls
+    expect(needsTwoApprovers(euro, AP_PACK, inEuro).needed).toBe(false)
+    expect(needsTwoApprovers(small, AP_PACK, inEuro).needed).toBe(true)
   })
 
   it("counts approvals since the last run, one per person, ended by another decision", () => {
@@ -119,9 +108,31 @@ describe("A decision", () => {
   it("asks for a reply on a question and a decision on an approval, both sent", () => {
     // The case tool stamps `inquiry_sent_at` on every park, so it tells neither apart.
     const sent = { ...base, inquiry_sent_at: "2026-11-19T10:00:00Z" }
-    expect(decisionMode({ ...sent, ticket_response_type: "approval" })).toBe("decide")
-    expect(decisionMode({ ...sent, ticket_response_type: "free_text" })).toBe("reply")
     expect(decisionMode(sent)).toBe("reply")
     expect(decisionMode({ ...base, status: CaseStatus.Processing })).toBe("idle")
+  })
+
+  it("decides a case whose run paused on a proposal on its card, with no reply on offer", () => {
+    const paused = { ...base, inquiry_sent_at: "2026-11-19T10:00:00Z", open_proposal_id: "p-1" }
+    expect(decisionMode(paused)).toBe("decide")
+    // A reply would start a turn that cancels the paused write, so the API refuses one.
+    expect(outcomesFor(paused)).toEqual([])
+    expect(outcomesFor(base).map(o => o.id)).toEqual(["replied"])
+  })
+})
+
+describe("awaitsDecision", () => {
+  const access = (approve: boolean) => ({ ...AP_PACK, access: { ...AP_PACK.access!, approve } })
+  const paused = { ...base, open_proposal_id: "proposal-1" }
+
+  it("refuses a turn to a non-approver while the case waits on its proposal", () => {
+    expect(awaitsDecision(paused, access(false))).toBe(AWAITS_DECISION)
+  })
+
+  it("lets an approver, or anyone on a case without a proposal, start a turn", () => {
+    expect(awaitsDecision(paused, access(true))).toBeNull()
+    expect(awaitsDecision(base, access(false))).toBeNull()
+    // With no access the app does not guess; the route decides.
+    expect(awaitsDecision(paused, { ...AP_PACK, access: undefined })).toBeNull()
   })
 })

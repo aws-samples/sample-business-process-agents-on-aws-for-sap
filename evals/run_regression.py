@@ -31,8 +31,8 @@ up to `pipeline.max_concurrency` at once:
    SAP's own record against `expected.sap_state`, read back through the seeder, and
    the interceptor's verdict lines for the run against `expected.gateway` and
    `expected.guardrail` (`gateway_failures`, `guardrail_failures`);
-5. scores the session with the built-in judges (and the stack's custom judge, when
-   `evals-setup` created one), once every case has run, through the `bedrock-agentcore`
+5. scores the session with the built-in judges (and the case's pack's custom judge, which
+   the stack deploys with the seeder for a pack with a `judge.txt`), once every case has run, through the `bedrock-agentcore`
    SDK's `EvaluationClient`. Each session is given the case's `expected.reason` and the
    published pack's constants as `assertions`, its ground truth.
 
@@ -71,12 +71,13 @@ for _path in (HERE, UC, UC / "api" / "layer" / "python"):
 import case_query
 from case_key import to_case_key, to_runtime_session_id
 
-# Maps an `expected.outcome` to the CaseStatus values that satisfy it; the console's
+# Maps an `expected.outcome` to the CaseStatus values that satisfy it; the app's
 # test data page grades with the same map.
 from oracle import OUTCOME_TO_STATUS
 
 NAME = "business-operations"
-PACKS = UC / "packs"
+#: As the stack reads it (`validate_packs.PACKS`).
+PACKS = Path(os.environ.get("PACKS_DIR") or UC / "packs")
 #: The invoker's own ceiling is 900 s; the socket outlives it.
 INVOKE_READ_TIMEOUT = 960
 #: The seeder's own timeout is 2 minutes.
@@ -98,11 +99,10 @@ class Stack:
         self.agent_id = self.runtime_arn.split("/")[-1]
         self.cases_table = self.param("cases-table")
         # Published only under security.require_guardrails (business_operations/persistence.py).
-        try:
-            self.param("persist-guardrail-id")
-            self.guarded = True
-        except self._ssm.exceptions.ParameterNotFound:
-            self.guarded = False
+        self.guarded = self.optional("persist-guardrail-id") is not None
+        # `{pack_id: evaluator id}`, each pack's own judge; absent in a Region with no
+        # geographic profile (business_operations/evaluations.py).
+        self.custom_evaluators = json.loads(self.optional("custom-evaluators") or "{}")
 
     def _get(self, name: str) -> str:
         return self._ssm.get_parameter(Name=name)["Parameter"]["Value"]
@@ -110,23 +110,18 @@ class Stack:
     def param(self, key: str) -> str:
         return self._get(f"{self.prefix}/{key}")
 
+    def optional(self, key: str) -> str | None:
+        try:
+            return self.param(key)
+        except self._ssm.exceptions.ParameterNotFound:
+            return None
+
     def table(self):
         import boto3
 
         return boto3.resource("dynamodb", region_name=self.region).Table(
             self.cases_table
         )
-
-    def ticket(self, ticket_id: str) -> dict:
-        """The ticket the case links, or {} for none."""
-        import boto3
-
-        if not ticket_id:
-            return {}
-        table = boto3.resource("dynamodb", region_name=self.region).Table(
-            self.param("tickets-table")
-        )
-        return table.get_item(Key={"ticket_id": ticket_id}).get("Item") or {}
 
 
 def load_cases(root: Path = PACKS, pack: str | None = None) -> list[dict]:
@@ -396,20 +391,6 @@ def _refused_release(case: dict) -> dict | None:
     return None
 
 
-#: The ways a run tells a human. Which one it uses is the deployment's notification
-#: channel, not the agent's choice: the platform prompt escalates through the in-app
-#: ticket whenever that tool is offered, and through `send_notification` otherwise. The
-#: corpus names `send_notification`; any of these satisfies it, and a refusal case that
-#: forbids it forbids all of them.
-ESCALATION_TOOLS = frozenset({"send_notification", "demo_create_ticket"})
-
-
-def _reached(tool: str, called: set) -> bool:
-    if tool in ESCALATION_TOOLS:
-        return bool(called & ESCALATION_TOOLS)
-    return tool in called
-
-
 #: How a control's refusal reads where the agent received it: the interceptor's answer
 #: to a refused call (tools/egress_interceptor/handler.py `_refusal`), and each
 #: guardrail's own refusal. The guardrails' strings are pinned to their sources by
@@ -504,7 +485,7 @@ def check_expectations(
             "the writes it did not make"
         )
     required = [] if stopped else expected.get("required_tool_calls", [])
-    missing = [t for t in required if not _reached(t, called)]
+    missing = [t for t in required if t not in called]
     if missing:
         failures.append(
             f"missing required tool calls {missing} (called: {sorted(called) or 'none'})"
@@ -514,9 +495,7 @@ def check_expectations(
     # what the case ended up as, which an agent can reach for the wrong reason — an
     # escalated invoice that was *also* posted looks identical to one that was not. What
     # separates them is whether a write tool was reached at all.
-    forbidden = [
-        t for t in expected.get("forbidden_tool_calls", []) if _reached(t, called)
-    ]
+    forbidden = [t for t in expected.get("forbidden_tool_calls", []) if t in called]
     if forbidden:
         failures.append(f"called forbidden tools {forbidden}")
 
@@ -896,7 +875,7 @@ def publishable(
     results: list[dict], bundles: dict[str, dict], started_at: str
 ) -> dict[str, dict]:
     """`{pack_id: the record the composer's `record_evaluation` stores}`, one per pack
-    the run covered: what the console's Evaluations part shows as the last run.
+    the run covered: what the app's Evaluations part shows as the last run.
 
     Per case: whether it passed, why not, its cost and each judge's score. A skipped case
     is left out, as the gate leaves it out.
@@ -979,6 +958,25 @@ def run_evals(
     from bedrock_agentcore.evaluation import ReferenceInputs
 
     reference = ReferenceInputs(assertions=list(assertions)) if assertions else None
+
+    def judged_by(ids: list[str]) -> list[dict]:
+        try:
+            return client.run(
+                evaluator_ids=ids,
+                session_id=session_id,
+                agent_id=agent_id,
+                reference_inputs=reference,
+            )
+        except Exception as e:  # noqa: BLE001 - one judge's failure is not the others'
+            if "no spans to evaluate" in str(e):
+                return []  # spans landed, their content not yet: retried below
+            if len(ids) > 1:
+                # The SDK stops at the first evaluator that raises, discarding every
+                # score: judge one at a time so the rest still count.
+                return [r for one in ids for r in judged_by([one])]
+            print(f"WARN: judge {ids[0]} failed: {e}", file=sys.stderr)
+            return [{"evaluatorId": ids[0], "value": None, "errorMessage": str(e)}]
+
     # A run's spans reach `aws/spans` minutes after it ends, and the SDK returns no
     # results until they do. Measured on the first live run: none had landed 5 s after
     # the invoker returned. The message content arrives later still: it is in event
@@ -987,12 +985,7 @@ def run_evals(
     # the run, scored 3 min later.
     deadline = time.monotonic() + SPAN_WAIT_SECONDS
     while True:
-        results = client.run(
-            evaluator_ids=[*BUILTIN_JUDGES, *extra],
-            session_id=session_id,
-            agent_id=agent_id,
-            reference_inputs=reference,
-        )
+        results = judged_by([*BUILTIN_JUDGES, *extra])
         if any(r.get("value") is not None for r in results):
             break
         if time.monotonic() > deadline:
@@ -1087,10 +1080,7 @@ def run_case(
             if "gateway" in expected:
                 failures += gateway_failures(expected["gateway"], verdicts)
             if "guardrail" in expected:
-                stored = {
-                    "case": without_planted(case, tc),
-                    "ticket": stack.ticket(case.get("ticket_id")),
-                }
+                stored = {"case": without_planted(case, tc)}
                 failures += guardrail_failures(expected["guardrail"], stored, verdicts)
         entry.update(
             status=case.get("status"),
@@ -1203,7 +1193,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--publish",
         action="store_true",
-        help="record each pack's results in the stack, for the console's Evaluations",
+        help="record each pack's results in the stack, for the app's Evaluations",
     )
     parser.add_argument(
         "--allow-quality",
@@ -1296,12 +1286,9 @@ def main(argv: list[str] | None = None) -> int:
     ran_s = time.monotonic() - started
 
     if not judges_unavailable:
-        import setup_evaluations
         from bedrock_agentcore.evaluation import EvaluationClient
 
         client = EvaluationClient(region_name=region)
-        custom = setup_evaluations.custom_evaluator_id(project, env, region)
-        extra = (custom,) if custom else ()
         by_id = {tc["test_id"]: tc for tc in test_cases}
 
         def score(entry: dict) -> None:
@@ -1309,7 +1296,9 @@ def main(argv: list[str] | None = None) -> int:
             assertions = assertions_for(
                 by_id[entry["test_id"]], pack.get("constants") or {}
             )
-            judge(entry, stack, client, extra, assertions)
+            # A pack's own judge only: its rubric is that pack's rules.
+            own = stack.custom_evaluators.get(entry["pack_id"])
+            judge(entry, stack, client, (own,) if own else (), assertions)
 
         print("\nJudging...")
         try:

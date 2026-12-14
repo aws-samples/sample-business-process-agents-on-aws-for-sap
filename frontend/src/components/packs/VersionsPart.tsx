@@ -12,26 +12,26 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+} from "@sap-kit/app/ui/table"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { Button } from "@sap-kit/app/ui/button"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@sap-kit/app/ui/empty"
 import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
-} from "@/components/ui/sheet"
+} from "@sap-kit/app/ui/sheet"
 import {
   Accordion,
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
-} from "@/components/ui/accordion"
-import { JsonBlock } from "@/components/ui/json-block"
+} from "@sap-kit/app/ui/accordion"
+import { JsonBlock } from "@sap-kit/app/ui/json-block"
 import { TruncatedText } from "@/components/TruncatedText"
 import { When } from "@/components/When"
 import { useApi } from "@/hooks/useApi"
@@ -221,9 +221,9 @@ function VersionSheet({
   const v = doc.data ?? entry
   const files = v
     ? [
-        ...v.changes.files.added.map(f => `${f} (added)`),
-        ...v.changes.files.changed,
-        ...v.changes.files.removed.map(f => `${f} (removed)`),
+        ...(v.changes.files?.added ?? []).map(f => `${f} (added)`),
+        ...(v.changes.files?.changed ?? []),
+        ...(v.changes.files?.removed ?? []).map(f => `${f} (removed)`),
       ]
     : []
   return (

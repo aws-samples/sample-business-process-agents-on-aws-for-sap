@@ -6,7 +6,7 @@ import * as fs from "fs"
 import * as path from "path"
 
 /**
- * Mock mode serves every path the console's services call. A service that gains a call
+ * Mock mode serves every path the app's services call. A service that gains a call
  * with no handler would show an error screen in mock mode only, which is where nobody
  * expects one; this names the gap instead. Read from source, so the test needs no MSW
  * runtime.
@@ -20,8 +20,12 @@ const handled = [...HANDLERS.matchAll(/http\.(get|post|put|patch|delete)\(`\$\{A
   pattern: new RegExp(`^${m[2].replace(/:[A-Za-z]+/g, "[^/]+")}$`),
 }))
 
+/** Calls the app makes from the app kit's `useRunChat`, not from `src/services`, so
+ *  the scan below cannot see them. Both are POSTs. */
+const KIT_CALLS = ["/runs", "/runs/stop"]
+
 function called(): string[] {
-  const out = new Set<string>()
+  const out = new Set<string>(KIT_CALLS)
   for (const file of fs.readdirSync(SERVICES).filter(f => f.endsWith(".ts") && !f.includes(".test."))) {
     const src = fs.readFileSync(path.join(SERVICES, file), "utf8")
     for (const m of src.matchAll(/`\$\{apiUrl\}(\/[^`?]*)/g)) out.add(m[1].replace(/\$\{[^}]*\}/g, "x"))
@@ -39,7 +43,7 @@ describe("mock mode's handlers", () => {
     expect(handled.some(h => h.pattern.test(p))).toBe(true)
   })
 
-  it("serves the console's config file", () => {
+  it("serves the app's config file", () => {
     expect(HANDLERS).toContain('http.get("/aws-exports.json"')
   })
 })

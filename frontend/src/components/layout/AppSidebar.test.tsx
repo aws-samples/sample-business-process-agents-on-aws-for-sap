@@ -5,9 +5,11 @@ import { describe, it, expect, vi, afterEach } from "vitest"
 import { screen, cleanup } from "@testing-library/react"
 import { renderRoutes, signInAs, serveMockApi } from "@/test/mockApi"
 
+// `lessons` is the stack's `knowledge.lessons`, which a test below turns off.
+const features = { lessons: true }
 vi.mock("@/lib/config", async () => {
   const { MOCK_API_URL } = await import("@/test/mockApi")
-  return { getConfig: vi.fn(async () => ({ apiUrl: MOCK_API_URL })) }
+  return { getConfig: vi.fn(async () => ({ apiUrl: MOCK_API_URL, features })) }
 })
 vi.mock("@/hooks/useApi", () => {
   const token = async () => "mock-token"
@@ -19,7 +21,7 @@ vi.mock("react-oidc-context", () => ({
 }))
 
 import { AppSidebar } from "@/components/layout/AppSidebar"
-import { SidebarProvider } from "@/components/ui/sidebar"
+import { SidebarProvider } from "@sap-kit/app/ui/sidebar"
 
 serveMockApi()
 
@@ -63,5 +65,39 @@ describe("The sidebar's Cases count", () => {
     // Long enough for the registry and the counts to land, as they did for the approver.
     await new Promise(r => setTimeout(r, 500))
     expect(screen.queryByLabelText(/need you/)).toBeNull()
+  })
+})
+
+describe("The sidebar's Lessons link", () => {
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+    features.lessons = true
+  })
+
+  it("is absent for an author when the stack has lessons off", async () => {
+    features.lessons = false
+    signInAs("analyst")
+    open()
+    await screen.findByText(/Agent idle/)
+    // Long enough for the registry and the config to land, as they did with lessons on.
+    await new Promise(r => setTimeout(r, 500))
+    expect(screen.queryByRole("link", { name: "Lessons" })).toBeNull()
+  })
+
+  // One sign-in per test: two renders and their waits did not fit one test's 5 s on CI.
+  it("shows to someone who authors a pack", async () => {
+    signInAs("analyst")
+    open()
+    expect(await screen.findByRole("link", { name: "Lessons" })).toHaveAttribute("href", "/lessons")
+  })
+
+  it("stays hidden from someone who authors no pack", async () => {
+    signInAs("approver")
+    open()
+    await screen.findByText(/Agent idle/)
+    // Long enough for the registry to land, as it did for the analyst.
+    await new Promise(r => setTimeout(r, 500))
+    expect(screen.queryByRole("link", { name: "Lessons" })).toBeNull()
   })
 })

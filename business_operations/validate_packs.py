@@ -25,12 +25,14 @@ Run by `business_operations/packs.py` on every synth, so a broken pack fails
 8. `fields` and `field_map` agree both ways; an `amount` names its currency field; at
    most one `reason`.
 9. `seed`: inputs and presets agree with each other.
-10. A pack granting `get_precedent` or `check_vendor_risk` produces `supplier_number`,
-    the key both read on.
+10. A pack granting `get_precedent` or `check_vendor_risk` produces its `precedent_key`
+    (`supplier_number` unless it names another), the key both read on.
 11. Every `{{SYMBOL}}` a SOP cites is one of the pack's `constants` (`CONTACT_*` aside),
     and every model tier the pack names is one this deployment serves.
 12. A pack with a `source` that grants a SAP write declares `case_document_check` (without
-    one the run checks refuse every write), and it maps only to `source.key` fields.
+    one the run checks refuse every write), and it maps only to `source.key` fields, in
+    every rule of its list form. A rule's `amount_field` and `write_amount_field` are not
+    both declared.
 13. A pack that grants a SAP write declares `AUTO_WRITE_LIMIT_USD` (or says why not in
     `write_limit_waiver`: without a limit nothing holds a write to an amount) and
     `write_guards` (or `write_guards: []`, which says it chose none).
@@ -41,13 +43,19 @@ Tool names are checked against this use case's own targets.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 UC = Path(__file__).resolve().parents[1]
-PACKS = UC / "packs"
+#: The `packs/` tree that synth publishes and the operator commands read: `PACKS_DIR` when
+#: set (the test suite points it at its own fixture tree), else the use case's `packs/`.
+PACKS = Path(os.environ.get("PACKS_DIR") or UC / "packs")
+if PACKS.resolve() != (UC / "packs").resolve():
+    # A stray PACKS_DIR in an operator's shell would otherwise deploy another tree silently.
+    print(f"WARN: PACKS_DIR is set; reading packs from {PACKS}", file=sys.stderr)
 _LAYER = UC / "api" / "layer" / "python"
 if str(_LAYER) not in sys.path:
     sys.path.insert(0, str(_LAYER))
@@ -68,6 +76,8 @@ from seed_steps import BUILTINS, TemplateError, template_names
 PACK_ID_PATTERN = r"^[a-z][a-z0-9_]*$"
 GROUP_PREFIX = "business-operations-"
 SUPPLIER_KEYED_TOOLS = frozenset({"get_precedent", "check_vendor_risk"})
+#: The case attribute those tools key on when a pack names no `precedent_key`.
+DEFAULT_PRECEDENT_KEY = "supplier_number"
 UNBUILT_KINDS = {
     "comparison": "it compares two sources, which the poller cannot express; compare "
     "in a CDS view and push the result instead",
@@ -76,6 +86,11 @@ UNBUILT_KINDS = {
 }
 
 # ─── The checks ───────────────────────────────────────────────────────────────
+
+#: Tools a `[[tools:]]` block may name that no pack lists: the knowledge layer's, which
+#: every run holds when `knowledge.enterprise_documents` names a base (UNSERVED_TOOLS
+#: drops the block otherwise).
+EVERY_PACK_TOOLS = frozenset({"Retrieve"})
 
 _TOOL_OPEN = re.compile(r"^\[\[tools: *([^\]\n]+)\]\][ \t]*$")
 _TOOL_CLOSE = re.compile(r"^\[\[/tools\]\][ \t]*$")
@@ -180,17 +195,18 @@ def _pack(
     unknown = sorted(set(cfg.get("gateway_tools") or []) - known_tools)
     if unknown:
         errors.append(f"{name}: gateway_tools {unknown} are not this use case's tools")
-    # Precedent and vendor-risk rows are keyed on the case's supplier
-    # (exemplar_builder._has_precedent_key), so without one these always read empty.
+    # Precedent and vendor-risk rows are keyed on the case's counterparty, its
+    # `precedent_key` (exemplar_builder.precedent_key), so without one these read empty.
     keyed = sorted(
         t
         for t in cfg.get("gateway_tools") or []
         if t.split("___")[-1] in SUPPLIER_KEYED_TOOLS
     )
     source = cfg.get("source") if isinstance(cfg.get("source"), dict) else {}
-    if keyed and "supplier_number" not in (source.get("field_map") or {}):
+    key = cfg.get("precedent_key") or DEFAULT_PRECEDENT_KEY
+    if keyed and key not in (source.get("field_map") or {}):
         errors.append(
-            f"{name}: gateway_tools {keyed} read rows keyed on supplier_number, which "
+            f"{name}: gateway_tools {keyed} read rows keyed on {key}, which "
             "this pack's source.field_map never produces, so they always return nothing"
         )
 
@@ -220,18 +236,41 @@ def _pack(
                 f"{name}: gateway_tools {writes} write to SAP, but the pack declares no "
                 "write_guards. Declare them, or write_guards: [] to say it chose none"
             )
-    if source and isinstance(document_check, dict):
+    # The rule form: one map per service or entity, each held to the case's key.
+    rules = document_check if isinstance(document_check, list) else [document_check]
+    maps = [
+        r.get("params") if isinstance(document_check, list) else r
+        for r in rules
+        if isinstance(r, dict)
+    ]
+    if source:
         key_fields = {
             spec.get("name", spec.get("field"))
             for spec in source.get("key") or []
             if isinstance(spec, dict)
         }
-        unknown = sorted(set(document_check.values()) - key_fields)
+        unknown = sorted(
+            {v for m in maps if isinstance(m, dict) for v in m.values()} - key_fields
+        )
         if unknown:
             errors.append(
                 f"{name}: case_document_check maps to {unknown}, which source.key does not "
                 "declare, so the run checks refuse every write"
             )
+    if isinstance(document_check, list) and not all(
+        isinstance(m, dict) and m for m in maps
+    ):
+        errors.append(
+            f"{name}: a case_document_check rule maps no parameter, so the run checks "
+            "refuse every write it covers"
+        )
+    if cfg.get("write_amount_field") and any(
+        isinstance(r, dict) and r.get("amount_field") for r in rules
+    ):
+        errors.append(
+            f"{name}: write_amount_field and a case_document_check rule's amount_field "
+            "both name the amount field: declare it once"
+        )
 
     entitlement = cfg.get("entitlement") or {}
     if isinstance(entitlement, dict):
@@ -505,7 +544,9 @@ def validate(
     platform = (root / "_platform_prompt.txt").read_text(encoding="utf-8")
     if "{SAP_SERVICE_INFO}" not in platform:
         errors.append("_platform_prompt.txt: no {SAP_SERVICE_INFO} placeholder")
-    errors += _tool_blocks(platform, {t.split("___")[-1] for t in known_tools})
+    errors += _tool_blocks(
+        platform, {t.split("___")[-1] for t in known_tools} | EVERY_PACK_TOOLS
+    )
     return errors
 
 

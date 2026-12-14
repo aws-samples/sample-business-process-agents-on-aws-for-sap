@@ -22,22 +22,18 @@ export interface AgentChat {
   /** Whether the case on screen has a run in flight, wherever it was started. Per-slot,
    *  not per-app: a run on another case must not disable the input for the one being read. */
   isLoading: boolean
-  /**
-   * A POST for this slot is still in flight. Not "the agent is working" — that is
-   * `isLoading`, which also covers a run started elsewhere or before this reload.
-   * Used only to keep a second Process click from racing the first; the server's 409
-   * makes one getting through harmless anyway.
-   */
+  /** A turn this tab started is in flight on `slot`, until its run's terminal frame. Keeps a
+   *  second Process click from racing the first; the server's 409 makes one getting through
+   *  harmless anyway. */
   isRunning: (slot: string) => boolean
   error: string | null
-  setError: (value: string | null) => void
   /** AgentCore Memory session — the case's own when there is one. */
   sessionId: string
   /** The transcript slot this chat reads and writes — the case, or the ephemeral
    *  conversation when no case is in context. */
   slotKey: string
-  /** False until config confirms somewhere to start a run — the API on the server path,
-   *  the runtime ARN on the legacy one. Every run is gated on it. */
+  /** False until the API is known and this tab's run channel is subscribed. Every run is
+   *  gated on it. */
   ready: boolean
   /** How many cases a route has put in context beyond the focused one. */
   contextCaseCount: number

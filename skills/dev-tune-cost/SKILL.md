@@ -94,7 +94,7 @@ In order of what they usually save:
      it is a `platform.yaml` setting that needs a deploy.
    - The wait lets the other cases read the cache that the first case wrote, instead of each
      case writing it. Keep the wait well under the cache's five-minute lifetime.
-5. **`max_turns`** (1 to 15) and **`run_budget`** (`max_tokens`, `max_cost_usd`; default
+5. **`max_turns`** (1 to 50, default 15) and **`run_budget`** (`max_tokens`, `max_cost_usd`; default
    2,000,000 tokens or $0.50). These stop a run that does not end. Lowering either one reduces
    the worst case, not the typical one. A case that needs more turns stops and waits for review.
    A run over budget ends with `RUN_BUDGET_EXCEEDED`, and its case waits for review too. Both

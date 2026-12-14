@@ -11,7 +11,7 @@ import { tryNormalizeCaseId } from "@/lib/caseKey"
 
 /**
  * The case the assistant is talking about, taken from the URL on whatever route is
- * mounted: `?case=` in the workspace, `?case_id=` on the tickets dashboard.
+ * mounted: `?case=` in the workspace, or `?case_id=` from an older link.
  *
  * Reading the URL rather than accepting a prop is what makes the panel ambient. Every
  * route that has a case already puts it in the address bar — so the assistant knows

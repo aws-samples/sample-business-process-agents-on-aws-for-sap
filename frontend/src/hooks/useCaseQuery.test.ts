@@ -7,7 +7,7 @@ import { caseListState, toCaseQuery } from "@/hooks/useCaseQuery"
 const query = (search: string) => toCaseQuery(caseListState(new URLSearchParams(search)))
 
 describe("The Cases list's server query", () => {
-  it("maps the console's views to the route's", () => {
+  it("maps the app's views to the route's", () => {
     expect(query("").view).toBe("needs_you")
     expect(query("view=not-started").view).toBe("new")
     expect(query("view=working").view).toBe("running")

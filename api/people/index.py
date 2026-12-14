@@ -6,7 +6,7 @@ The platform's people Gateway admits only its remote clients (gate 1), and its
 interceptor verifies the person's token and sets `caller` from it on every call
 (gate 2), so no token reaches this function. This function is gate 3:
 
-* **A fixed tool set.** :data:`TOOLS` is every tool and the one console route each
+* **A fixed tool set.** :data:`TOOLS` is every tool and the one app route each
   runs, by tier (`PEOPLE_TIERS`, from `people_tools`). Any other tool, or a tool of
   another target, is refused; no route outside the set has a code path here, so limits,
   the trigger mode, the stop, structure and runs are unreachable whatever a call says.
@@ -16,7 +16,7 @@ interceptor verifies the person's token and sets `caller` from it on every call
   an integer `based_on`, a write limit in `set_rule_values`, and more than
   :data:`WRITES_PER_MINUTE` writes by one person in this instance.
 
-Then gate 4 is the console's own code: `business-operations-remote-authors` is required
+Then gate 4 is the app's own code: `business-operations-remote-authors` is required
 for every tool, the groups that change structure, limits or runs are removed, and the
 route's handler (`api/packs`, `api/sops`, `api/config`) decides with `admit`, the authors
 floor, the pack's grants and `pack_tiers.edit_refusal`, from an event shaped as API
@@ -347,7 +347,7 @@ def _arguments(tool: Tool, arguments: dict) -> dict:
         raise Refused(
             400,
             f"{', '.join(limits)} is a write limit, which is not offered here",
-            detail="Lower a limit in the console, as a limit owner.",
+            detail="Lower a limit in the app, as a limit owner.",
         )
     if tool.name == "put_base_prompt" and not (
         set(given) & {"base_prompt", "display_name", "description"}
@@ -371,7 +371,7 @@ def _rate(sub: str, now: float | None = None) -> None:
     recent.append(now)
 
 
-# ── gate 4: the console's code ──
+# ── gate 4: the app's code ──
 
 
 def _groups(caller: dict) -> list[str]:
@@ -382,7 +382,7 @@ def _groups(caller: dict) -> list[str]:
             403,
             "Not a remote author",
             detail=f"Authoring from an external AI needs {remote_authors or 'a group'}"
-            " on top of the console's own groups.",
+            " on top of the app's own groups.",
         )
     return groups
 
@@ -391,7 +391,7 @@ _routes: dict[str, object] = {}
 
 
 def _route(name: str):
-    """The console's handler module for a route group, loaded once."""
+    """The app's handler module for a route group, loaded once."""
     if name not in _routes:
         layer = HERE.parent / "layer" / "python"
         if layer.is_dir() and str(layer) not in sys.path:

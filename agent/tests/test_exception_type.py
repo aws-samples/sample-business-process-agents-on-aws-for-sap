@@ -6,16 +6,17 @@ for an exception SOP of the case's own pack only, with the trace that evidences 
 
 import json
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from utils import case_persistence, hooks, registry
 
 CASE = "ap-aaaaaaaaaaaaaaaaaaaaaaaaaa"
-FINANCE = json.loads(
-    (Path(__file__).resolve().parents[2] / "packs/finance_ops/pack.json").read_text()
-)
+
+
+def _finance() -> dict:
+    """The frozen fixture pack (conftest.py sets PACKS_DIR)."""
+    return json.loads((registry.local_root() / "finance_ops" / "pack.json").read_text())
 
 
 def _load(process_type, text, status="success", tool="load_sop", call="t1"):
@@ -54,11 +55,12 @@ def test_the_hook_notes_only_a_load_sop_the_gateway_served(monkeypatch):
 
 def test_the_last_exception_sop_of_the_cases_pack_wins(monkeypatch):
     # As `registry.load` publishes it: `source` beside the pack, not inside it.
-    published = {k: v for k, v in FINANCE.items() if k != "source"}
+    finance = _finance()
+    published = {k: v for k, v in finance.items() if k != "source"}
     monkeypatch.setattr(
         registry,
         "packs",
-        lambda: {"finance_ops": {"pack": published, "source": FINANCE["source"]}},
+        lambda: {"finance_ops": {"pack": published, "source": finance["source"]}},
     )
     decide = case_persistence.identified_exception_type
     # Triage, then an exception, then the shared short pay: the exception stands.
@@ -139,3 +141,16 @@ def test_the_trace_records_the_pack_version_and_the_constants_the_run_was_given(
 def test_a_trace_without_a_bundle_records_no_pack_version(monkeypatch):
     trace = _saved(monkeypatch)["ExpressionAttributeValues"][":trace"][0]
     assert "pack_version" not in trace and "constants" not in trace
+
+
+def test_the_runs_initiator_joins_the_cases_run_initiators(monkeypatch):
+    # A string set beside the traces, so the trace cap never evicts who started a run.
+    append = _saved(
+        monkeypatch, audit_context={"initiator": "sub-1", "correlation_id": "r"}
+    )
+    assert ", run_initiators :initiator" in append["UpdateExpression"]
+    assert append["ExpressionAttributeValues"][":initiator"] == {"sub-1"}
+    # No initiator, no set: DynamoDB refuses an empty one.
+    append = _saved(monkeypatch, audit_context={"initiator": None})
+    assert "run_initiators" not in append["UpdateExpression"]
+    assert ":initiator" not in append["ExpressionAttributeValues"]

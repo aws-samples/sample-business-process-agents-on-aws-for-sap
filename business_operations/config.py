@@ -51,6 +51,13 @@ class KnowledgeConfig(BaseModel):
     # Off: the AWS for SAP MCP Server's get_metadata reads the live system's fields.
     api_docs_search: bool = False
     agent_knowledge: AgentKnowledgeConfig = AgentKnowledgeConfig()
+    # Lessons: a pack author's thumbs-down comment, screened, approved by a second
+    # author and read by `get_precedent` from this use case's own AgentCore Memory
+    # (business_operations/lessons.py). Needs no Aurora.
+    lessons: bool = True
+    # Knowledge-layer bases (layers.knowledge.bases) the agent reads with Retrieve, in
+    # every pack. Each needs the layer and this use case's layers.knowledge.access row.
+    enterprise_documents: list[str] = []
 
 
 class ApiConfig(BaseModel):
@@ -60,11 +67,8 @@ class ApiConfig(BaseModel):
     # another stack may own it already: `aws apigateway get-account` shows whether
     # one is set. Exactly one stack in the account and Region may set this true.
     set_account_cloudwatch_role: bool = False
-    # The sample ticketing system on its own API. A stand-in for a real ITSM (ServiceNow,
-    # Jira): replace it before production.
-    sample_ticketing: bool = True
     # POST /erp-events, SAP pushing exceptions, on its own API so it can be made
-    # private without touching the console's. Off: the poller needs no inbound route.
+    # private without touching the app's. Off: the poller needs no inbound route.
     erp_events_endpoint: bool = False
 
 
@@ -78,9 +82,10 @@ class EntraConfig(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    # The console's single-page app: authorization code with PKCE, no secret.
+    # The Business Operations app's registration (single-page app): authorization code
+    # with PKCE, no secret. The key keeps its old name.
     console_client_id: str = ""
-    # The delegated scope on the platform app the console asks for, e.g.
+    # The delegated scope on the platform app the app asks for, e.g.
     # api://<platform app id>/business-operations. Its token is what the API, the run
     # channel and (with an obo SAP system) the Gateway accept.
     api_scope: str = ""
@@ -95,11 +100,11 @@ _EMAIL = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 
 class NotificationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # `ses` mails a person; `tickets` files the notification in the sample ticketing
-    # table (needs api.sample_ticketing). Unset, the config resolves it: `ses` with a
-    # sender, else `tickets` while sample ticketing is on, since an SES sender is a
-    # manual setup step and a fresh deployment would otherwise park every case.
-    channel: Literal["ses", "tickets"] | None = None
+    # `ses` mails a person; `log` writes the screened notification to the function's
+    # log. Unset, the config resolves it: `ses` with a sender, else `log`, since an SES
+    # sender is a manual setup step and a fresh deployment would otherwise park every
+    # case on a failed send.
+    channel: Literal["ses", "log"] | None = None
     # The verified SES identity mail is sent from. Unset, every send is a channel
     # failure and raises the NotificationFailure alarm.
     ses_sender_email: str | None = None
@@ -132,18 +137,6 @@ class IngestConfig(BaseModel):
     # Batches the consumer drains at once, which bounds the SAP reads a burst of
     # nudges can cause. SQS's floor is 2.
     max_concurrency: int = Field(2, ge=2, le=10)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _senders_moved(cls, raw):
-        if isinstance(raw, dict) and "senders" in raw:
-            raise ValueError(
-                "pipeline.ingest.senders moved to the SAP layer: list each system's "
-                "principals under layers.sap.systems.<system>.senders, and the systems "
-                "under layers.sap.access.business-operations.ingest "
-                "(layers/sap/walkthrough.md)"
-            )
-        return raw
 
 
 class PipelineConfig(BaseModel):
@@ -218,24 +211,18 @@ class SeedDataConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     enabled: bool = False
-
-
-class ConsoleFeaturesConfig(BaseModel):
-    """Console feature flags, written into the console's `aws-exports.json` as
-    `features` with every flag present (`console.exports`). The console only reads them:
-    a flag shows or hides a view and grants nothing, because every route still decides
-    for itself. None is defined today, so the block takes no key."""
-
-    model_config = ConfigDict(extra="forbid")
+    # The custom judges' model, deployed with the seeder, as a base model id: the stack
+    # uses the Region's geographic profile, since Evaluations takes no `global.` one.
+    judge_model: str = "anthropic.claude-sonnet-5-5"
 
 
 #: One line of plain text: not blank, no surrounding space, no markup brackets and no
-#: control character (a line break included). The console renders it as text either way.
+#: control character (a line break included). The app renders it as text either way.
 _PLAIN = r"^[^\s<>\x00-\x1f\x7f](?:[^<>\x00-\x1f\x7f]*[^\s<>\x00-\x1f\x7f])?$"
 
 
-class ConsoleBrandConfig(BaseModel):
-    """What the console calls itself, written into `aws-exports.json` as `brand`, so a
+class AppBrandConfig(BaseModel):
+    """What the Business Operations app calls itself, written into `aws-exports.json` as `brand`, so a
     deployment renames it without a code change. Public, as the sign-in page is."""
 
     model_config = ConfigDict(extra="forbid")
@@ -245,8 +232,8 @@ class ConsoleBrandConfig(BaseModel):
     subtitle: Annotated[str, Field(min_length=1, max_length=80, pattern=_PLAIN)] = (
         "SAP exception handling"
     )
-    # The console's mark, 1 to 3 letters or digits in any script; unset, the console
-    # draws its own. Written only when set.
+    # The app's mark, 1 to 3 letters or digits in any script; unset, the app draws
+    # its own. Written only when set.
     monogram: StrictStr | None = None
 
     @field_validator("monogram")
@@ -259,10 +246,9 @@ class ConsoleBrandConfig(BaseModel):
         return value
 
 
-class ConsoleConfig(BaseModel):
+class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    features: ConsoleFeaturesConfig = Field(default_factory=ConsoleFeaturesConfig)
-    brand: ConsoleBrandConfig = Field(default_factory=ConsoleBrandConfig)
+    brand: AppBrandConfig = Field(default_factory=AppBrandConfig)
 
 
 class BusinessOperationsConfig(BaseModel):
@@ -280,13 +266,14 @@ class BusinessOperationsConfig(BaseModel):
     # Under identity.mode direct only.
     entra: EntraConfig = Field(default_factory=EntraConfig)
     promotion: PromotionConfig = Field(default_factory=PromotionConfig)
-    console: ConsoleConfig = Field(default_factory=ConsoleConfig)
+    # `console:` is still read as its deprecated name (load()).
+    app: AppConfig = Field(default_factory=AppConfig)
     # The tiers of tools this use case attaches to the platform's people Gateway
     # (`gateway.people`): `read` (packs, SOPs, rules, versions) and `author` (SOP and
     # pack content, development only). Empty attaches nothing (business_operations/people.py).
     people_tools: list[Literal["read", "author"]] = Field(default_factory=list)
-    # A first console user, created with the stack and in every group it creates, so
-    # Cognito mails a welcome with a temporary password. Set it on a new stack only: a
+    # A first app user, created with the stack and in every group it creates but
+    # pack-admins (structure edits stay a deliberate grant), so Cognito mails a welcome with a temporary password. Set it on a new stack only: a
     # pool that already holds this email fails the create, and removing the key later
     # deletes the user. Brokered Cognito only.
     admin_email: (
@@ -294,15 +281,13 @@ class BusinessOperationsConfig(BaseModel):
     ) = None
 
     @property
-    def notification_channel(self) -> Literal["ses", "tickets"]:
-        """`notification.channel`, or when unset `ses` with a sender, else `tickets`
-        while sample ticketing is on. With neither it stays `ses`, a channel failure
-        (alarm, synth warning): there is nowhere else to send."""
+    def notification_channel(self) -> Literal["ses", "log"]:
+        """`notification.channel`, or when unset `ses` with a sender, else `log`.
+        `ses` without a sender is a channel failure (alarm, synth warning)."""
         n = self.notification
         if n.channel:
             return n.channel
-        no_sender = not n.ses_sender_email
-        return "tickets" if no_sender and self.api.sample_ticketing else "ses"
+        return "ses" if n.ses_sender_email else "log"
 
     @field_validator("people_tools")
     @classmethod
@@ -310,14 +295,6 @@ class BusinessOperationsConfig(BaseModel):
         if len(tiers) != len(set(tiers)):
             raise ValueError(f"people_tools names a tier twice: {tiers}")
         return tiers
-
-    @model_validator(mode="after")
-    def _tickets_need_sample_ticketing(self):
-        if self.notification.channel == "tickets" and not self.api.sample_ticketing:
-            raise ValueError(
-                "notification.channel 'tickets' needs api.sample_ticketing: true"
-            )
-        return self
 
 
 def load(raw: dict | None, sap: SapConfig | None = None) -> BusinessOperationsConfig:
@@ -336,12 +313,21 @@ def load(raw: dict | None, sap: SapConfig | None = None) -> BusinessOperationsCo
         )
         raise ValueError(
             "platform.yaml use_cases.business-operations.contacts moved to the stack's "
-            "config table, where the console sets them (Deployment settings, and each "
+            "config table, where the app sets them (Deployment settings, and each "
             "pack's Overview). Carry these over, then delete the block: "
             f"./scripts/deploy.sh usecase run business-operations contacts set {pairs}"
         )
+    raw = dict(raw or {})
+    if "console" in raw:
+        if "app" in raw:
+            raise ValueError(
+                "platform.yaml use_cases.business-operations sets both app and console: "
+                "console is the deprecated name of app, so move its keys under app and "
+                "delete console"
+            )
+        raw["app"] = raw.pop("console")
     try:
-        cfg = BusinessOperationsConfig.model_validate(raw or {})
+        cfg = BusinessOperationsConfig.model_validate(raw)
     except ValueError as e:
         raise ValueError(
             f"platform.yaml use_cases.business-operations is invalid:\n{e}"

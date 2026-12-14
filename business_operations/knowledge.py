@@ -14,6 +14,12 @@ lists it) and holds only a feature parameter when every flag is off.
 - `api_docs_search` (off): a second knowledge base over `packs/_seed/api-docs/`,
   example OpenAPI specs, behind `search_sap_api_docs`.
 - `agent_knowledge.enabled` (off): see agent_knowledge.py.
+- `lessons` (on): `get_precedent` also reads approved lessons from the main stack's
+  lessons Memory (lessons.py). Its tool function deploys with lessons or agent knowledge;
+  without Aurora it serves `get_precedent` alone, which returns lessons and no precedent.
+- `enterprise_documents` (empty): bases of the knowledge layer (layers/knowledge/) the
+  agent may read. The layer owns the bases and their targets; this stack holds only
+  this use case's claim on them and, with Cedar on, its permit.
 
 A custom resource starts an ingestion job at deploy whenever the corpus it
 indexes changes in the checkout. That covers the shipped seed only: a bundle
@@ -44,14 +50,20 @@ from aws_cdk import aws_ssm as ssm
 from aws_cdk import custom_resources as cr
 from constructs import Construct
 
-from business_operations import ASSET_EXCLUDE, agent_knowledge, names
+from business_operations import (
+    ASSET_EXCLUDE,
+    agent_knowledge,
+    cedar,
+    names,
+    validate_packs,
+)
 from business_operations.config import KnowledgeConfig
 from infra_utils.use_case_context import UseCaseContext
 from sap_kit.functions import gateway_lambda_target, uc_function
 
 UC = Path(__file__).resolve().parents[1]
-PACKS = UC / "packs"
-API_DOCS_SEED = PACKS / "_seed" / "api-docs"
+PACKS = validate_packs.PACKS
+API_DOCS_SEED = UC / "packs" / "_seed" / "api-docs"
 NAME = names.NAME
 SCOPE = f"uc-{NAME}"
 
@@ -114,6 +126,24 @@ SEARCH_POLICIES = {
 }
 
 
+def enterprise_access(ctx: UseCaseContext, cfg: KnowledgeConfig):
+    """The knowledge layer's `KnowledgeAccess` for `enterprise_documents`, or None when
+    it names no base. Raises, naming the key, when the layer is not enabled."""
+    if not cfg.enterprise_documents:
+        return None
+    if "knowledge" not in ctx.platform.layers:
+        raise ValueError(
+            f"use_cases.{NAME}.knowledge.enterprise_documents names "
+            f"{cfg.enterprise_documents}, but the knowledge layer is not enabled: add "
+            "layers.knowledge to platform.yaml (layers/knowledge/walkthrough.md), or "
+            "leave enterprise_documents empty"
+        )
+    # On sys.path only when the layer is enabled (app.py).
+    from knowledge_layer import access
+
+    return access.KnowledgeAccess(ctx, NAME)
+
+
 def tree_hash(*roots: Path, pattern: str = "**/*") -> str:
     """A digest of every file under `roots` matching `pattern`, path and content."""
     digest = hashlib.sha256()
@@ -149,8 +179,12 @@ class KnowledgeStack(cdk.Stack):
         cfg: KnowledgeConfig,
         sap_enabled: bool,
         cedar_statement: Callable[[str, str, str], str],
+        agent_callers: Callable[[cdk.Stack], list[str]],
+        principals: dict[str | None, list[str]] | None,
         **kw,
     ):
+        """`agent_callers(stack)`: the apps the agent calls the Gateway as
+        (sap.agent_callers); `principals`: identity.cedar_principals."""
         super().__init__(scope, id, **kw)
         ssm_prefix, prefix = ctx.ssm_prefix, ctx.prefix
         project, environment = ctx.project, ctx.environment
@@ -176,6 +210,8 @@ class KnowledgeStack(cdk.Stack):
                     "sop_search": cfg.sop_search,
                     "api_docs_search": cfg.api_docs_search,
                     "agent_knowledge": cfg.agent_knowledge.enabled,
+                    "lessons": cfg.lessons,
+                    "enterprise_documents": cfg.enterprise_documents,
                 }
             ),
         )
@@ -240,13 +276,7 @@ class KnowledgeStack(cdk.Stack):
                 UC / "knowledge_search",
                 handler="handler.handler",
                 # registry.py and config_overrides.py, as load_sop reads them.
-                layers=[
-                    _lambda.LayerVersion.from_layer_version_arn(
-                        self,
-                        "ApiLayer",
-                        ctx.ssm_value(self, f"use-cases/{NAME}/{API_LAYER_PARAM}"),
-                    )
-                ],
+                layers=[self._api_layer(ctx)],
                 timeout=30,
                 environment={
                     "SOPS_KB_ID": kb_ids.get("search_sap_sops", ""),
@@ -314,44 +344,64 @@ class KnowledgeStack(cdk.Stack):
             self._publish("knowledge-target-name", TARGET)
             self._publish("knowledge-tools", json.dumps(list(kb_ids)))
 
-        if cfg.agent_knowledge.enabled:
-            ak = agent_knowledge.AgentKnowledge(
-                self,
-                "AgentKnowledge",
-                cfg=cfg.agent_knowledge,
-                ctx=ctx,
-                key_arn=self._key_arn,
+        aurora = cfg.agent_knowledge.enabled
+        if aurora or cfg.lessons:
+            ak = (
+                agent_knowledge.AgentKnowledge(
+                    self,
+                    "AgentKnowledge",
+                    cfg=cfg.agent_knowledge,
+                    ctx=ctx,
+                    key_arn=self._key_arn,
+                )
+                if aurora
+                else None
             )
+            # Without Aurora, get_precedent alone, for its lessons.
+            tool_fn = (
+                ak.tool_function if ak else agent_knowledge.lessons_function(self, ctx)
+            )
+            served = agent_knowledge.TOOLS if ak else agent_knowledge.TOOLS[:1]
+            if cfg.lessons:
+                self._read_lessons(ctx, tool_fn, sap_enabled)
             targets.append(
                 (
                     gateway_lambda_target(
                         self,
                         "AgentKnowledgeTarget",
                         name=agent_knowledge.TARGET,
-                        fn=ak.tool_function,
-                        tools=agent_knowledge.TOOLS,
+                        fn=tool_fn,
+                        tools=served,
                         gateway_id=gateway_id,
                         gateway_role=gateway_role,
                     ),
                     agent_knowledge.TARGET,
-                    agent_knowledge.POLICIES,
+                    [
+                        p
+                        for p in agent_knowledge.POLICIES
+                        if p[1] in {t["Name"] for t in served}
+                    ],
                 )
             )
-            for key, value in ak.outputs().items():
-                self._publish(key, value)
-            # The main stack's exemplar builder writes precedents; it finds the
-            # cluster through the parameters above, and is granted here.
-            ak.grant_precedent_write(
-                iam.Role.from_role_arn(
-                    self,
-                    "ExemplarBuilderRole",
-                    ctx.ssm_value(self, f"use-cases/{NAME}/exemplar-builder-role-arn"),
+            self._publish("agent-knowledge-target-name", agent_knowledge.TARGET)
+            if ak:
+                for key, value in ak.outputs().items():
+                    self._publish(key, value)
+                # The main stack's exemplar builder writes precedents; it finds the
+                # cluster through the parameters above, and is granted here.
+                ak.grant_precedent_write(
+                    iam.Role.from_role_arn(
+                        self,
+                        "ExemplarBuilderRole",
+                        ctx.ssm_value(
+                            self, f"use-cases/{NAME}/exemplar-builder-role-arn"
+                        ),
+                    )
                 )
-            )
 
+        previous = None
         if targets and ctx.platform.security.cedar.enabled:
             engine_id = ctx.ssm_value(self, "gateway/policy-engine-id")
-            previous = None
             for _, target_name, policies in targets:
                 for policy_id, tool in policies:
                     policy = agentcore.CfnPolicy(
@@ -378,7 +428,91 @@ class KnowledgeStack(cdk.Stack):
                         policy.add_resource_dependency(previous)
                     previous = policy
 
+        kb = enterprise_access(ctx, cfg)
+        if kb:
+            bases = cfg.enterprise_documents
+            kb.claim(self, callers=agent_callers(self), bases=bases)
+            # Adds nothing with Cedar off; else one permit, after this stack's last.
+            kb.permits(
+                self,
+                bases=bases,
+                scope_prefix=cedar.SCOPE_PREFIX,
+                principals=principals,
+                after=previous,
+            )
+
     # ── helpers ──
+
+    def _api_layer(self, ctx: UseCaseContext) -> _lambda.ILayerVersion:
+        """The main stack's API layer, read from SSM once for every function here."""
+        return self.node.try_find_child(
+            "ApiLayer"
+        ) or _lambda.LayerVersion.from_layer_version_arn(
+            self, "ApiLayer", ctx.ssm_value(self, f"use-cases/{NAME}/{API_LAYER_PARAM}")
+        )
+
+    def _read_lessons(
+        self, ctx: UseCaseContext, fn: _lambda.Function, sap_enabled: bool
+    ) -> None:
+        """What `get_precedent` needs to read lessons: the lessons Memory to retrieve
+        from, the queue to check each record against, and the registry to resolve the
+        pack from the process type. Reads only: the main stack's lessons function is
+        the only writer of either."""
+        own = f"use-cases/{NAME}"
+        memory_id = ctx.ssm_value(self, f"{own}/lessons-memory-id")
+        table = ctx.ssm_value(self, f"{own}/lesson-proposals-table")
+        registry_bucket = ctx.ssm_value(self, f"{own}/registry-bucket")
+        fn.add_layers(self._api_layer(ctx))
+        for k, v in {
+            "LESSONS_MEMORY_ID": memory_id,
+            "LESSON_PROPOSALS_TABLE": table,
+            "REGISTRY_BUCKET": registry_bucket,
+            "SAP_MCP_ENABLED": "true" if sap_enabled else "false",
+        }.items():
+            fn.add_environment(k, v)
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["bedrock-agentcore:RetrieveMemoryRecords"],
+                resources=[
+                    self.format_arn(
+                        service="bedrock-agentcore",
+                        resource="memory",
+                        resource_name=memory_id,
+                    )
+                ],
+            )
+        )
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:BatchGetItem"],
+                resources=[
+                    self.format_arn(
+                        service="dynamodb", resource="table", resource_name=table
+                    )
+                ],
+            )
+        )
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:GetObject"],
+                resources=[f"arn:aws:s3:::{registry_bucket}/*"],
+            )
+        )
+        if self._key_arn:
+            fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["kms:Decrypt"],
+                    resources=[self._key_arn],
+                    conditions={
+                        "StringEquals": {
+                            "kms:ViaService": [
+                                f"{service}.{self.region}.amazonaws.com"
+                                for service in ("dynamodb", "s3", "bedrock-agentcore")
+                            ]
+                        }
+                    },
+                )
+            )
 
     def _publish(self, key: str, value: str) -> None:
         ssm.StringParameter(

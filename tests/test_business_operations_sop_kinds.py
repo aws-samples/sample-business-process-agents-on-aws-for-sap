@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
@@ -30,7 +31,7 @@ from test_business_operations_packs_composer import (  # noqa: F401
     composer,
 )
 
-FINANCE = json.loads((UC / "packs" / "finance_ops" / "pack.json").read_text())
+FINANCE = json.loads((FIXTURE_PACKS / "finance_ops" / "pack.json").read_text())
 
 
 def _doc(mapping: dict, default: str | None = None, shared=None, rules=None) -> dict:
@@ -51,14 +52,14 @@ def _kinds(doc: dict) -> dict[str, str]:
     return {r["process_type"]: r["kind"] for r in registry.sop_kinds(doc)}
 
 
-def test_finance_ops_has_one_triage_six_exceptions_one_shared_and_two_aliases():
+def test_a_pack_reads_as_triage_shared_alias_and_exception_kinds():
     rows = registry.sop_kinds(FINANCE)
     assert [r["process_type"] for r in rows] == list(FINANCE["process_type_to_sop"])
     kinds = _kinds(FINANCE)
     assert kinds.pop("invoice_matching") == "triage"
     assert kinds.pop("short_pay") == "shared"
     assert {kinds.pop(a) for a in ("three_way_match", "ap_exception")} == {"alias"}
-    assert set(kinds.values()) == {"exception"} and len(kinds) == 6
+    assert kinds and set(kinds.values()) == {"exception"}
     aliases = {r["process_type"]: r.get("alias_of") for r in rows}
     assert aliases["three_way_match"] == aliases["ap_exception"] == "invoice_matching"
     assert all("alias_of" not in r for r in rows if r["kind"] != "alias")

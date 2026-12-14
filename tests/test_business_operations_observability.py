@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """business-operations: the business dashboard, and model content in the log group.
 
-The console's Observability and Analytics pages and their `/observability/*` routes
+The app's Observability and Analytics pages and their `/observability/*` routes
 are gone; the dashboard and AgentCore's own observability replace them.
 """
 

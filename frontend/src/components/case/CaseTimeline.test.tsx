@@ -435,7 +435,7 @@ describe("the SOP and the humans behind a run", () => {
     const [chose, denied] = screen.getAllByRole("listitem")
     expect(chose.textContent).toContain("Approve HOLD by participant@example.com via ticket")
     expect(chose.textContent).not.toContain("chose")
-    expect(denied.textContent).toContain("denied by clerk@example.com via console")
+    expect(denied.textContent).toContain("denied by clerk@example.com via the app")
   })
 
   it("renders nothing when no human decided", () => {

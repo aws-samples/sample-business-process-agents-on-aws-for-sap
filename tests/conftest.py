@@ -2,9 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """business-operations' tests, collected with the platform suite (pytest.ini testpaths)."""
 
+import os
 import runpy
 import sys
 from pathlib import Path
+
+# The suite runs on a frozen copy of the sample pack, so a pack renamed, reworded or
+# deleted under packs/ never breaks it. Only test_business_operations_shipped_packs.py
+# reads packs/ itself. Set before any business_operations import reads PACKS_DIR.
+os.environ["PACKS_DIR"] = str(Path(__file__).resolve().parent / "fixtures" / "packs")
 
 _REPO = Path(__file__).resolve().parents[3]
 _TESTS = _REPO / "tests"

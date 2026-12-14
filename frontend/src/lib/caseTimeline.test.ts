@@ -55,6 +55,17 @@ describe("rowHeadline", () => {
     ).toBe("Called Post")
   })
 
+  it("counts the documents a company document search found", () => {
+    const doc = { name: "document", value: "https://contoso.sharepoint.com/sites/p/terms.pdf" }
+    const query = { name: "query", value: "payment terms" }
+    expect(rowHeadline(tool({ kind: "document_lookup", fields: [query, doc, doc] }))).toBe(
+      "Company documents searched · 2 found"
+    )
+    expect(rowHeadline(tool({ kind: "document_lookup", fields: [query] }))).toBe(
+      "Company documents searched"
+    )
+  })
+
   it("counts retrieved clauses on a SOP lookup", () => {
     expect(rowHeadline(tool({ kind: "sop_lookup", clauses_retrieved: ["1.1", "2.3"] }))).toBe(
       "SOP consulted · 2 clauses"

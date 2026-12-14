@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """No code in this use case reads a JWT without verifying it.
 
-Every bearer the agent or a Lambda believes is verified first (`utils/auth.py`
+Every bearer the agent or a Lambda believes is verified first (`utils/identity.py`
 `verify_runtime_bearer`; API Gateway's Cognito authorizer for the routes). A new
 unverified decode is a new place a forged token's claims could be believed.
 """

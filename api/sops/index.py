@@ -57,10 +57,6 @@ _PACK_ID = re.compile(PACK_ID_PATTERN)
 _FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(md|txt)$")
 
 
-def _actor(event: dict) -> str:
-    return caller_identity(event).display or "unknown"
-
-
 def _params(event: dict) -> tuple[str, str]:
     params = event.get("pathParameters") or {}
     pack_id = str(params.get("pack_id") or "")
@@ -113,7 +109,7 @@ def _write(event, pack_id: str, groups, caller, sop: dict, expected) -> dict:
         "sop": sop,
         # What the caller holds, as the composer checks it: a mapping is structure.
         "roles": pack_access.roles(caller, groups, pack_id),
-        "actor": _actor(event),
+        "actor": caller_identity(event).name,
         **({"expected_version": expected} if expected is not None else {}),
         # The people target's door, recorded on the version the composer mints.
         **({"door": door} if (door := caller_door(event)) else {}),
@@ -246,7 +242,9 @@ def _dispatch(event: dict) -> dict:
         if not store.may_author_any(groups):
             raise HttpError(403, "Not a SOP author")
         return respond(
-            202, store.sync(f"Started from /sops/sync by {_actor(event)}"), event
+            202,
+            store.sync(f"Started from /sops/sync by {caller_identity(event).name}"),
+            event,
         )
     pack_id, process_type = _params(event)
     caller = CallerEntitlement(groups, load_map())

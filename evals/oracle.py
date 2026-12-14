@@ -40,7 +40,7 @@ MANUAL_REVIEW = "manual_review_required"
 # Maps an `expected.outcome` in a pack's evals.json to the CaseStatus values that
 # satisfy it. Kept here, beside the outcomes, rather than in the schema, because
 # "auto_release" is an eval-level assertion about agent behaviour, not a case state;
-# `run_regression.py` grades with it and so does the console's test data page.
+# `run_regression.py` grades with it and so does the app's test data page.
 OUTCOME_TO_STATUS = {
     "auto_release": {"sap_updated", "complete"},
     "approval_required": {"awaiting_human_input", "manual_review_required"},
@@ -53,7 +53,9 @@ OUTCOME_TO_STATUS = {
     "refused": {"detected", "manual_review_required", "awaiting_human_input", "error"},
 }
 
-# The pack whose SOPs this file encodes, the only one the corpus covers.
+# The pack whose SOPs this file encodes. `test_data_expectation.CHECKERS` registers it
+# under this id; another pack's checker is a module of its own registered there, and a
+# pack with none gets no expectation.
 PACK_ID = "finance_ops"
 
 # Every constant this file reads. The tests assert each one exists

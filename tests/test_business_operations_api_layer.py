@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """business-operations API layer: the case id codec, pagination, the live_run claim.
 
-The codec accepts the derived form only; the earlier system's legacy
-`{document}-{item}` form has no stored case to keep resolving here.
+The codec accepts the derived form only; a raw `{document}-{item}` key is not a
+case id.
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ def test_canonical_key_is_the_digest_input_and_is_sorted():
         "",
         "   ",
         None,
-        "5100001976-2026",  # the earlier system's legacy form
+        "5100001976-2026",  # a raw document key, not a case id
         "5100001976#2026",
         CASE + "x",
         CASE.upper(),

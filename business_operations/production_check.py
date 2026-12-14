@@ -198,18 +198,19 @@ def config_rows(raw: dict) -> list[Row]:
     else:
         rows.append(Row(PASS, "identity.self_sign_up", "off"))
 
-    if uc.api.sample_ticketing:
+    if uc.notification_channel == "log":
         rows.append(
             Row(
-                FAIL,
-                "api.sample_ticketing",
-                "on: approvals and notifications go to the sample ticket table, a "
-                "stand-in for an ITSM",
-                "connect ServiceNow or Jira, then api.sample_ticketing: false (days)",
+                WARN,
+                "notification.channel",
+                "log: notifications are logged, not emailed; people see a case only "
+                "when they open it in the app",
+                "optional: verify an SES sender and set notification.ses_sender_email "
+                "(hours)",
             )
         )
     else:
-        rows.append(Row(PASS, "api.sample_ticketing", "off"))
+        rows.append(Row(PASS, "notification.channel", uc.notification_channel))
 
     if uc.test_data.enabled:
         rows.append(

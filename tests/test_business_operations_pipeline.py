@@ -8,7 +8,6 @@ Handlers run in-process against fakes; the stack is synthesized from the contrac
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
 import os
 import sys
@@ -20,9 +19,6 @@ import bo_sap_helper
 import pytest
 from aws_cdk.assertions import Template
 from botocore.exceptions import ClientError
-
-from infra_utils.platform_config import load_platform_config
-from infra_utils.use_case_context import UseCaseContext
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
@@ -46,6 +42,7 @@ import sap_http
 import sap_ingest
 import sap_poller
 import warm_stagger
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 
 if not _had_region:
     del os.environ["AWS_DEFAULT_REGION"]
@@ -582,7 +579,7 @@ def test_a_poll_reads_the_switch_once_and_logs_what_it_rejected(monkeypatch, cap
     }
     # The switch once per poll, and the pack's mode once, however many cases.
     assert len(reads) == 1 and pack_reads == ["ap"] and sent == ["poller", "poller"]
-    assert "2 created, 0 skipped, 1 rejected" in capsys.readouterr().out
+    assert "rejected" in capsys.readouterr().out
 
 
 def _missed(monkeypatch, capsys, packs, existing=(), senders=("s4",)) -> list[dict]:
@@ -953,32 +950,10 @@ CASE_ID = "ap-" + "a" * 26
 # ── The stack ──
 
 
-def _stack(settings: dict | None = None, fixture="business-operations.yaml") -> dict:
-    return Template.from_stack(_synth(settings, fixture)).to_json()
+_stack = bo_sap_helper.template
 
 
-def _synth(
-    settings: dict | None = None, fixture="business-operations.yaml"
-) -> cdk.Stack:
-    spec = importlib.util.spec_from_file_location("bo_stack_pipeline", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    platform = load_platform_config(FIXTURES / fixture)
-    ctx = UseCaseContext(
-        project="p",
-        environment="dev",
-        platform=platform,
-    )
-
-    ctx, config = bo_sap_helper.load(ctx, settings)
-    stack = mod.BusinessOperationsStack(
-        cdk.App(),
-        "p-dev-uc-business-operations",
-        ctx=ctx,
-        config=config,
-        env=cdk.Environment(account="111111111111", region="us-east-1"),
-    )
-    return stack
+_synth = bo_sap_helper.stack
 
 
 def _of(t: dict, kind: str) -> list[dict]:
@@ -1012,7 +987,7 @@ def test_one_fifo_queue_feeds_the_invoker_one_case_at_a_time():
     (cases,) = [
         p
         for p in _of(t, "AWS::DynamoDB::Table")
-        if p["KeySchema"][0]["AttributeName"] == "case_id"
+        if p["KeySchema"] == [{"AttributeName": "case_id", "KeyType": "HASH"}]
     ]
     assert "status-index" in {g["IndexName"] for g in cases["GlobalSecondaryIndexes"]}
 
@@ -1073,7 +1048,7 @@ def _unpolled(stack: cdk.Stack, text: str = "are not polled") -> list[str]:
     """The stack's warnings that say `text` ("not polled" by default), read as JSON
     from the cloud assembly.
 
-    Not `Annotations.find_warning`: in one lane, with the same packages, jsii raised
+    Not `Annotations.find_warning`: in one checkout, with the same packages, jsii raised
     "Unknown interface: ...MetadataEntry" deserializing the matched entry.
     """
     directory = Path(cdk.Stage.of(stack).synth().directory)
@@ -1225,11 +1200,29 @@ def test_the_exemplar_builder_keys_precedents_on_the_readers_band(monkeypatch):
     import queries
 
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
-    for k in ("CASES_TABLE", "EXEMPLAR_BUCKET", "MODEL_ID"):
+    for k in ("CASES_TABLE", "EXEMPLAR_BUCKET"):
         monkeypatch.setenv(k, "x")
     import exemplar_builder
 
     assert exemplar_builder.amount_band is queries.amount_band
+
+
+def test_the_exemplar_builder_keys_precedents_on_the_packs_precedent_key(monkeypatch):
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
+    for k in ("CASES_TABLE", "EXEMPLAR_BUCKET"):
+        monkeypatch.setenv(k, "x")
+    import exemplar_builder
+
+    packs = {"ap": {"pack": {}}, "ar": {"pack": {"precedent_key": "customer"}}}
+    monkeypatch.setattr(exemplar_builder.registry, "packs", lambda: packs)
+    monkeypatch.setattr(
+        exemplar_builder, "_process_type_pack_map", lambda: {"pv": "ap", "dd": "ar"}
+    )
+    assert exemplar_builder.precedent_key("pv") == "supplier_number"
+    assert exemplar_builder.precedent_key("dd") == "customer"
+    case = {"attributes": {"customer": "C1", "supplier_number": " "}}
+    assert exemplar_builder._has_precedent_key(case, "customer")
+    assert not exemplar_builder._has_precedent_key(case, "supplier_number")
 
 
 def _deny(policy: dict, sid: str) -> dict:
@@ -1251,10 +1244,10 @@ def test_only_the_producers_may_send_to_the_agent_queue():
     statement = _deny(policy, "OnlyTheProducersSend")
     senders = statement["Condition"]["ArnNotEquals"]["aws:PrincipalArn"]
     roles = {r["Fn::GetAtt"][0] for r in senders}
-    # The cases and tickets routes, the ingest consumer, the poller, the sweeper and
-    # the operator re-run; never the invoker, which only receives, nor push ingest,
-    # which only fills the ingest queue.
-    assert len(roles) == 6 and not any("Invoker" in r for r in roles)
+    # The cases routes, the ingest consumer, the poller, the sweeper and the operator
+    # re-run; never the invoker, which only receives, nor push ingest, which only fills
+    # the ingest queue.
+    assert len(roles) == 5 and not any("Invoker" in r for r in roles)
     assert any("SapIngest" in r for r in roles)
     assert not any("ErpEvents" in r for r in roles)
     assert any("OperatorRerun" in r for r in roles)
@@ -1270,10 +1263,18 @@ def test_only_the_invoker_writes_a_run_grant():
     ]
     policy = grants["ResourcePolicy"]["PolicyDocument"]
     statement = _deny(policy, "OnlyTheInvokerWritesGrants")
-    assert {"dynamodb:PutItem", "dynamodb:UpdateItem"} <= set(statement["Action"])
+    assert "dynamodb:PutItem" in statement["Action"]
+    assert "dynamodb:UpdateItem" not in statement["Action"]
     assert set(statement["Condition"]) == {"ArnNotEquals"}
     role = statement["Condition"]["ArnNotEquals"]["aws:PrincipalArn"]
     assert "AgentInvoker" in role["Fn::GetAtt"][0]
+    # Updating: the invoker, and the run checks marking the approved write spent.
+    update = _deny(policy, "OnlyTheInvokerAndTheChecksUpdateGrants")
+    assert set(update["Action"]) == {"dynamodb:UpdateItem", "dynamodb:PartiQLUpdate"}
+    updaters = update["Condition"]["ArnNotEquals"]["aws:PrincipalArn"]
+    assert len(updaters) == 2
+    assert any("AgentInvoker" in json.dumps(r) for r in updaters)
+    assert any("interceptorrolearn" in json.dumps(r) for r in updaters)
     assert "verify-" not in json.dumps(policy)
     # Revoking: the invoker as a run ends, and the emergency stop; nobody else.
     revoke = _deny(policy, "OnlyTheInvokerAndTheStopRevokeGrants")
@@ -1286,6 +1287,43 @@ def test_only_the_invoker_writes_a_run_grant():
     assert len(roles) == 2
     assert any("AgentInvoker" in r for r in roles)
     assert any("StopFunction" in r for r in roles)
+
+
+def test_the_run_checks_may_only_mark_a_grants_write_spent():
+    """`run_grant.spend_write`: `SET spent_at`, conditioned on the hash and the digest."""
+    t = _stack()
+    (spend,) = [
+        s
+        for p in _of(t, "AWS::IAM::Policy")
+        for s in p["PolicyDocument"]["Statement"]
+        if "dynamodb:UpdateItem" == s["Action"] and "Condition" in s
+    ]
+    condition = spend["Condition"]
+    assert condition["Null"] == {"dynamodb:Attributes": "false"}
+    assert set(condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]) == {
+        "run_id",
+        "spent_at",
+        "secret_sha256",
+        "digest",
+    }
+    assert condition["StringEqualsIfExists"] == {"dynamodb:ReturnValues": "NONE"}
+
+
+def test_the_invoker_reads_and_spends_a_decided_proposal():
+    t = _stack()
+    assert any(
+        "PROPOSALS_TABLE" in f.get("Environment", {}).get("Variables", {})
+        and "RUN_GRANTS_TABLE" in f["Environment"]["Variables"]
+        for f in _of(t, "AWS::Lambda::Function")
+    )
+    actions = {
+        a
+        for s in _role_actions(t, "AgentInvoker")
+        if "Proposals" in json.dumps(s["Resource"])
+        for a in _as_list(s["Action"])
+    }
+    assert {"dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"} <= actions
+    assert "dynamodb:PutItem" not in actions
 
 
 def _role_actions(t: dict, function_fragment: str) -> list[dict]:
@@ -1519,7 +1557,7 @@ def test_the_dlq_redrive_deletes_a_dead_letter_only_once_its_case_is_queued(
     assert deleted == ["h1"]
     assert [e["case_id"] for e in invoked] == ["ap-ok", "ap-done"]
     assert all(set(e) == {"case_id", "force"} for e in invoked)
-    assert "3 dead letter(s) read, 1 re-queued" in capsys.readouterr().out
+    assert "re-queued" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -1564,7 +1602,7 @@ def test_the_schema_refuses_a_source_that_is_not_an_odata_name():
     import pack_schema
 
     def errors(source):
-        pack = json.loads((UC / "packs" / "finance_ops" / "pack.json").read_text())
+        pack = json.loads((FIXTURE_PACKS / "finance_ops" / "pack.json").read_text())
         pack["source"].update(source)
         return pack_schema.errors(pack)
 

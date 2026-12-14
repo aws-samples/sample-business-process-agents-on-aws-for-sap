@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """business-operations runtime data contracts: `types/*.schema.json` and what copies them.
 
-The console's TypeScript twins are generated, so they are checked by regenerating.
+The app's TypeScript twins are generated, so they are checked by regenerating.
 The Python readers each keep a hand copy of the few values they enforce (no Python
 twin is generated, and no Lambda bundles pydantic), so each copy is pinned here to
 the schema it came from. A schema edit that leaves a copy behind fails this file.
@@ -31,7 +31,7 @@ def _schema(name: str) -> dict:
     return json.loads((UC / "types" / f"{name}.schema.json").read_text())
 
 
-CASES, TICKETS, SAP_EVENTS = _schema("cases"), _schema("tickets"), _schema("sap-events")
+CASES, SAP_EVENTS = _schema("cases"), _schema("sap-events")
 
 
 def _const(relpath: str, name: str):
@@ -69,39 +69,6 @@ def test_generator_refuses_a_keyword_it_does_not_understand(tmp_path, monkeypatc
     monkeypatch.setattr(data_contracts, "SCHEMAS", tmp_path)
     with pytest.raises(ValueError, match="anyOf"):
         data_contracts.render("t.schema.json")
-
-
-def test_ticket_routes_check_the_schema_enums():
-    defs = TICKETS["definitions"]
-    tickets, record = "api/tickets/index.py", "api/layer/python/ticket_record.py"
-    assert _const(tickets, "VALID_STATUSES") == set(defs["TicketStatus"]["enum"])
-    assert _const(record, "VALID_PRIORITIES") == set(defs["TicketPriority"]["enum"])
-    assert _const(record, "VALID_RESPONSE_TYPES") == set(
-        TICKETS["properties"]["response_type"]["enum"]
-    )
-
-
-def test_every_ticket_writer_builds_the_schema_shape():
-    import ticket_record
-
-    ticket = ticket_record.new_ticket(" t ", created_by="agent", case_id="nope")
-    assert set(TICKETS["required"]) <= set(ticket) <= set(TICKETS["properties"])
-    assert ticket["title"] == "t" and ticket["case_id"] == ""
-    assert ticket["priority"] == "medium" and ticket["response_type"] == "approval"
-    assert ticket_record.new_ticket("t", created_by="a", priority=["x"])[
-        "priority"
-    ] == ("medium")
-    for bad in ({"title": ""}, {"title": "t", "response_type": "vote"}):
-        with pytest.raises(ValueError):
-            ticket_record.new_ticket(bad.pop("title"), created_by="a", **bad)
-    # No writer builds its own: each one calls new_ticket.
-    for path in (
-        "api/tickets/index.py",
-        "tickets_tool/handler.py",
-        "notification/handler.py",
-    ):
-        source = (UC / path).read_text()
-        assert "new_ticket(" in source and '"TKT-' not in source, path
 
 
 def test_push_envelope_check_matches_the_contract():

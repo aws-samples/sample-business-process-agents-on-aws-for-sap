@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The use case's business dashboard.
 
-The console links it from the rail for admins,
+The app links it from the rail for admins,
 together with AgentCore's own agent observability; the in-app Observability and
 Analytics pages and their `/observability/*` routes were cut in favour of both.
 
@@ -33,7 +33,7 @@ def create(
     dlq: sqs.IQueue,
 ) -> None:
     url = _dashboard(stack, namespace, watched, queue, dlq)
-    # Read by the runtime stack, which writes the console's aws-exports.json.
+    # Read by the runtime stack, which writes the app's aws-exports.json.
     ssm.StringParameter(
         stack,
         "Out-dashboard-url",

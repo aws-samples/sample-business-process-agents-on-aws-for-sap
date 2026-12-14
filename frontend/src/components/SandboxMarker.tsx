@@ -3,8 +3,8 @@
 
 import { FlaskConical } from "lucide-react"
 import { toast } from "sonner"
-import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Button } from "@sap-kit/app/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sap-kit/app/ui/tooltip"
 import { usePreference } from "@/hooks/usePreference"
 import { useDeploymentSettings } from "@/hooks/usePack"
 import { isNonProduction, type UseCasePack } from "@/lib/registry"

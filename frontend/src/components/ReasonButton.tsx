@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ComponentProps } from "react"
-import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Button } from "@sap-kit/app/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sap-kit/app/ui/tooltip"
 
 /**
  * A button that may be unavailable to this person, and then says why. Disabled with a reason

@@ -16,10 +16,9 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import bo_sap_helper
 import pytest
 from botocore.exceptions import ClientError
-
-from infra_utils.use_case_context import UseCaseContext
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
@@ -341,39 +340,7 @@ SUBSCRIBED = {
 PUSH = {"api": {"erp_events_endpoint": True}}
 
 
-def _stack(settings: dict) -> dict:
-    import importlib.util
-
-    import aws_cdk as cdk
-    import bo_sap_helper
-    from aws_cdk.assertions import Template
-
-    from infra_utils.platform_config import load_platform_config
-
-    spec = importlib.util.spec_from_file_location("bo_stack_ingest", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    ctx = UseCaseContext(
-        project="p",
-        environment="dev",
-        platform=load_platform_config(
-            REPO
-            / "use-cases"
-            / "business-operations"
-            / "fixtures"
-            / "contract"
-            / "business-operations.yaml"
-        ),
-    )
-    ctx, config = bo_sap_helper.load(ctx, settings)
-    stack = mod.BusinessOperationsStack(
-        cdk.App(),
-        "p-dev-uc-business-operations",
-        ctx=ctx,
-        config=config,
-        env=cdk.Environment(account="111111111111", region="us-east-1"),
-    )
-    return Template.from_stack(stack).to_json()
+_stack = bo_sap_helper.template
 
 
 def _resources(t: dict, kind: str) -> dict[str, dict]:
@@ -561,8 +528,9 @@ def test_no_subscription_and_no_push_route_means_no_ingest_queue():
     assert "INGEST_SYSTEMS" not in poller["Environment"]["Variables"]
 
 
-def test_ingest_senders_moved_to_the_sap_layer():
-    with pytest.raises(ValueError, match=r"layers\.sap\.systems\.<system>\.senders"):
+def test_ingest_senders_are_not_a_use_case_setting():
+    # A system's senders are the SAP layer's (layers.sap.systems.<system>.senders).
+    with pytest.raises(ValueError, match="senders"):
         _stack({**SAP, "pipeline": {"ingest": {"senders": {"s4": [SAP_HOST_ROLE]}}}})
 
 
@@ -734,15 +702,15 @@ def test_verify_checks_the_rule_the_queue_policy_and_the_dlq(verify):
 @pytest.mark.parametrize(
     "clients, why",
     [
-        (_Clients(policy=_policy({"AWS": "arn:aws:iam::1:role/x"})), "policy is open"),
-        (_Clients(policy=_policy(exempt={"aws:SourceArn": RULE_ARN})), "deny exempts"),
+        (_Clients(policy=_policy({"AWS": "arn:aws:iam::1:role/x"})), "open"),
+        (_Clients(policy=_policy(exempt={"aws:SourceArn": RULE_ARN})), "exempts"),
         (
             _Clients(policy={"Statement": _policy()["Statement"][:2]}),
-            "no deny for every other sender",
+            "sender",
         ),
-        (_Clients(dlq_target=None), "not the ingest queue with its dead-letter"),
-        (_Clients(dead="2"), "2 ingest message(s) dead-lettered"),
-        (_Clients(failures=["verify"]), "a nudge for ap document 0 answered"),
+        (_Clients(dlq_target=None), "not the ingest queue"),
+        (_Clients(dead="2"), "dead-lettered"),
+        (_Clients(failures=["verify"]), "nudge"),
     ],
 )
 def test_verify_fails_on_an_open_queue_a_rule_without_dlq_or_dead_letters(

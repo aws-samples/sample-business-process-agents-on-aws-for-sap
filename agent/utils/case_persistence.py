@@ -10,8 +10,9 @@ with each other:
 * ``_save_trace_to_ddb`` appends the finished trace — and, in the same statement,
   REMOVEs that snapshot. It is the only thing that removes it.
 * ``_flag_case_for_review`` parks a case a human has to look at.
+* ``record_sap_write`` marks, before each SAP write, that this run started one.
 
-All three resolve the table through ``_cases_table``, so "is this case writable?"
+All of them resolve the table through ``_cases_table``, so "is this case writable?"
 is answered once rather than three times.
 """
 
@@ -108,13 +109,16 @@ def identified_exception_type(pack_id: str, process_types: list[str]) -> str | N
     return found
 
 
-def trace_append_expression(identified: bool) -> str:
+def trace_append_expression(identified: bool, initiated: bool = False) -> str:
     """The UpdateExpression that appends a run's trace, with the case's exception type
-    when the run `identified` one.
+    when the run `identified` one, and its initiator added to `run_initiators` when the
+    run was `initiated` by a known subject.
 
     One statement for all of it: the trace, the cost counters, the exception type it
     evidences and the REMOVE of the live copy, so live to stored is one atomic swap with
-    no window where a reader sees both copies, or neither.
+    no window where a reader sees both copies, or neither. `run_initiators` is a string
+    set beside the traces, so an initiator outlives the trace cap: the rating route and
+    the exemplar builder read it to keep a run's own people from rating it.
     """
     return (
         "SET agent_traces = list_append(if_not_exists(agent_traces, :empty), :trace)"
@@ -124,7 +128,8 @@ def trace_append_expression(identified: bool) -> str:
         " cost_summary.total_output_tokens :out,"
         " cost_summary.total_cache_read_tokens :cache,"
         " cost_summary.invocation_count :one"
-        " REMOVE live_run"
+        + (", run_initiators :initiator" if initiated else "")
+        + " REMOVE live_run"
     )
 
 
@@ -229,6 +234,8 @@ def _save_trace_to_ddb(
         trace["estimated_cost_usd"] = Decimal(
             str(round(metrics.get("estimated_cost_usd", 0), 6))
         )
+        if metrics.get("cost_unpriced"):
+            trace["cost_unpriced"] = True
         if metrics.get("verifier_calls"):
             # Its own list, not folded into the tokens above: the benchmark prices those
             # at the agent's model, and the verifier's are priced at its own.
@@ -269,9 +276,11 @@ def _save_trace_to_ddb(
         # list, which is the only way to trim: list_append has no drop-oldest form.
         # The exception type lands with the trace that evidences it.
         identified = {":exception_type": exception_type} if exception_type else {}
+        initiator = str((audit_context or {}).get("initiator") or "")
+        initiated = {":initiator": {initiator}} if initiator else {}
         response = table.update_item(
             Key=case_key,
-            UpdateExpression=trace_append_expression(bool(identified)),
+            UpdateExpression=trace_append_expression(bool(identified), bool(initiated)),
             ExpressionAttributeValues={
                 ":empty": [],
                 ":trace": [trace],
@@ -281,6 +290,7 @@ def _save_trace_to_ddb(
                 ":cache": cache_delta,
                 ":one": 1,
                 **identified,
+                **initiated,
             },
             ConditionExpression="attribute_exists(case_id)",
             ReturnValues="UPDATED_NEW",
@@ -307,6 +317,43 @@ def _save_trace_to_ddb(
             )
     except Exception as e:  # noqa: BLE001
         print(f"[TRACE] Failed to save for {case_id}: {e}")
+
+
+#: The case attribute a run's SAP write leaves. The invoker parks a redelivered case that
+#: carries it (`invoker/index.py` `_write_started`) and removes it when a run starts.
+SAP_WRITE_ATTRIBUTE = "sap_write_started"
+
+
+def record_sap_write(case_id: str, run_id: str, tool: str) -> bool:
+    """Mark the case before a SAP write: True when recorded, or when there is no case.
+
+    Before the call, not after it, so a run killed between SAP's answer and the record
+    still leaves one. A False is the caller's cue not to write.
+    """
+    from datetime import datetime
+
+    try:
+        resolved = _cases_table(case_id)
+        if resolved is None:
+            return True
+        table, case_key = resolved
+        table.update_item(
+            Key=case_key,
+            UpdateExpression="SET #w = :w",
+            ExpressionAttributeNames={"#w": SAP_WRITE_ATTRIBUTE},
+            ExpressionAttributeValues={
+                ":w": {
+                    "run_id": run_id,
+                    "tool": tool,
+                    "at": datetime.now(UTC).isoformat(),
+                }
+            },
+            ConditionExpression="attribute_exists(case_id)",
+        )
+        return True
+    except Exception as e:  # noqa: BLE001 - the caller refuses the write
+        print(f"[CASE] Could not record a SAP write on {case_id}: {e}")
+        return False
 
 
 def _flag_case_for_review(case_id: str, reason: str):

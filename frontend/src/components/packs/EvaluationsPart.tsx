@@ -12,12 +12,12 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { buttonVariants } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+} from "@sap-kit/app/ui/table"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sap-kit/app/ui/card"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { buttonVariants } from "@sap-kit/app/ui/button"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
 import { ReasonButton } from "@/components/ReasonButton"
 import { Fact, Facts, PartHeader } from "@/components/packs/PartHeader"
 import { usePackEvaluations } from "@/hooks/usePack"
@@ -85,7 +85,7 @@ export function EvaluationsPart({ pack, caseId }: { pack: UseCasePack; caseId: s
           <CardTitle>Last run</CardTitle>
           <CardDescription>
             {run
-              ? `${run.passed} of ${run.total} passed · Pack v${run.pack_version} · ${timeAgo(run.recorded_at)} · ${run.cost_usd.toFixed(2)} USD`
+              ? `${run.passed} of ${run.total} passed · Pack v${run.pack_version} · ${timeAgo(run.recorded_at)} · ${(run.cost_usd ?? 0).toFixed(2)} USD`
               : "No run has been published for this pack yet."}
           </CardDescription>
         </CardHeader>
@@ -269,17 +269,17 @@ function ExampleCaseDetail({
           ) : (
             <Facts>
               <Fact label="Case ended">{result.status ? humanise(result.status) : "–"}</Fact>
-              {result.failures.map((f, i) => (
+              {(result.failures ?? []).map((f, i) => (
                 <Fact key={i} label="Failed">
                   {f}
                 </Fact>
               ))}
-              {result.warnings.map((w, i) => (
+              {(result.warnings ?? []).map((w, i) => (
                 <Fact key={i} label="Warning">
                   {w}
                 </Fact>
               ))}
-              {result.failures.length === 0 && <Fact label="Checks">All passed</Fact>}
+              {!result.failures?.length && <Fact label="Checks">All passed</Fact>}
             </Facts>
           )}
         </CardContent>

@@ -22,7 +22,7 @@ describe("describeTransport", () => {
   })
 
   it("renders an unregistered transport as its own humanised id", () => {
-    // A shape a future lane could add, deliberately not registered. Until its row lands
+    // A shape a future transport could add, deliberately not registered. Until its row lands
     // it must read as itself — the old CaseTimeline fallback said "Agent", which claimed
     // the agent had started its own run. Pick an example nothing writes.
     expect(describeTransport("webhook-teams")).toEqual({

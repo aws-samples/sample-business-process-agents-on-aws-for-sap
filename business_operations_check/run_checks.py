@@ -4,8 +4,9 @@
 
 `__init__.py` does every read and hands them in through `Lookups`, so this module
 has no AWS dependency and every branch is a unit test. The platform interceptor
-runs it only for this use case's targets (`business-operations-*`) and the SAP
-layer's (`sap-*`), before Cedar, so a call Cedar would deny still reaches here:
+runs it only for this use case's targets (`business-operations-*`), the SAP
+layer's (`sap-*`) and, while `knowledge.enterprise_documents` names a base, the
+knowledge layer's (`kb-*`), before Cedar, so a call Cedar would deny still reaches here:
 every check that needs no read comes first, and the grant, the case and the registry are read only when the
 call gets that far.
 
@@ -21,38 +22,47 @@ decides, for the calls it gates:
   secret (`x-business-operations-run-grant`), which only the invoker and the agent
   hold. The run id alone is not enough: the browser holds it, and under the direct
   Entra mode with on-behalf-of SAP its token is the run's own caller key.
-- `demo_get_ticket` reads a ticket by id, so it needs a grant like a case tool, for a
-  person's token and an app's alike.
 - A rehearsal's grant (`rehearsal`) and an ask turn's (`ask`) refuse every tool that
-  leaves a mark: a SAP write, a case update, a ticket and a notification.
+  leaves a mark: a SAP write, a case update and a notification.
 - A SAP write must name the run's own case's document: the case's pack declares
   which write parameters must equal which `key` fields of the case
-  (`case_document_check`), and a pack that declares none has every write refused.
-- It then passes the amount gate. An approval lifts that gate for the one write the
-  human approved (`approved_write` on the grant), not for the run.
-- A pack that declares `write_amount_field` also has the amount the write itself carries
-  held to the case's amount and to the limit: a create or update must carry it, and a
-  function import (Release, Cancel: the key of a posted document) is held to it only
-  when it names the field.
+  (`case_document_check`), and a pack that declares none has every write refused. As a
+  map it covers every write; as a list of rules, each covers the writes on one service
+  (and, when it names them, its entity sets or functions), and a write no rule covers is
+  refused.
+- It then passes the amount gate. People's approval lifts that gate for the one write
+  they approved, once: the grant's `digest` and `target` (`proposal.py`), which the
+  invoker mints when it resumes the paused call, and which the check marks spent as it
+  lets the write through. How many people approve is decided on the proposal.
+- A pack that declares `write_amount_field`, or a rule's `amount_field`, also has the
+  amount the write itself carries held to the case's amount and to the limit: a create or
+  update must carry it, and a function import (Release, Cancel: the key of a posted
+  document) is held to it only when it names the field.
 - A SAP read by the agent's own client (the apps `agent_callers` names) needs a live run
   grant too. A grant that names packs reads, and writes, only those packs' `sap_system`;
   a grant with none (a discovery run) reads any system this use case claims. Every other
   caller's reads pass untouched, as before.
-- A case, ticket, process-type or pack tool must stay inside the grant's packs.
+- A knowledge-layer read (`kb-*`) by the agent's own client needs a live run grant, in
+  every pack and in a rehearsal or an ask turn too: it reads and writes nothing else. Every
+  other caller is another use case's, or the operator's, and passes untouched; the
+  knowledge layer's own check holds each caller to its claim.
+- A case, process-type or pack tool must stay inside the grant's packs.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
-from . import run_grant
+from . import proposal, run_grant
+from .allowed import ALLOWED
 
 LIMIT_SYMBOL = "AUTO_WRITE_LIMIT_USD"
-#: Above this an approved write needs two different approvers on its grant.
-DUAL_LIMIT_SYMBOL = "DUAL_APPROVAL_LIMIT_USD"
+#: A pack's `limit_currency` when it declares none. The `_USD` limits are in the
+#: pack's currency, whatever their names say.
 LIMIT_CURRENCY = "USD"
 
 SAP_TARGET_PREFIX = "sap-"
@@ -60,16 +70,13 @@ SAP_TARGET_PREFIX = "sap-"
 # so a write in between meets the run grant and the amount gate.
 LEGACY_SAP_TARGET_PREFIX = "business-operations-sap-"
 _SAP = (SAP_TARGET_PREFIX, LEGACY_SAP_TARGET_PREFIX)
+#: The knowledge layer's targets (knowledge_layer/names.py).
+KNOWLEDGE_TARGET_PREFIX = "kb-"
 #: This use case's own targets. Any other target, beside the SAP layer's, is another
 #: use case's, so its call passes without a read.
 TARGET_PREFIX = "business-operations-"
 SAP_WRITE_TOOLS = frozenset({"odata_create", "odata_update", "odata_function_import"})
-# demo_create_ticket records its ticket on the case it names, so it is a case tool.
-CASE_ARG_TOOLS = frozenset(
-    {"get_case_state", "update_case_state", "send_notification", "demo_create_ticket"}
-)
-# demo_get_ticket names a ticket, and the ticket names its case.
-TICKET_ARG_TOOLS = frozenset({"demo_get_ticket"})
+CASE_ARG_TOOLS = frozenset({"get_case_state", "update_case_state", "send_notification"})
 PROCESS_TYPE_ARG_TOOLS = frozenset({"load_sop", "get_precedent"})
 # The SOP knowledge base filters on the pack the call names.
 PACK_ARG_TOOLS = frozenset({"search_sap_sops"})
@@ -77,31 +84,29 @@ PACK_ARG_TOOLS = frozenset({"search_sap_sops"})
 #: refuse them.
 READ_ONLY_DENIED_TOOLS = SAP_WRITE_TOOLS | {
     "update_case_state",
-    "demo_create_ticket",
     "send_notification",
 }
 #: Where a SAP write's arguments name fields, by tool: the function's parameters, the
 #: record's key, and the body.
 _VALUE_ARGS = ("parameters", "identifier_fields", "payload")
 
+STOPPED = "the emergency stop stands, so no SAP write goes through"
+SPENT = "the approved write went through already; a run makes it once"
 NO_RUN = "this call belongs to no run the server started, so it cannot be authorized"
 REHEARSAL = (
-    "this run is a rehearsal, so it may not write to SAP, change a case, open a ticket "
-    "or send a notification"
+    "this run is a rehearsal, so it may not write to SAP, change a case or send a "
+    "notification"
 )
 #: Worded for the model's next turn: it answers, and says where the person acts.
 ASKING = (
-    "this run answers a question, so it may not write to SAP, change a case, open a "
-    "ticket or send a notification. Say what you would do, and that the person does it "
+    "this run answers a question, so it may not write to SAP, change a case or send a "
+    "notification. Say what you would do, and that the person does it "
     "with Process on the case, or with the case's decision when a change waits for one"
 )
-# What the model does next, so a refused write ends in a question to a person.
-_ASK_FOR_APPROVAL = (
-    'Raise an approval request for this write: a ticket with response_type "approval" '
-    "and the proposed_write, not a notification and not a free-text ticket. Then set "
-    "the case to awaiting_human_input and stop; an approved decision is what lets this "
-    "write through on the resumed run"
-)
+#: What the model does next when a write needs people. The agent recognises this sentence in a
+#: refusal and pauses the same call for their approval (agent/utils/approval_gate.py).
+APPROVAL_NEEDED = "This write needs a person's approval: make the same call again and it waits for one"
+_ASK_FOR_APPROVAL = APPROVAL_NEEDED
 _ASK_FOR_CASE = "Ask the operator which case this write belongs to"
 
 
@@ -111,17 +116,18 @@ class Grant:
     client_id: str
     case_id: str | None
     packs: frozenset[str] | None
-    approved: bool
     expires_at: int
-    #: The write a human approved: {op, service, entity, fields: {name: value}}.
-    approved_write: dict | None = None
     rehearsal: bool = False
     #: A conversation turn (`POST /runs` with no `intent: process`): reads only.
     ask: bool = False
     #: SHA-256 (hex) of the secret the invoker gave the run; empty matches nothing.
     secret_sha256: str = ""
-    #: Who approved `approved_write`, distinct people.
-    approvers: frozenset[str] = frozenset()
+    #: The digest of the one write people approved (`proposal.py`); empty admits none.
+    digest: str = ""
+    #: The SAP target that write goes to.
+    target: str = ""
+    #: The approved write went through already (`run_grant.spend_write`).
+    spent: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,34 +153,32 @@ class Lookups:
     #: The case, or None when it cannot be read.
     case: Callable[[str], Case | None]
     case_pack: Callable[[str], str | None]
-    #: The ticket's case id; None when the ticket is missing or names no case.
-    ticket_case: Callable[[str], str | None]
     process_type_pack: Callable[[str], str | None]
-    #: The pack's `case_document_check`, `{write parameter: case key field}`; None when it
-    #: declares none; raises ValueError when it is unreadable.
-    case_document_check: Callable[[str], dict | None]
-    #: The pack's dual-approval limit with overrides applied; None when it declares none;
-    #: raises ValueError when a declared limit is unreadable.
-    dual_limit: Callable[[str], Decimal | None] = lambda pack: None
+    #: The pack's `case_document_check`: `{write parameter: case key field}` for every
+    #: write, or a list of rules, each `{service, entities?, params, amount_field?}`; None
+    #: when it declares none; raises ValueError when it is unreadable.
+    case_document_check: Callable[[str], dict | list | None]
     #: The write field that holds the amount the call posts, from the pack's
     #: `write_amount_field`; None when it declares none; raises ValueError when unreadable.
     amount_field: Callable[[str], str | None] = lambda pack: None
     #: The pack's `sap_system`; None when it names none (the only system, then); raises
     #: ValueError when the pack is unknown or unreadable.
     pack_system: Callable[[str], str | None] = lambda pack: None
+    #: The currency the pack's limits are in, its `limit_currency`.
+    limit_currency: Callable[[str], str] = lambda pack: LIMIT_CURRENCY
+    #: Whether the emergency stop stands; True when it cannot be read. The check's
+    #: `_LOOKUPS` reads it; the default serves tests that build their own lookups.
+    stopped: Callable[[], bool] = lambda: False
+    #: Mark the grant's approved write made (`run_grant.spend_write`): False when it was made
+    #: already or the grant changed; raises when the table cannot be written. The default
+    #: spends nothing, so a test's approved write is refused unless it says otherwise.
+    spend: Callable[[Grant], bool] = lambda grant: False
 
 
 def split(tool: str) -> tuple[str, str]:
     """`<target>___<tool>` to (target, tool)."""
     target, _, name = tool.partition("___")
     return (target, name) if name else ("", target)
-
-
-_OP_BY_TOOL = {
-    "odata_update": "update",
-    "odata_create": "create",
-    "odata_function_import": "function_import",
-}
 
 
 def _value(v: object) -> str:
@@ -194,26 +198,26 @@ def _fields(raw: object) -> dict | None:
     return raw if isinstance(raw, dict) else None
 
 
-def is_approved_write(approved: dict | None, name: str, arguments: object) -> bool:
-    """Is this call the write the human approved, field for field?
+def is_approved_write(grant: Grant, target: str, name: str, arguments: object) -> bool:
+    """Is this call the one write people approved for this run, not yet made?
 
-    Every scalar field the call sends must be one the human saw with the same value,
-    and the reverse. A nested value (a `to_Item` envelope) is something no approval
-    card renders, so a call carrying one is never the approved write.
+    Its digest (`proposal.py`, with the record key `allowed.py` names) and its SAP target
+    must be the grant's. A call the kit's proposal cannot describe (a nested value, a value
+    that is not text, parameters sent as a JSON string) is never the approved write, as the
+    agent's ApprovalHook never stores one.
     """
-    if not approved or not isinstance(arguments, dict):
+    if not grant.digest or grant.spent or not isinstance(arguments, dict):
         return False
-    function = name == "odata_function_import"
-    values = _fields(arguments.get("parameters" if function else "payload"))
-    if values is None or any(isinstance(v, (dict, list)) for v in values.values()):
-        return False
-    call = {
-        "op": _OP_BY_TOOL.get(name),
-        "service": arguments.get("service_name"),
-        "entity": arguments.get("function_name" if function else "entity_set"),
-        "fields": {str(k): _value(v) for k, v in values.items()},
-    }
-    return all(call[k] == approved.get(k) for k in call)
+    entity = arguments.get(
+        "function_name" if name == "odata_function_import" else "entity_set"
+    )
+    rule = (ALLOWED.get(arguments.get("service_name")) or {}).get(entity) or {}
+    digest = proposal.call_digest(name, arguments, key_names=rule.get("key"))
+    return (
+        digest is not None
+        and hmac.compare_digest(digest, grant.digest)
+        and hmac.compare_digest(target, grant.target)
+    )
 
 
 def same_document_number(a: object, b: object) -> bool:
@@ -226,8 +230,25 @@ def same_document_number(a: object, b: object) -> bool:
     return plain(a) == plain(b)
 
 
+def _covering_rule(declared: list, name: str, arguments: dict) -> dict | None:
+    """The rule of a list-form `case_document_check` that covers this write, or None.
+
+    A rule covers the writes on its `service` and, when it lists `entities`, only on
+    those entity sets (a create or update) or functions (a function import).
+    """
+    target = arguments.get(
+        "function_name" if name == "odata_function_import" else "entity_set"
+    )
+    for rule in declared:
+        if rule.get("service") == arguments.get("service_name") and (
+            "entities" not in rule or target in rule["entities"]
+        ):
+            return rule
+    return None
+
+
 def _case_document_refusal(
-    grant: Grant, lookups: Lookups, arguments: dict
+    grant: Grant, lookups: Lookups, name: str, arguments: dict
 ) -> str | None:
     """Why this write is not on the run's own case's document, or None.
 
@@ -251,6 +272,22 @@ def _case_document_refusal(
             f"use case '{case.pack}' declares no case_document_check, so no SAP write can be "
             f"tied to case '{grant.case_id}'"
         )
+    if isinstance(document_check, list):
+        rule = _covering_rule(document_check, name, arguments)
+        if rule is None:
+            return (
+                f"no case_document_check rule of '{case.pack}' covers a write to "
+                f"{arguments.get('service_name')} "
+                f"{arguments.get('function_name') or arguments.get('entity_set')}, so it "
+                f"cannot be tied to case '{grant.case_id}'"
+            )
+        document_check = rule.get("params") or {}
+        if not document_check:  # a rule that checks nothing ties the write to nothing
+            return (
+                f"the case_document_check rule of '{case.pack}' for "
+                f"{arguments.get('service_name')} checks no parameter, so the write "
+                f"cannot be tied to case '{grant.case_id}'"
+            )
     fields = [f for f in map(_fields, (arguments.get(a) for a in _VALUE_ARGS)) if f]
     for param, key_field in sorted(document_check.items()):
         expected = case.key.get(key_field)
@@ -272,8 +309,6 @@ def _case_document_refusal(
 def _amount_refusal(
     grant: Grant, lookups: Lookups, name: str, arguments: object
 ) -> str | None:
-    if grant.approved and is_approved_write(grant.approved_write, name, arguments):
-        return _dual_refusal(grant, lookups)
     if refusal := _payload_amount_refusal(grant, lookups, name, arguments):
         return refusal
     if not lookups.any_limit_declared():
@@ -300,12 +335,14 @@ def _amount_refusal(
             f"case '{grant.case_id}' was made from records a sender pushed, so its amount "
             f"cannot lift the approval limit. {_ASK_FOR_APPROVAL}"
         )
-    # An empty currency is doubt like any other: assuming USD would compare a yen
-    # amount against a dollar limit.
-    if currency != LIMIT_CURRENCY:
+    # An empty currency is doubt like any other: assuming the limit's would compare a
+    # yen amount against a dollar limit.
+    unit = lookups.limit_currency(pack)
+    if currency != unit:
         return (
             f"case '{grant.case_id}' is in {currency or 'no stated currency'} and the "
-            f"approval limit is in {LIMIT_CURRENCY}, so the two cannot be compared"
+            f"approval limit is in {unit}, so the two cannot be compared. "
+            f"{_ASK_FOR_APPROVAL}"
         )
     try:
         value = Decimal(amount)
@@ -315,14 +352,14 @@ def _amount_refusal(
     if value is None or not value.is_finite():
         return f"case '{grant.case_id}' carries no readable amount, so it cannot be checked against the approval limit"
     if value > limit:
-        if grant.approved:
+        if grant.digest:
             return (
-                f"case '{grant.case_id}' is {amount} {LIMIT_CURRENCY}, over the {limit} "
-                f"{LIMIT_CURRENCY} limit, and this call is not the write the human approved"
+                f"case '{grant.case_id}' is {amount} {unit}, over the {limit} "
+                f"{unit} limit, and this call is not the write people approved"
             )
         return (
-            f"case '{grant.case_id}' is {amount} {LIMIT_CURRENCY}, over the {limit} "
-            f"{LIMIT_CURRENCY} a human must approve above. {_ASK_FOR_APPROVAL}"
+            f"case '{grant.case_id}' is {amount} {unit}, over the {limit} "
+            f"{unit} a human must approve above. {_ASK_FOR_APPROVAL}"
         )
     return None
 
@@ -342,6 +379,12 @@ def _payload_amount_refusal(
         return f"case '{grant.case_id}' could not be read"
     try:
         field_name = lookups.amount_field(case.pack)
+        if not field_name and isinstance(
+            rules := lookups.case_document_check(case.pack), list
+        ):
+            field_name = (_covering_rule(rules, name, arguments) or {}).get(
+                "amount_field"
+            )
     except ValueError:
         return f"the write_amount_field declared for '{case.pack}' is unreadable"
     if not field_name:
@@ -379,54 +422,17 @@ def _payload_amount_refusal(
                 f"'{grant.case_id}' amount {cap}"
             )
         if limit is not None and value > limit:
-            if case.currency != LIMIT_CURRENCY:
+            unit = lookups.limit_currency(case.pack)
+            if case.currency != unit:
                 return (
                     f"case '{grant.case_id}' is in {case.currency or 'no stated currency'} "
-                    f"and the approval limit is in {LIMIT_CURRENCY}, so the two cannot "
-                    "be compared"
+                    f"and the approval limit is in {unit}, so the two cannot "
+                    f"be compared. {_ASK_FOR_APPROVAL}"
                 )
             return (
-                f"the write's {field_name} {value} is over the {limit} {LIMIT_CURRENCY} "
+                f"the write's {field_name} {value} is over the {limit} {unit} "
                 f"a human must approve above. {_ASK_FOR_APPROVAL}"
             )
-    return None
-
-
-def _dual_refusal(grant: Grant, lookups: Lookups) -> str | None:
-    """Why an approved write still needs a second approver, or None.
-
-    In doubt it does, as `_amount_refusal` refuses in doubt: an unreadable limit, amount
-    or case, a currency the limit is not in, or a case made from records a sender
-    pushed, whose amount is the sender's word and not SAP's.
-    """
-    if len(grant.approvers) >= 2 or not grant.case_id:
-        return None
-    case = lookups.case(grant.case_id)
-    if case is None:
-        return f"case '{grant.case_id}' could not be read"
-    try:
-        limit = lookups.dual_limit(case.pack)
-    except ValueError:
-        return f"the dual-approval limit configured for '{case.pack}' is unreadable"
-    if limit is None:
-        return None
-    try:
-        amount = Decimal(case.amount)
-    except InvalidOperation:
-        amount = None
-    if (
-        amount is None
-        or not amount.is_finite()
-        or not limit.is_finite()
-        or case.currency != LIMIT_CURRENCY
-        or case.pushed
-        or amount > limit
-    ):
-        return (
-            f"case '{grant.case_id}' is over the dual-approval limit, so this write needs "
-            "a second approver: ask another member of the pack's approve groups to "
-            "approve it as well"
-        )
     return None
 
 
@@ -441,13 +447,6 @@ def _scope_refusal(
             pack = lookups.case_pack(case_id)
             if pack is None or pack not in packs:
                 return f"case '{case_id}' is not in a use case this run may touch"
-    if name in TICKET_ARG_TOOLS:
-        ticket_id = arguments.get("ticket_id")
-        if isinstance(ticket_id, str) and ticket_id:
-            case_id = lookups.ticket_case(ticket_id)
-            pack = lookups.case_pack(case_id) if case_id else None
-            if pack is None or pack not in packs:
-                return f"ticket '{ticket_id}' is not in a use case this run may touch"
     if name in PROCESS_TYPE_ARG_TOOLS:
         process_type = arguments.get("process_type")
         if isinstance(process_type, str) and process_type:
@@ -508,7 +507,6 @@ def gated(tool: str) -> bool:
     return (
         name in READ_ONLY_DENIED_TOOLS - SAP_WRITE_TOOLS
         or name in CASE_ARG_TOOLS
-        or name in TICKET_ARG_TOOLS
         or name in PROCESS_TYPE_ARG_TOOLS
         or name in PACK_ARG_TOOLS
     )
@@ -526,23 +524,32 @@ def decide(
     now: int,
     lookups: Lookups,
     agent_callers: Callable[[], frozenset[str]] = lambda: frozenset(),
+    knowledge_callers: Callable[[], frozenset[str]] = lambda: frozenset(),
 ) -> str | None:
     """The refusal reason for this call, or None to let it through.
 
     `client_id` is the caller key a run grant names; `app_id` the calling app, as
     the SAP claim names it. Both, and the settings, are callables so a call passed
     on its name alone never decodes a token or reads a parameter. `agent_callers` are the
-    apps that run the agent; only their SAP reads need a grant.
+    apps that run the agent; only their SAP reads need a grant. `knowledge_callers` are
+    the same apps, read so that untrusted settings refuse only this use case's `kb-` calls.
     """
     target, name = split(tool)
     sap_read = _is_sap_read(target, name)
-    if not (gated(tool) or sap_read):
+    knowledge = target.startswith(KNOWLEDGE_TARGET_PREFIX)
+    if not (gated(tool) or sap_read or knowledge):
         return None
     sap_write = target.startswith(_SAP) and not sap_read
     if (sap_write or sap_read) and app_id() not in sap_callers():
         return None
     if sap_read and app_id() not in agent_callers():
         return None
+    if knowledge and app_id() not in knowledge_callers():
+        return None
+    # Before the grant: a write in flight when the stop was pulled, whose grant the stop's
+    # sweep has not deleted yet, is refused too.
+    if sap_write and lookups.stopped():
+        return STOPPED
 
     if not run_id:
         return NO_RUN
@@ -556,12 +563,19 @@ def decide(
     if not isinstance(arguments, dict):
         return "the call's arguments are malformed"
 
+    if knowledge:
+        return None  # a read every pack holds: the live grant is the whole check
     if sap_read:
         return _system_refusal(grant, target, lookups)
     if sap_write:
-        return (
-            _system_refusal(grant, target, lookups)
-            or _case_document_refusal(grant, lookups, arguments)
-            or _amount_refusal(grant, lookups, name, arguments)
+        refusal = _system_refusal(grant, target, lookups) or _case_document_refusal(
+            grant, lookups, name, arguments
         )
+        if refusal:
+            return refusal
+        if is_approved_write(grant, target, name, arguments):
+            # Spent before the write, so a repeat of it (a retry, a replayed grant) finds
+            # none; the grant stays for the run's reads.
+            return None if lookups.spend(grant) else SPENT
+        return _amount_refusal(grant, lookups, name, arguments)
     return _scope_refusal(name, arguments, grant.packs, lookups)

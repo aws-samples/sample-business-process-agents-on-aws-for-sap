@@ -4,8 +4,8 @@
 
 A bank-change or duplicate-payment check needs the supplier's bank account, so
 nothing on the way to the model masks it. What outlives the run does not need it:
-the case record (`agent_traces`, the case tool's title and description), tickets
-and notifications. Under `security.require_guardrails` the use case creates a
+the case record (`agent_traces`, the case tool's title and description) and
+notifications. Under `security.require_guardrails` the use case creates a
 persistence guardrail (`PERSIST_GUARDRAIL_ID`) that anonymizes bank, tax, social
 security and card numbers, and each of those writes passes its text through
 `mask` first. Without that setting there is no guardrail and nothing is masked.

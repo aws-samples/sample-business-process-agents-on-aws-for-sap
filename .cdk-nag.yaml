@@ -132,7 +132,7 @@ suppressions:
   - cloudfront:CreateInvalidation
   - cloudfront:GetInvalidation
   reason: 'CDK-owned singleton roles: LogRetention sets retention on log groups, BucketDeployment invalidates
-    the console''s CloudFront cache. Neither reads or writes data; the same two are accepted for checkov
+    the app''s CloudFront cache. Neither reads or writes data; the same two are accepted for checkov
     (CKV_AWS_111) in .ash.yaml.'
   expiration: '2027-05-01'
 - rule: AwsSolutions-IAM5
@@ -190,11 +190,8 @@ suppressions:
   resources:
   - ExemplarBuilderServiceRoleDefaultPolicy*
   applies_to:
-  - Resource::arn:<AWS::Partition>:bedrock:*::foundation-model/*
-  - Resource::arn:<AWS::Partition>:bedrock:*:inference-profile/*
   - Resource::arn:<AWS::Partition>:ssm:*:parameter/*/agent-knowledge-*
-  reason: One named model, any Region because its cross-Region inference profile routes there; and this
-    use case's own agent-knowledge parameters by name prefix.
+  reason: This use case's own agent-knowledge parameters by name prefix.
   expiration: '2027-05-01'
 - rule: AwsSolutions-SMG4
   stacks:
@@ -233,9 +230,9 @@ suppressions:
   - Sops*
   - Registry*
   - Exemplars*
-  reason: 'Accepted, as checkov''s CKV_AWS_18 is in .ash.yaml: the buckets are private and IAM-only, and
-    Sops and Registry are versioned and write-restricted by an explicit-deny bucket policy; CloudTrail
-    S3 data events would be the production control.'
+  reason: 'Accepted, as checkov''s CKV_AWS_18 is in .ash.yaml: the buckets are private and IAM-only, all
+    three are versioned with object-version deletes denied, and Sops and Registry are write-restricted
+    by an explicit-deny bucket policy; CloudTrail S3 data events would be the production control.'
   expiration: '2027-05-01'
 - rule: AwsSolutions-APIG2
   stacks:

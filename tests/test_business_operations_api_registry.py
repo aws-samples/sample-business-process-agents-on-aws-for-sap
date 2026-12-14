@@ -4,8 +4,8 @@
 is, and never degrades to an empty corpus.
 
 Under declare-to-allow an empty map refuses every pack, so degrading would fail
-closed here rather than open as in the earlier system; it would still hide an outage behind
-a 403, so the reader raises and every handler answers a CORS-bearing 503.
+closed; it would still hide an outage behind a 403, so the reader raises and every
+handler answers a CORS-bearing 503.
 """
 
 from __future__ import annotations

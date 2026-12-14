@@ -24,9 +24,8 @@ gateway_clients:
     scopes: [read]
   - name: writer
     scopes: [read, write]
-# Printed in the deploy summary. SampleTicketing says the ticketing API is a stand-in
-# to replace before production.
-public_outputs: [ConsoleUrl, ApiUrl, SampleTicketing]
+# Printed in the deploy summary.
+public_outputs: [ConsoleUrl, ApiUrl]
 # The pages the platform's entry docs list for this use case (scripts/gen_use_case_index.py).
 docs:
   title: SAP exception handling
@@ -41,7 +40,7 @@ docs:
     - {title: Overview, path: README.md}
     - {title: Quickstart, path: docs/quickstart.md}
     - {title: Walkthrough, path: walkthrough.md}
-    - {title: The operator console, path: docs/console.md}
+    - {title: Business Operations app, path: docs/app.md}
     - {title: Case lifecycle, path: docs/lifecycle.md}
     - {title: Process owner guide, path: docs/for-process-owners.md}
     - {title: Packs and SOPs, path: docs/packs.md}

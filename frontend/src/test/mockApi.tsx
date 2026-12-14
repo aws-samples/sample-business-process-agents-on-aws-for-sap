@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, Route, Routes, createMemoryRouter, useLocation } from "react-router"
 import { setupServer } from "msw/node"
 import { handlers } from "@/mocks/handlers"
-import { TooltipProvider } from "@/components/ui/tooltip"
+import { TooltipProvider } from "@sap-kit/app/ui/tooltip"
 
 /**
  * Page tests against mock mode's own API: the handlers `npm run dev:mock` serves, run in
@@ -18,11 +18,13 @@ import { TooltipProvider } from "@/components/ui/tooltip"
  */
 export const MOCK_API_URL = `${window.location.origin}/__mock_api`
 
-export function serveMockApi(): void {
+/** Serves the mock API for the file's tests. A test overrides a route with `server.use`. */
+export function serveMockApi() {
   const server = setupServer(...handlers)
   beforeAll(() => server.listen({ onUnhandledRequest: "error" }))
   afterEach(() => server.resetHandlers())
   afterAll(() => server.close())
+  return server
 }
 
 /** Mock mode's role switcher: `operator`, `analyst`, `approver`, `worker` or `none`. */

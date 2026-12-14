@@ -6,8 +6,8 @@ The agent queue's policy admits its producers' roles alone, so an operator reach
 invoking this function (IAM `lambda:InvokeFunction`, which the stack's admin credentials
 hold) rather than by sending to it. It takes a case id and builds the message itself:
 trigger `operator-rerun` and no payload. The message therefore claims no human decision,
-and the invoker grants it no approval: it reads one only off a `console-action` or
-`ticket-action` message, and then only when the case records it.
+and the invoker grants it no approval: approval comes only from a decision on
+a proposal, which the operator cannot make here.
 
 Refused: a case that does not exist; a settled one (`complete`, `sap_updated`), which
 the invoker would drop anyway and whose SAP write may already be posted; and, unless

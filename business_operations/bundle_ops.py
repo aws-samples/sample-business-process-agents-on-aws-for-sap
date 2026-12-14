@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """`ops.py bundle …` and `ops.py add-group`: move packs between environments over IAM.
 
-Every verb invokes the stack's `pack_composer` directly, the same writer the console's
+Every verb invokes the stack's `pack_composer` directly, the same writer the app's
 routes invoke, so nothing here writes a bucket. The composer knows its own
 `promotion.role` and enforces it; this module only reads files and prints results.
 """
@@ -29,7 +29,7 @@ USAGE = """usage: ops.py bundle export <pack_id> [-o file | --to-dir packs_dir] 
        ops.py bundle retire <pack_id> [--change-ref X] [--apply]
 import, rollback and retire are dry runs unless --apply; an --apply with --force asks
 first, unless --yes. --to-dir writes the export as <packs_dir>/<pack_id>/, the
-directory form `bundle import` reads back."""
+directory form `bundle import` reads back. --json prints the full result as JSON."""
 
 _VALUED = {"-o", "--note", "--change-ref", "--to", "--to-dir"}
 _FLAGS = {"--apply", "--force", "--json", "--yes"}
@@ -244,10 +244,12 @@ def bundle_cmd(argv: list[str]) -> int:
 PACK_USAGE = "usage: ops.py pack status [<pack_id>] [--json]"
 
 
-def checkout_drift(row: dict, packs_dir: Path = UC / "packs") -> list[str] | None:
+def checkout_drift(row: dict, packs_dir: Path | None = None) -> list[str] | None:
     """The files of the checkout's `packs/<id>` that differ from what is live, or None
     when the checkout has no such pack."""
-    path = packs_dir / row["pack_id"]
+    from business_operations.validate_packs import PACKS
+
+    path = (packs_dir or PACKS) / row["pack_id"]
     if not (path / "pack.json").is_file():
         return None
     ours, live = (

@@ -135,7 +135,7 @@ def test_no_body_key_can_forge_the_decision_the_actor_or_the_trigger(monkeypatch
         monkeypatch,
         {
             "message": "ok",
-            "decision": "denied",
+            "decision": "replied",
             "subject": "sub-forged",
             "sender": "ceo@example.com",
             "username": "ceo",
@@ -155,7 +155,7 @@ def test_no_body_key_can_forge_the_decision_the_actor_or_the_trigger(monkeypatch
             "case_id": CASE,
             "sender": "op@example.com",
             "message": "ok",
-            "decision": "denied",
+            "decision": "replied",
         },
     }
     assert sent["MessageGroupId"] == CASE
@@ -173,18 +173,55 @@ def test_an_unnameable_caller_is_refused_rather_than_signed_unknown(monkeypatch)
     assert status == 401 and not sqs.sent
 
 
-def test_an_approval_needs_the_packs_approve_groups(monkeypatch):
-    approve = {"message": "ok", "decision": "approved"}
-    status, body, sqs, _ = _reply(monkeypatch, approve, _MAP, (USERS, "ap-clerk"))
+def test_a_reply_needs_the_packs_approve_groups(monkeypatch):
+    # A reply resumes the run, whose writes under the limit the run checks pass, so a
+    # clerk may not reply. An approval's own gate is `run_hooks.on_approve`
+    # (test_business_operations_approval_hooks.py).
+    reply = {"message": "a question"}
+    status, body, sqs, _ = _reply(monkeypatch, reply, _MAP, (USERS, "ap-clerk"))
     assert (status, body) == (403, {"error": "Not entitled to decide on this case"})
     assert not sqs.sent
-    # A reply resumes the run, whose writes under the limit the run checks pass, so the
-    # clerk may not reply either.
-    assert (
-        _reply(monkeypatch, {"message": "a question"}, _MAP, (USERS, "ap-clerk"))[0]
-        == 403
+    assert _reply(monkeypatch, reply, _MAP, (USERS, "ap-manager"))[0] == 200
+
+
+@pytest.mark.parametrize("decision", ["approved", "denied"])
+def test_a_decision_on_a_write_is_made_on_its_proposal(monkeypatch, decision):
+    body = {"message": "ok", "decision": decision}
+    status, answer, sqs, _ = _reply(monkeypatch, body, _MAP, (USERS, "ap-manager"))
+    assert status == 410 and "/proposals/{proposal_id}" in answer["error"]
+    assert not sqs.sent
+
+
+def test_a_reply_to_a_run_paused_on_its_proposal_is_refused(monkeypatch):
+    # The live B9 case: a reply started a turn on the paused thread, which cancels the
+    # write the run waits on. The person decides it on its card instead.
+    paused = {"case_id": CASE, "pack_id": "ap", "open_proposal_id": "proposal-1"}
+    body = {"message": "yes approved"}
+    status, answer, sqs, _ = _reply(
+        monkeypatch, body, _MAP, (USERS, "ap-manager"), paused
     )
-    assert _reply(monkeypatch, approve, _MAP, (USERS, "ap-manager"))[0] == 200
+    assert status == 409 and "on its card" in answer["error"]
+    assert answer["proposal_id"] == "proposal-1" and not sqs.sent
+    # Not before the caller is known to decide: a clerk is told to find an approver.
+    assert _reply(monkeypatch, body, _MAP, (USERS, "ap-clerk"), paused)[0] == 403
+
+
+def test_a_reply_is_conditioned_on_no_proposal_having_paused_the_run(monkeypatch):
+    mod, table, _sqs = _cases(
+        monkeypatch, {"ap": {}}, items={CASE: {"case_id": CASE, "pack_id": "ap"}}
+    )
+    event = _event(
+        "POST",
+        "/cases/{case_id}/reply",
+        pathParameters={"case_id": CASE},
+        body=json.dumps({"message": "ok"}),
+    )
+    event["path"] = f"/cases/{CASE}/reply"
+    assert mod.handler(event, None)["statusCode"] == 200
+    assert (
+        "attribute_not_exists(open_proposal_id)"
+        in table.updates[0]["ConditionExpression"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -229,7 +266,7 @@ def test_a_reply_with_no_queue_is_503(monkeypatch):
     assert not sqs.sent
 
 
-def test_a_decision_is_conditioned_on_the_case_not_having_settled(monkeypatch):
+def test_a_reply_is_conditioned_on_the_case_not_having_settled(monkeypatch):
     mod, table, _sqs = _cases(
         monkeypatch, {"ap": {}}, items={CASE: {"case_id": CASE, "pack_id": "ap"}}
     )
@@ -237,7 +274,7 @@ def test_a_decision_is_conditioned_on_the_case_not_having_settled(monkeypatch):
         "POST",
         "/cases/{case_id}/reply",
         pathParameters={"case_id": CASE},
-        body=json.dumps({"message": "ok", "decision": "approved"}),
+        body=json.dumps({"message": "ok", "decision": "replied"}),
     )
     event["path"] = f"/cases/{CASE}/reply"
     assert mod.handler(event, None)["statusCode"] == 200

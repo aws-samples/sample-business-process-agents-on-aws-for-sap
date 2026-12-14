@@ -24,11 +24,12 @@ UC = REPO / "use-cases" / "business-operations"
 sys.path.insert(0, str(UC))
 
 import business_operations_check as check_module
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 from business_operations import cedar, names, policies
 from business_operations_check import run_checks
 from sap_layer import names as sap_names
 
-from sap_kit import run_grant
+from sap_kit import proposal, run_grant
 
 CASE = names.CASE_TARGET
 SAP = sap_names.sap_target("s4")
@@ -43,7 +44,6 @@ def _grant(**kw) -> run_checks.Grant:
             "client_id": "agent",
             "case_id": "case-1",
             "packs": None,
-            "approved": False,
             "expires_at": NOW + 60,
             "secret_sha256": hashlib.sha256(NONCE.encode()).hexdigest(),
             **kw,
@@ -64,9 +64,9 @@ def _lookups(
     pack="ap",
     pt=None,
     document_check=CASE_DOCUMENT_CHECK,
-    ticket_case="case-1",
     amount_field=None,
     systems=None,
+    spend=lambda grant: True,
 ):
     def case_document_check(p):
         if isinstance(document_check, Exception):
@@ -79,12 +79,12 @@ def _lookups(
         any_limit_declared=lambda: limit is not None,
         case=lambda c: case,
         case_pack=lambda c: pack,
-        ticket_case=lambda t: ticket_case,
         process_type_pack=lambda t: pt,
         case_document_check=case_document_check,
         amount_field=lambda p: amount_field,
         # None: a pack that names no system, which limits nothing.
         pack_system=lambda p: (systems or {}).get(p),
+        spend=spend,
     )
 
 
@@ -106,6 +106,7 @@ def decide(
     app=None,
     sap_callers=("agent", "mcp"),
     agent_callers=(),
+    knowledge_callers=(),
 ):
     return run_checks.decide(
         tool=tool,
@@ -116,6 +117,7 @@ def decide(
         app_id=lambda: client if app is None else app,
         sap_callers=lambda: frozenset(sap_callers),
         agent_callers=lambda: frozenset(agent_callers),
+        knowledge_callers=lambda: frozenset(knowledge_callers),
         now=NOW,
         lookups=lookups or _lookups(_grant()),
     )
@@ -150,7 +152,7 @@ def test_another_use_cases_sap_calls_pass_untouched():
             decide(f"{SAP}___{name}", app="other-app", run_id=None, lookups=NO_READS)
             is None
         )
-    # A person's token: the run grant names the person, the claim names the console app.
+    # A person's token: the run grant names the person, the claim names the app client.
     assert (
         decide(f"{SAP}___odata_update", client="user:1", app="agent", run_id=None)
         == run_checks.NO_RUN
@@ -215,7 +217,7 @@ def test_the_run_id_alone_does_not_use_a_grant(secret, grant):
     # Under direct mode with on-behalf-of SAP the person's own token is the grant's
     # caller key, and POST /runs hands them the run id: only the secret stops them.
     for tool in (f"{CASE}___update_case_state", f"{SAP}___odata_update"):
-        # app: the console app, which the SAP claim names.
+        # app: the app client, which the SAP claim names.
         assert (
             decide(
                 tool,
@@ -231,16 +233,6 @@ def test_the_run_id_alone_does_not_use_a_grant(secret, grant):
     assert decide(f"{CASE}___update_case_state", client="user:1", lookups=ok) is None
 
 
-def test_a_person_and_an_app_both_need_a_grant_to_read_a_ticket():
-    tool = f"{names.TICKETS_TARGET}___demo_get_ticket"
-    args = {"ticket_id": "t-1"}
-    # The desktop proxy's reader: an app's token, no run.
-    assert decide(tool, args=args, run_id=None) == run_checks.NO_RUN
-    assert decide(tool, args=args, client="user:1", run_id=None) == run_checks.NO_RUN
-    grant = _lookups(_grant(client_id="user:1"))
-    assert decide(tool, args=args, client="user:1", lookups=grant) is None
-
-
 # ── Rehearsal ──
 
 
@@ -251,7 +243,6 @@ def test_a_person_and_an_app_both_need_a_grant_to_read_a_ticket():
         f"{SAP}___odata_update",
         f"{CASE}___update_case_state",
         f"{names.NOTIFICATION_TARGET}___send_notification",
-        f"{names.TICKETS_TARGET}___demo_create_ticket",
     ],
 )
 def test_a_rehearsal_cannot_leave_a_mark(tool):
@@ -290,7 +281,6 @@ def test_a_rehearsal_still_reads_its_case():
         f"{SAP}___odata_create",
         f"{CASE}___update_case_state",
         f"{names.NOTIFICATION_TARGET}___send_notification",
-        f"{names.TICKETS_TARGET}___demo_create_ticket",
     ],
 )
 def test_a_question_cannot_leave_a_mark_even_on_its_own_case(tool):
@@ -307,10 +297,9 @@ def test_a_question_still_reads_its_case_and_sap():
 
 
 def test_an_approval_does_not_lift_a_questions_refusal():
-    # A resume after a decision is a queued run and never carries `ask`; were one to,
-    # the approved write is still refused.
-    write = {"op": "function_import", "service": "S", "entity": "Release", "fields": {}}
-    lookups = _lookups(_grant(ask=True, approved=True, approved_write=write))
+    # A resume after a decision never carries `ask`; were one to, the approved write is
+    # still refused.
+    lookups = _lookups(_approved_grant(ask=True))
     assert (
         decide(f"{SAP}___odata_function_import", lookups=lookups) == run_checks.ASKING
     )
@@ -338,12 +327,25 @@ RELEASE_CALL = {
 }
 
 
+RELEASE_DIGEST = proposal.call_digest(
+    "odata_function_import", RELEASE_CALL, key_names=[]
+)
+
+
+def _approved_grant(**kw) -> run_checks.Grant:
+    """A grant the invoker minted on resuming the approved Release."""
+    return _grant(**{"digest": RELEASE_DIGEST, "target": SAP, **kw})
+
+
 def _approved(**kw):
-    grant = _grant(approved=True, approved_write=RELEASE)
     return decide(
-        f"{SAP}___odata_function_import",
+        kw.get("tool", f"{SAP}___odata_function_import"),
         args=kw.get("args", RELEASE_CALL),
-        lookups=_lookups(grant, limit=Decimal(5)),
+        lookups=_lookups(
+            kw.get("grant") or _approved_grant(),
+            limit=Decimal(5),
+            spend=kw.get("spend", lambda grant: True),
+        ),
     )
 
 
@@ -355,23 +357,60 @@ def test_amount_over_the_limit_is_refused_without_approval():
     over = _lookups(_grant(), limit=Decimal(5))
     reason = _write(lookups=over)
     assert "over the 5 USD" in reason
-    # The model is told what to do next, so a refusal ends in a question to a person.
-    assert 'response_type "approval"' in reason and "awaiting_human_input" in reason
-    # `approved` with no approved write lifts nothing: an approval is of one write.
-    bare = _lookups(_grant(approved=True), limit=Decimal(5))
-    assert "not the write the human approved" in _write(lookups=bare)
+    # The model is told to make the call again; the agent then pauses it for people.
+    assert reason.endswith(run_checks.APPROVAL_NEEDED)
+    # A digest with no target, or a target with no digest, lifts nothing.
+    for half in (_grant(digest=RELEASE_DIGEST), _grant(target=SAP)):
+        assert "over the 5 USD" in _approved(grant=half)
 
 
 def test_an_approval_lifts_the_gate_for_the_approved_write_only():
-    assert _approved() is None
-    # The parameters may arrive as a JSON string; a JSON boolean reads as the card did.
+    spent = []
+    assert _approved(spend=lambda grant: spent.append(grant.run_id) or True) is None
+    assert spent == ["run-1"]  # marked as it goes through
+    # The agent's hook never proposes a call the kit's proposal cannot describe, so
+    # parameters sent as a JSON string, or a boolean, are never the approved write.
     as_text = {**RELEASE_CALL, "parameters": json.dumps(RELEASE["fields"])}
-    assert _approved(args=as_text) is None
+    assert "not the write people approved" in _approved(args=as_text)
     flag = {**RELEASE["fields"], "DiscountDaysHaveToBeShifted": False}
-    assert _approved(args={**RELEASE_CALL, "parameters": flag}) is None
+    assert "not the write people approved" in _approved(
+        args={**RELEASE_CALL, "parameters": flag}
+    )
 
 
-_NOT_APPROVED = "not the write the human approved"
+def test_an_approval_for_one_method_is_not_spent_by_another():
+    # The digest binds the function import's method: approved as a POST, the same call
+    # as a GET (or naming no method) is another write.
+    for method in ("GET", None):
+        call = {**RELEASE_CALL, "method": method}
+        assert "not the write people approved" in _approved(args=call)
+
+
+def test_an_approved_write_goes_through_once():
+    # Spent: a replay, a retry or a second call with the same grant falls to the gate.
+    reason = _approved(grant=_approved_grant(spent=True))
+    assert "not the write people approved" in reason
+    # Two calls racing: the one whose mark fails is refused, whatever the gate says.
+    assert _approved(spend=lambda grant: False) == run_checks.SPENT
+    raced = _lookups(_approved_grant(), limit=None, spend=lambda grant: False)
+    assert _write(lookups=raced) == run_checks.SPENT
+
+
+def test_a_mark_that_cannot_be_written_refuses():
+    def unwritable(grant):
+        raise RuntimeError("throttled")
+
+    with pytest.raises(RuntimeError):
+        _approved(spend=unwritable)
+
+
+def test_an_approval_pins_its_sap_system():
+    other = sap_names.sap_target("ecc")
+    reason = _approved(grant=_approved_grant(target=other))
+    assert "not the write people approved" in reason
+
+
+_NOT_APPROVED = "not the write people approved"
 _OTHER_DOCUMENT = "only its own case's document"
 
 
@@ -428,12 +467,41 @@ def test_a_write_other_than_the_approved_one_is_refused_over_the_limit(args, exp
 
 
 def test_an_approval_does_not_carry_across_ops():
-    grant = _grant(approved=True, approved_write={**RELEASE, "op": "update"})
-    lookups = _lookups(grant, limit=Decimal(5))
-    reason = decide(
-        f"{SAP}___odata_function_import", args=RELEASE_CALL, lookups=lookups
+    update = {
+        "service_name": "API_SUPPLIERINVOICE_PROCESS_SRV",
+        "entity_set": "Release",
+        "identifier_fields": {},
+        "payload": dict(RELEASE["fields"]),
+    }
+    reason = _approved(tool=f"{SAP}___odata_update", args=update)
+    assert "not the write people approved" in reason
+
+
+def test_an_approval_does_not_carry_to_another_record():
+    def update(key):
+        return {
+            "service_name": "API_SUPPLIERINVOICE_PROCESS_SRV",
+            "entity_set": "A_SupplierInvoice",
+            "identifier_fields": {"SupplierInvoice": key, "FiscalYear": "2026"},
+            "payload": {"PaymentBlockingReason": ""},
+        }
+
+    digest = proposal.call_digest(
+        "odata_update",
+        update("5100004416"),
+        key_names=["SupplierInvoice", "FiscalYear"],
     )
-    assert "not the write the human approved" in reason
+    grant = _grant(digest=digest, target=SAP)
+    call = f"{SAP}___odata_update"
+    lookups = _lookups(grant, limit=Decimal(5))
+    assert decide(call, args=update("5100004416"), lookups=lookups) is None
+    # The case document check names another record first; with a looser check the
+    # digest still binds the key.
+    loose = _lookups(
+        grant, limit=Decimal(5), document_check={"FiscalYear": "FiscalYear"}
+    )
+    reason = decide(call, args=update("5100009999"), lookups=loose)
+    assert "not the write people approved" in reason
 
 
 @pytest.mark.parametrize(
@@ -452,12 +520,31 @@ def test_amount_gate_refuses_on_doubt(case, expected):
     assert reason is None if expected is None else expected in reason
 
 
+def test_the_amount_gate_compares_in_the_packs_limit_currency():
+    eur_limits = {
+        **_lookups(_grant(), limit=Decimal(5)).__dict__,
+        "limit_currency": lambda p: "EUR",
+    }
+    for case, expected in (
+        (run_checks.Case("ap", "5", "EUR", KEY), None),
+        (run_checks.Case("ap", "6", "EUR", KEY), "over the 5 EUR"),
+        (run_checks.Case("ap", "1", "USD", KEY), "approval limit is in EUR"),
+    ):
+        lookups = run_checks.Lookups(**{**eur_limits, "case": lambda c, k=case: k})
+        reason = _write(lookups=lookups)
+        assert reason is None if expected is None else expected in reason
+    # Another currency is not a dead end: retried, the call waits for people's approval.
+    assert reason.endswith(run_checks.APPROVAL_NEEDED)
+
+
 def test_a_pushed_case_amount_never_lifts_the_limit():
     pushed = run_checks.Case("ap", "1", "USD", KEY, pushed=True)
     reason = _write(lookups=_lookups(_grant(), limit=Decimal(5), case=pushed))
-    assert "records a sender pushed" in reason and 'response_type "approval"' in reason
-    # The approved write still goes through: a human read the document.
-    approved = _grant(approved=True, approved_write=RELEASE)
+    assert "records a sender pushed" in reason
+    assert reason.endswith(run_checks.APPROVAL_NEEDED)
+    # The approved write still goes through: people read the document, and the
+    # proposal asked as many of them as a pushed case needs.
+    approved = _approved_grant()
     assert _write(lookups=_lookups(approved, limit=Decimal(5), case=pushed)) is None
     # A pack with no limit has no amount gate to lift.
     assert _write(lookups=_lookups(_grant(), limit=None, case=pushed)) is None
@@ -548,8 +635,41 @@ def test_a_write_the_case_document_check_cannot_match_is_refused(lookups, expect
     assert expected in _write(lookups=lookups)
 
 
+def test_a_rule_form_case_document_check_covers_only_the_writes_it_names():
+    invoice = "API_SUPPLIERINVOICE_PROCESS_SRV"
+    rules = [
+        {"service": invoice, "entities": ["Release"], "params": CASE_DOCUMENT_CHECK},
+        # A second document of the same case, keyed by one field only.
+        {
+            "service": "API_OTHER_SRV",
+            "params": {"FiscalYear": "FiscalYear"},
+            "amount_field": "Amount",
+        },
+    ]
+    lookups = _lookups(_grant(), document_check=rules)
+    assert _write(lookups=lookups) is None
+    post = {**RELEASE_CALL, "function_name": "Post"}
+    reason = decide(f"{SAP}___odata_function_import", args=post, lookups=lookups)
+    assert "no case_document_check rule" in reason and "Post" in reason
+    other = {
+        "service_name": "API_OTHER_SRV",
+        "entity_set": "A_Other",
+        "identifier_fields": {"FiscalYear": "2026"},
+        "payload": {"Status": "X"},
+    }
+    # The rule's amount_field holds its creates and updates, and only its.
+    assert "names no Amount" in decide(
+        f"{SAP}___odata_update", args=other, lookups=lookups
+    )
+    other["payload"] = {"Status": "X", "Amount": "5"}
+    assert decide(f"{SAP}___odata_update", args=other, lookups=lookups) is None
+    # A rule that maps nothing ties a write to nothing, so it is refused.
+    empty = _lookups(_grant(), document_check=[{"service": invoice, "params": {}}])
+    assert "checks no parameter" in _write(lookups=empty)
+
+
 def test_an_approval_does_not_lift_the_case_document_check():
-    grant = _grant(approved=True, approved_write=RELEASE)
+    grant = _approved_grant()
     other = run_checks.Case("ap", "1", "USD", {**KEY, "SupplierInvoice": "1"})
     reason = _write(lookups=_lookups(grant, limit=Decimal(5), case=other))
     assert "only its own case's document" in reason
@@ -563,25 +683,6 @@ def test_a_case_outside_the_grants_packs_is_refused():
     assert "not in a use case" in decide(f"{CASE}___get_case_state", lookups=lookups)
     inside = _lookups(_grant(packs=frozenset({"ap"})), pack="ap")
     assert decide(f"{CASE}___get_case_state", lookups=inside) is None
-
-
-def test_a_ticket_outside_the_grants_packs_is_refused():
-    tool = f"{names.TICKETS_TARGET}___demo_get_ticket"
-    args = {"ticket_id": "TKT-1"}
-    assert decide(tool, args=args, run_id=None) == run_checks.NO_RUN
-    outside = _lookups(_grant(packs=frozenset({"ar"})), pack="ap")
-    assert "ticket 'TKT-1'" in decide(tool, args=args, lookups=outside)
-    # A ticket that names no case, or is missing, is in no pack the run may touch.
-    caseless = _lookups(_grant(packs=frozenset({"ap"})), ticket_case=None)
-    assert "ticket 'TKT-1'" in decide(tool, args=args, lookups=caseless)
-    inside = _lookups(_grant(packs=frozenset({"ap"})), pack="ap")
-    assert decide(tool, args=args, lookups=inside) is None
-
-
-def test_filing_a_ticket_needs_the_write_scope():
-    statement = next(s for s in policies.STATEMENTS if s.tool == "demo_create_ticket")
-    assert '"uc-business-operations/write"' in statement.text
-    assert "/read" not in statement.text
 
 
 def test_a_process_type_outside_the_grants_packs_is_refused():
@@ -631,7 +732,6 @@ def reads(monkeypatch):
             any_limit_declared=lambda: False,
             case=lambda c: None,
             case_pack=lambda c: None,
-            ticket_case=lambda t: None,
             process_type_pack=lambda t: None,
             case_document_check=lambda p: None,
         ),
@@ -734,21 +834,23 @@ def _sap_write() -> str | None:
 
 def test_settings_cloudformation_wrote_are_trusted(history):
     assert check_module._config() == {"sap_callers": ["agent"]}
-    # The settings name this caller, so its write meets the run grant.
-    assert _sap_write().startswith(run_checks.NO_RUN)
+    # The settings name this caller, so its write meets the run checks: settings that name
+    # no stop parameter refuse it as a stop standing.
+    assert _sap_write().startswith(run_checks.STOPPED)
 
 
 def test_settings_written_after_cloudformation_refuse_every_gated_call(
     history, monkeypatch
 ):
     # `sap_callers: []` would let this use case's SAP writes skip the grant. The SAP
-    # claim still names this app, so the write is held: with no run, to NO_RUN; with
-    # one, the settings it then needs raise.
+    # claim still names this app, so the write is held: the stop read needs the settings,
+    # which raise, with or without a run.
     history.versions.append(
         ("arn:aws:sts::111111111111:assumed-role/Admin/someone", {"sap_callers": []})
     )
     monkeypatch.setattr(check_module, "_claim_callers", lambda: frozenset({"agent"}))
-    assert _sap_write().startswith(run_checks.NO_RUN)
+    with pytest.raises(check_module.trusted.Untrusted, match="last written by"):
+        _sap_write()
     body = {"params": {"name": f"{SAP}___odata_update", "arguments": {}}}
     headers = {"Authorization": _bearer("agent"), check_module.RUN_ID_HEADER: "run-1"}
     with pytest.raises(check_module.trusted.Untrusted, match="last written by"):
@@ -797,8 +899,12 @@ def test_settings_are_kept_for_the_ttl_and_a_refusal_is_not(history, monkeypatch
     [
         # The SAP layer's own writer check.
         ("trusted.py", "layers/sap/sap_check/trusted.py"),
-        # The run-grant mechanics the fork's use cases share.
+        # The run-grant mechanics the SAP use cases share.
         ("run_grant.py", "sap_kit/run_grant.py"),
+        # The emergency stop's reader, the one every other path uses.
+        ("emergency_stop.py", "sap_kit/emergency_stop.py"),
+        # The approved write's digest, the one the agent's proposal and the invoker use.
+        ("proposal.py", "sap_kit/proposal.py"),
     ],
 )
 def test_the_check_links_its_shared_modules(name, target):
@@ -865,6 +971,35 @@ def test_the_grant_carries_rehearsal_only_when_it_says_true(monkeypatch):
     assert check_module._grant("r").ask is False
 
 
+def test_the_grant_carries_its_approved_write_and_the_check_spends_it(monkeypatch):
+    row = {"run_id": "r", "client_id": "a", "expires_at": 1, "secret_sha256": "h"}
+    items = {
+        "r": {**row, "digest": "d", "target": SAP},
+        "s": {**row, "digest": "d", "target": SAP, "spent_at": 5},
+        "n": row,
+    }
+    updates = []
+
+    class Table:
+        def get_item(self, Key, ConsistentRead):
+            return {"Item": items[Key["run_id"]]}
+
+        def update_item(self, **kwargs):
+            updates.append(kwargs)
+
+    monkeypatch.setattr(check_module, "_table", lambda key: Table())
+    grant = check_module._grant("r")
+    assert (grant.digest, grant.target, grant.spent) == ("d", SAP, False)
+    assert check_module._grant("s").spent is True
+    assert check_module._grant("n").digest == "" and not check_module._grant("n").spent
+    assert check_module._LOOKUPS.spend is check_module._spend
+    assert check_module._spend(grant) is True
+    (call,) = updates
+    # A mark, never a delete: the grant still admits the run's reads.
+    assert call["UpdateExpression"] == "SET spent_at = :t"
+    assert call["ExpressionAttributeValues"][":d"] == "d"
+
+
 def test_the_case_is_read_with_its_key(monkeypatch):
     class Table:
         def get_item(self, Key, ProjectionExpression, ExpressionAttributeNames):
@@ -889,16 +1024,22 @@ def test_case_document_check_is_read_from_the_registry_and_refuses_on_doubt(
         "ap": {"pack": {"case_document_check": CASE_DOCUMENT_CHECK}},
         "none": {"pack": {}},
         "bad": {"pack": {"case_document_check": {"SupplierInvoice": 1}}},
+        "rules": {"pack": {"case_document_check": [{"service": "S", "params": {}}]}},
+        "bad_rule": {"pack": {"case_document_check": [{"params": {}}]}},
     }
     monkeypatch.setattr(check_module, "_packs", lambda: packs)
     assert check_module._case_document_check("ap") == CASE_DOCUMENT_CHECK
     assert check_module._case_document_check("none") is None
-    with pytest.raises(ValueError):
-        check_module._case_document_check("bad")
+    assert check_module._case_document_check("rules") == [
+        {"service": "S", "params": {}}
+    ]
+    for bad in ("bad", "bad_rule"):
+        with pytest.raises(ValueError):
+            check_module._case_document_check(bad)
 
 
 def test_finance_ops_checks_its_writes_against_the_case_key():
-    pack = json.loads((UC / "packs" / "finance_ops" / "pack.json").read_text())
+    pack = json.loads((FIXTURE_PACKS / "finance_ops" / "pack.json").read_text())
     key_fields = {k.get("name", k["field"]) for k in pack["source"]["key"]}
     assert pack["case_document_check"] == CASE_DOCUMENT_CHECK
     assert set(pack["case_document_check"].values()) <= key_fields
@@ -1140,72 +1281,6 @@ def test_an_expired_registry_is_revalidated_on_its_etag(monkeypatch):
     assert len(calls) == 2, "a 304 restarts the TTL"
 
 
-def _dual(approvers: set[str], dual):
-    grant = _grant(
-        approved=True, approved_write=RELEASE, approvers=frozenset(approvers)
-    )
-    lookups = _lookups(grant, limit=Decimal(5))
-    lookups = run_checks.Lookups(**{**lookups.__dict__, "dual_limit": lambda p: dual})
-    return decide(f"{SAP}___odata_function_import", args=RELEASE_CALL, lookups=lookups)
-
-
-def test_an_approved_write_over_the_dual_limit_needs_two_different_approvers():
-    # The case is 10 USD: over a dual limit of 8, under one of 20.
-    assert "needs a second approver" in _dual({"alice"}, Decimal(8))
-    assert _dual({"alice", "bob"}, Decimal(8)) is None
-    assert _dual({"alice"}, Decimal(20)) is None
-    assert (
-        _dual({"alice"}, None) is None
-    )  # no dual limit declared: one approval, as before
-
-
-def test_a_pushed_case_needs_two_approvers_over_any_declared_dual_limit():
-    # A sender's amount is its own word: 10 USD reads as under a dual limit of 20,
-    # but the document in SAP may be far larger, so one approval never releases it.
-    grant = _grant(approved=True, approved_write=RELEASE, approvers=frozenset({"a"}))
-    pushed = run_checks.Case("ap", "10", "USD", KEY, pushed=True)
-    base = _lookups(grant, limit=Decimal(5), case=pushed).__dict__
-    lookups = run_checks.Lookups(**{**base, "dual_limit": lambda p: Decimal(20)})
-    reason = decide(
-        f"{SAP}___odata_function_import", args=RELEASE_CALL, lookups=lookups
-    )
-    assert "needs a second approver" in reason
-    two = _grant(approved=True, approved_write=RELEASE, approvers=frozenset("ab"))
-    lookups = run_checks.Lookups(
-        **{**base, "grant": lambda r: two, "dual_limit": lambda p: Decimal(20)}
-    )
-    assert (
-        decide(f"{SAP}___odata_function_import", args=RELEASE_CALL, lookups=lookups)
-        is None
-    )
-    # No dual limit declared: one approval, as for a polled case.
-    lookups = run_checks.Lookups(**{**base, "dual_limit": lambda p: None})
-    assert (
-        decide(f"{SAP}___odata_function_import", args=RELEASE_CALL, lookups=lookups)
-        is None
-    )
-
-
-def test_a_dual_limit_in_doubt_needs_the_second_approver():
-    def unreadable(p):
-        raise ValueError("not a number")
-
-    grant = _grant(approved=True, approved_write=RELEASE, approvers=frozenset({"a"}))
-    base = _lookups(grant, limit=Decimal(5)).__dict__
-    lookups = run_checks.Lookups(**{**base, "dual_limit": unreadable})
-    reason = decide(
-        f"{SAP}___odata_function_import", args=RELEASE_CALL, lookups=lookups
-    )
-    assert "dual-approval limit" in reason and "unreadable" in reason
-    eur = run_checks.Case("ap", "10", "EUR", KEY)
-    lookups = run_checks.Lookups(
-        **{**base, "case": lambda c: eur, "dual_limit": lambda p: Decimal(20)}
-    )
-    assert "second approver" in decide(
-        f"{SAP}___odata_function_import", args=RELEASE_CALL, lookups=lookups
-    )
-
-
 # ── The amount the write carries ──
 
 UPDATE = f"{SAP}___odata_update"
@@ -1254,7 +1329,8 @@ def test_a_write_amount_over_the_limit_is_refused_even_when_the_case_is_not_smal
     reason = _update(
         "150", case=run_checks.Case("ap", "150", "USD", KEY), limit=Decimal(100)
     )
-    assert "over the 100 USD" in reason and "awaiting_human_input" in reason
+    assert "over the 100 USD" in reason
+    assert reason.endswith(run_checks.APPROVAL_NEEDED)
 
 
 def test_a_write_amount_is_checked_with_no_limit_declared_anywhere():
@@ -1283,14 +1359,14 @@ def test_a_function_import_need_not_carry_the_amount_but_one_that_does_is_checke
 
 
 def test_an_approved_write_lifts_the_payload_amount_check_too():
-    # Same rule as the case-row gate: the exact approved write is the human's call.
-    approved = {
-        **RELEASE,
-        "fields": {**RELEASE["fields"], "InvoiceGrossAmount": "900"},
+    # Same rule as the case-row gate: the exact approved write is people's call.
+    call = {
+        **RELEASE_CALL,
+        "parameters": {**RELEASE["fields"], "InvoiceGrossAmount": "900"},
     }
-    call = {**RELEASE_CALL, "parameters": dict(approved["fields"])}
+    digest = proposal.call_digest("odata_function_import", call, key_names=[])
     lookups = _lookups(
-        _grant(approved=True, approved_write=approved),
+        _grant(digest=digest, target=SAP),
         limit=Decimal(100),
         amount_field="InvoiceGrossAmount",
     )
@@ -1452,3 +1528,203 @@ def test_another_use_cases_tool_of_the_same_name_is_not_gated():
     assert run_checks.gated(f"{CASE}___update_case_state")
     assert not run_checks.gated("another-use-case___update_case_state")
     assert decide("another-use-case___update_case_state", run_id=None) is None
+
+
+# ── Knowledge-layer reads by the agent's callers ──
+
+KB = "kb-policies___Retrieve"
+KB_ARGS = {"retrievalQuery": {"text": "payment terms"}}
+
+
+def _kb(**kw):
+    kw.setdefault("knowledge_callers", ("agent",))
+    kw.setdefault("args", KB_ARGS)
+    return decide(KB, **kw)
+
+
+def test_the_knowledge_prefix_is_the_layers():
+    from business_operations import gateway_run_checks
+
+    assert run_checks.KNOWLEDGE_TARGET_PREFIX == gateway_run_checks.KNOWLEDGE_PREFIX
+    layer_names = REPO / "layers/knowledge/lib/knowledge_layer/names.py"
+    assert f'TARGET_PREFIX = "{run_checks.KNOWLEDGE_TARGET_PREFIX}"' in (
+        layer_names.read_text()
+    )
+
+
+def test_an_agent_knowledge_read_needs_a_live_grant():
+    assert _kb(run_id=None, lookups=NO_READS) == run_checks.NO_RUN
+    assert _kb(secret="wrong") == run_checks.NO_RUN
+    assert _kb(client="other", app="agent") == run_checks.NO_RUN
+    assert _kb() is None
+    # In every pack: a grant on one pack reads, and nothing about the pack is read.
+    only_ap = _lookups(_grant(packs=frozenset({"ap"})))
+    only_ap = run_checks.Lookups(**{**only_ap.__dict__, "pack_system": _no_read})
+    assert _kb(lookups=only_ap) is None
+
+
+def test_a_person_token_reads_documents_only_inside_its_run():
+    # Direct mode with a person's token forwarded: the app client is one of the agent's
+    # callers, so a signed-in person calling Retrieve from outside a run is refused.
+    person = {"client": "user:oid-1", "app": "console-app"}
+    callers = ("writer", "console-app")
+    assert (
+        _kb(**person, run_id=None, knowledge_callers=callers, lookups=NO_READS)
+        == run_checks.NO_RUN
+    )
+    theirs = _lookups(_grant(client_id="user:oid-1"))
+    assert _kb(**person, knowledge_callers=callers, lookups=theirs) is None
+    # Another person's run grant is not theirs.
+    other = _lookups(_grant(client_id="user:oid-2"))
+    assert _kb(**person, knowledge_callers=callers, lookups=other) == run_checks.NO_RUN
+
+
+@pytest.mark.parametrize("kind", ["rehearsal", "ask"])
+def test_a_rehearsal_or_an_ask_turn_may_read_documents(kind):
+    assert _kb(lookups=_lookups(_grant(**{kind: True}))) is None
+
+
+def test_other_callers_knowledge_reads_pass_untouched():
+    # Another use case's app, or the operator's reader: the knowledge layer's check
+    # holds them to their own claim, and this check reads nothing for them.
+    for app in ("other-app", "mcp"):
+        assert _kb(app=app, client=app, run_id=None, lookups=NO_READS) is None
+
+
+def test_knowledge_callers_are_read_only_for_kb_targets():
+    def boom():
+        raise AssertionError("knowledge_callers read")
+
+    for tool in (READ, f"{CASE}___update_case_state", "another___Retrieve"):
+        run_checks.decide(
+            tool=tool,
+            arguments={"case_id": "case-1"},
+            client_id=lambda: "agent",
+            run_id="run-1",
+            grant_secret=NONCE,
+            app_id=lambda: "agent",
+            sap_callers=lambda: frozenset({"agent"}),
+            agent_callers=lambda: frozenset({"agent"}),
+            knowledge_callers=boom,
+            now=NOW,
+            lookups=_lookups(_grant()),
+        )
+
+
+def _kb_call(caller: str, **headers) -> str | None:
+    body = {"params": {"name": KB, "arguments": KB_ARGS}}
+    return check_module.check(body, {"Authorization": _bearer(caller), **headers})
+
+
+def test_check_holds_the_agents_kb_reads_to_a_run(monkeypatch, reads):
+    monkeypatch.setattr(
+        check_module,
+        "_config",
+        lambda: {"sap_callers": ["agent", "mcp"], "agent_callers": ["agent"]},
+    )
+    assert _kb_call("other") is None
+    assert _kb_call("mcp") is None
+    assert _kb_call("agent").startswith(run_checks.NO_RUN)
+    reads["run-1"] = _grant(expires_at=2**40)
+    assert (
+        _kb_call(
+            "agent",
+            **{check_module.RUN_ID_HEADER: "run-1", check_module.GRANT_HEADER: NONCE},
+        )
+        is None
+    )
+
+
+def test_untrusted_settings_refuse_only_this_use_cases_kb_calls(history, monkeypatch):
+    # The check runs for every tenant's kb- calls: which apps are ours then comes from
+    # this use case's knowledge claim, so another use case's reads go on.
+    history.versions.append(
+        ("arn:aws:sts::111111111111:assumed-role/Admin/someone", {"agent_callers": []})
+    )
+    asked = []
+
+    def claim_callers(parameter=check_module.CLAIM_PARAMETER):
+        asked.append(parameter)
+        return frozenset({"agent"})
+
+    monkeypatch.setattr(check_module, "_claim_callers", claim_callers)
+    assert _kb_call("other-app") is None
+    assert asked == [check_module.KNOWLEDGE_CLAIM_PARAMETER]
+    assert _kb_call("agent").startswith(run_checks.NO_RUN)
+    with pytest.raises(check_module.trusted.Untrusted):
+        _kb_call("agent", **{check_module.RUN_ID_HEADER: "run-1"})
+
+
+# ── The emergency stop, read by the check itself ──
+
+
+def _stopped(lookups, stands=True):
+    return run_checks.Lookups(**{**lookups.__dict__, "stopped": lambda: stands})
+
+
+def test_an_approved_write_is_refused_while_the_stop_stands():
+    grant = _approved_grant()
+    lookups = _lookups(grant, limit=Decimal(5))
+    call = f"{SAP}___odata_function_import"
+    assert decide(call, args=RELEASE_CALL, lookups=lookups) is None
+    assert (
+        decide(call, args=RELEASE_CALL, lookups=_stopped(lookups)) == run_checks.STOPPED
+    )
+
+
+def test_the_stop_refuses_before_any_grant_is_read():
+    stopped = run_checks.Lookups(**{**NO_READS.__dict__, "stopped": lambda: True})
+    assert decide(f"{SAP}___odata_update", lookups=stopped) == run_checks.STOPPED
+
+
+def test_the_stop_leaves_reads_and_other_use_cases_writes_alone():
+    lookups = _stopped(_lookups(_grant()))
+    assert decide(f"{SAP}___odata_read", args={}, lookups=lookups) is None
+    other = decide(f"{SAP}___odata_update", app="other-app", lookups=lookups)
+    assert other is None
+
+
+@pytest.mark.parametrize(
+    "settings,values,broken,stands",
+    [
+        ({}, {}, False, True),  # no stop named: stands
+        ({"stop_parameter": "/p/stop"}, {}, False, False),  # never pulled
+        ({"stop_parameter": "/p/stop"}, {"/p/stop": '{"stands": true}'}, False, True),
+        ({"stop_parameter": "/p/stop"}, {"/p/stop": '{"stands": false}'}, False, False),
+        ({"stop_parameter": "/p/stop"}, {"/p/stop": "not json"}, False, True),
+        ({"stop_parameter": "/p/stop"}, {}, True, True),  # unreadable: stands
+    ],
+)
+def test_the_check_reads_the_stop_fail_closed(
+    monkeypatch, settings, values, broken, stands
+):
+    class SSM:
+        def get_parameter(self, Name):
+            if broken:
+                raise RuntimeError("AccessDenied")
+            if Name not in values:
+                error = Exception("not found")
+                error.response = {"Error": {"Code": "ParameterNotFound"}}
+                raise error
+            return {"Parameter": {"Value": values[Name]}}
+
+    monkeypatch.setattr(check_module, "_config", lambda: settings)
+    monkeypatch.setattr(check_module, "_client", lambda service: SSM())
+    assert check_module._stopped() is stands
+    assert check_module._LOOKUPS.stopped is check_module._stopped
+
+
+def test_a_currency_the_limit_is_not_in_asks_people():
+    euro = run_checks.Case("ap", "1", "EUR", KEY)
+    reason = _write(lookups=_lookups(_grant(), limit=Decimal(5), case=euro))
+    assert "cannot be compared" in reason
+    assert reason.endswith(run_checks.APPROVAL_NEEDED)
+
+
+def test_the_agent_recognises_the_checks_approval_sentence():
+    """The agent asks people for a write the check refused with this sentence
+    (agent/utils/approval_gate.py), so its copy there must be the same."""
+    gate = (
+        REPO / "use-cases/business-operations/agent/utils/approval_gate.py"
+    ).read_text()
+    assert f'APPROVAL_NEEDED = "{run_checks.APPROVAL_NEEDED}"' in gate

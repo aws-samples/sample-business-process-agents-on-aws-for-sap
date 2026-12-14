@@ -9,10 +9,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+} from "@sap-kit/app/ui/table"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sap-kit/app/ui/card"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
 import { Fact, Facts, PartHeader } from "@/components/packs/PartHeader"
 import { usePackDocument } from "@/hooks/usePack"
 import { humanise, type UseCasePack } from "@/lib/registry"
@@ -58,7 +58,15 @@ export function IntakePart({ pack }: { pack: UseCasePack }) {
 
   const p = doc.data.pack
   const source = (p.source ?? {}) as Source
-  const document_check = (p.case_document_check ?? {}) as Record<string, string>
+  // A map covers every write; a list of rules gives each service its own map.
+  const declared = p.case_document_check ?? {}
+  const checked = [
+    ...new Set(
+      (Array.isArray(declared) ? declared : [{ params: declared }]).flatMap(r =>
+        Object.keys((r as { params?: Record<string, string> }).params ?? {})
+      )
+    ),
+  ]
   const services = ((p.sap_service ?? {}) as SapService).services ?? []
   const triage = source.process_type?.default
 
@@ -155,10 +163,9 @@ export function IntakePart({ pack }: { pack: UseCasePack }) {
         <CardContent>
           <Facts>
             <Fact label="Changes">
-              {Object.keys(document_check).length ? (
+              {checked.length ? (
                 <>
-                  Only the case&apos;s own document (
-                  <Ident>{Object.keys(document_check).join(", ")}</Ident>)
+                  Only the case&apos;s own document (<Ident>{checked.join(", ")}</Ident>)
                 </>
               ) : (
                 "Nothing in SAP"

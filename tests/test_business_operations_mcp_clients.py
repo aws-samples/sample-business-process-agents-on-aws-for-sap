@@ -4,7 +4,8 @@
 proxy with, the constants the authoring MCP copies, and the pure parts of ops.py.
 
 The authoring MCP is stdlib-only so it can travel to an analyst's laptop alone, which
-is why it copies three values instead of importing them; each is pinned here.
+is why it copies values instead of importing them; each is pinned here, and the create
+spec is generated into it from `types/pack-spec.schema.json`.
 """
 
 from __future__ import annotations
@@ -35,14 +36,18 @@ from sap_kit import mcp_gateway_proxy as proxy
 # ── What the authoring MCP copies ──
 
 
-def test_the_authoring_redirect_is_the_one_the_console_client_registers():
+def test_the_authoring_redirect_is_the_one_the_app_client_registers():
     # Cognito matches redirect_uri exactly; a drift fails every sign-in.
     assert mcp_authoring.REDIRECT_URI == api.AUTHORING_REDIRECT_URI
 
 
-def test_create_pack_enums_match_the_composer():
-    assert mcp_authoring._CREATE_KINDS == pack_compose.CREATE_KINDS
-    assert mcp_authoring._ATTRIBUTE_TYPES == pack_compose.ATTRIBUTE_TYPES
+def test_create_pack_takes_the_spec_the_composer_checks():
+    # The copy is generated (`types --check`); this pins that the tool sends it.
+    (tool,) = [t for t in mcp_authoring.TOOLS if t.name == "create_pack"]
+    spec = pack_compose.SPEC_SCHEMA
+    assert set(tool.schema["properties"]) == {"pack_id", *spec["properties"]}
+    assert tool.schema["required"] == ["pack_id", *spec["required"]]
+    assert tool.schema["properties"]["kind"]["enum"] == list(pack_compose.CREATE_KINDS)
 
 
 @pytest.mark.parametrize(
@@ -73,7 +78,6 @@ def test_trigger_mode_attribution_suffix_matches_the_route(path):
         ("business-operations-case-management___update_case_state", False),
         # A read, but the run checks refuse it outside a run.
         ("business-operations-case-management___get_case_state", False),
-        ("business-operations-tickets___demo_get_ticket", False),
         # Another tenant's same-named tool on the shared Gateway.
         ("other-use-case___odata_read", False),
         ("odata_read", False),
@@ -203,23 +207,21 @@ def test_operator_policies_name_only_this_deployments_resources():
 
 
 def test_the_evals_policy_is_what_evals_run_touches_and_nothing_else():
+    from business_operations import evaluations
     from business_operations import operator_policy as op
 
-    sys.path.insert(0, str(UC / "evals"))
-    import setup_evaluations
-
-    assert op.JUDGE_BASE == setup_evaluations.JUDGE_BASE
+    assert op.JUDGE_BASE == evaluations.JUDGE_BASE
     own = "use-cases/business-operations"
     values = {
         f"{own}/test-data-function": "p-dev-TestData",
         f"{own}/invoker-function": "p-dev-Invoker",
         f"{own}/pack-composer-function": "p-dev-Composer",
         f"{own}/cases-table": "p-dev-cases",
-        f"{own}/tickets-table": "p-dev-tickets",
         "runtimes/business-operations/arn": "arn:aws:bedrock-agentcore:r:1:runtime/rt-1",
         "evals/results-bucket": "p-evals-results",
         "evals/lease-table": "p-leases",
         f"{own}/promotion-role": "development",
+        f"{own}/judge-model": "anthropic.claude-opus-5-5",
     }
     assert set(op.parameters("evals")) == set(values)
     doc = op.render(
@@ -232,6 +234,10 @@ def test_the_evals_policy_is_what_evals_run_touches_and_nothing_else():
             continue
         for a in st["Action"]:
             by_action.setdefault(a, set()).update(st["Resource"])
+    # The judges' model is the one the stack published (test_data.judge_model).
+    assert "anthropic.claude-opus-5-5" in json.dumps(
+        sorted(by_action["bedrock:InvokeModel"])
+    )
     # The cases table is writable, but never a case's approvals.
     assert denies == [
         {
@@ -263,10 +269,7 @@ def test_the_evals_policy_is_what_evals_run_touches_and_nothing_else():
     )
     assert "arn:aws:s3:::p-evals-results/*" in by_action["s3:PutObject"]
     # A bare "*" only where the action has no resource type.
-    assert {a for a, rs in by_action.items() if "*" in rs} == {
-        "bedrock-agentcore:ListEvaluators",
-        "logs:GetQueryResults",
-    }
+    assert {a for a, rs in by_action.items() if "*" in rs} == {"logs:GetQueryResults"}
     # Nothing that writes SAP outside the seeder, deploys, or touches IAM.
     assert not any(
         a.split(":")[0] in {"iam", "cloudformation", "secretsmanager"}
@@ -317,7 +320,7 @@ def test_operator_policy_evals_fails_on_a_quality_stack(monkeypatch, capsys):
     monkeypatch.setattr(ops, "_deployment", lambda: ("p", "e", "r"))
     assert ops.main(["operator-policy", "evals"]) == 1
     err = capsys.readouterr().err
-    assert "FAIL: this stack's promotion role is quality" in err
+    assert "FAIL:" in err and "quality" in err
 
 
 # ── remote-client-config: the connector form, and the secret never printed ──

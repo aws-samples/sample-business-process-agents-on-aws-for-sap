@@ -28,7 +28,7 @@ What drives the bill, in the order it usually matters:
 | Narrow the OData (Open Data Protocol) reads: a pack's `source.select` for the poller, and procedure steps that name the fields to read | `pack.json`, the procedure (standard operating procedure, SOP) |
 | A cheaper model for a pack, after checking its accuracy with `evals-run` | `model_tier: haiku` in `pack.json` |
 | Lower effort, or clear old tool results from what the model is sent | `model_effort`, `context_editing` in `pack.json` |
-| Limit turns, so a case that loops cannot run without end | `max_turns` in `pack.json` (15 at most) |
+| Limit turns, so a case that loops cannot run without end | `max_turns` in `pack.json` (15 by default, 50 at most; `run_budget` is the brake) |
 | Limit what one run may spend in tokens or estimated USD | `run_budget` in `pack.json` (default 2,000,000 tokens or $0.50) |
 | Limit how many runs go at once, and how often SAP is read again | `pipeline.max_concurrency`, `pipeline.poller_schedule`, `pipeline.sweep_schedule` and a pack's `source.poll` |
 | Keep agent knowledge and API-docs search off until a pack uses them | `knowledge.agent_knowledge.enabled`, `knowledge.api_docs_search` |
@@ -41,11 +41,13 @@ them on a development deployment before you size production.
 
 1. **Cost per case.** Run a set of representative cases. Use the evaluation cases
    (`evals-run --pack <pack> --yes`), which are billed by Amazon Bedrock and post documents to a
-   sandbox SAP client, or a few real cases from the console. Then read the runtime's
+   sandbox SAP client, or a few real cases from the Business Operations app. Then read the runtime's
    `AgentEstimatedCostUSD` metric per process type and model tier: its average and its p90
-   ([dev-tune-cost](../../skills/dev-tune-cost/SKILL.md) has the commands).
+   ([dev-tune-cost](../../skills/dev-tune-cost/SKILL.md) has the commands). A model with no row in
+   the price list (`agent/utils/agent_metrics.py`) is estimated at the highest listed rates, and its
+   traces say `cost_unpriced: true`: add its prices before you read its cost.
 2. **Idle cost.** Activate the cost allocation tags once
-   ([Track costs per component](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/PLATFORM_GUIDE.md#track-costs-per-component)),
+   ([Track costs per component](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/PLATFORM_GUIDE.md#track-costs-per-component)),
    leave the deployment idle with the trigger mode `manual` for a few days, and run `cost-report`.
    What remains is what the deployment costs with no cases.
 3. **Size it:** cases per month times the p90 cost per case, plus the idle cost. Check that

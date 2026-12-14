@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The status the evidence hook records is what the trace, the console and the evals
+"""The status the evidence hook records is what the trace, the app and the evals
 read, so a call SAP refused must be recorded as the failure it is."""
 
 import json

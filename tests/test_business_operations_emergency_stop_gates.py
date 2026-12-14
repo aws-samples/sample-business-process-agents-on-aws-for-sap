@@ -67,7 +67,11 @@ def test_start_runs_is_refused_and_queues_nothing(monkeypatch, standing):
     assert not sqs.sent
 
 
-def test_a_decision_is_refused_before_anything_is_recorded(monkeypatch, standing):
+@pytest.mark.parametrize("decision", ["replied", "approved"])
+def test_a_reply_is_refused_before_anything_is_recorded(
+    monkeypatch, standing, decision
+):
+    # An approval of a write is refused on its proposal too (sap_kit/runs/approvals_api.py).
     from test_business_operations_api import _reply
 
     mod, table, sqs = _cases(
@@ -77,44 +81,10 @@ def test_a_decision_is_refused_before_anything_is_recorded(monkeypatch, standing
             CASE: {"case_id": CASE, "pack_id": "ap", "status": "awaiting_human_input"}
         },
     )
-    response = _reply(mod, "approved", groups=(USERS,))
+    response = _reply(mod, decision, groups=(USERS,))
     _refused(response["statusCode"], json.loads(response["body"]))
     assert not sqs.sent
     assert not table.updates
-
-
-def test_a_ticket_action_is_refused_before_anything_is_recorded(monkeypatch, standing):
-    import test_business_operations_api_tickets as tt
-
-    for k, v in {
-        "API_ALLOWED_CLIENTS": tt.CONSOLE,
-        "USERS_GROUP": USERS,
-        "TICKETS_TABLE_NAME": "tickets",
-        "CASES_TABLE_NAME": "cases",
-        "ENTITLEMENT_MAP": json.dumps(tt._MAP),
-        "AGENT_QUEUE_URL": "q",
-    }.items():
-        monkeypatch.setenv(k, v)
-    with mock.patch("boto3.resource"), mock.patch("boto3.client"):
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "bo_api_tickets_stop", tt.UC / "api" / "tickets" / "index.py"
-        )
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-    mod.QUEUE_URL = "q"
-    event = tt._event(
-        "POST",
-        "/tickets/{id}/action",
-        groups=(USERS,),
-        pathParameters={"id": "TKT-1"},
-        body=json.dumps({"action": "approved"}),
-    )
-    response = mod.handler(event, None)
-    _refused(response["statusCode"], json.loads(response["body"]))
-    mod.table.get_item.assert_not_called()
-    mod.sqs.send_message.assert_not_called()
 
 
 def test_the_producers_gate_queues_nothing(monkeypatch, standing):
@@ -264,3 +234,12 @@ def test_ops_pulls_and_clears_the_stop_through_the_stop_function(monkeypatch, ca
         ),
     ]
     assert ops.emergency_stop(["--yes"]) == 2, "a reason is required"
+
+
+def test_the_stop_module_is_the_kits():
+    from test_business_operations_api import REPO
+
+    link = REPO / "use-cases/business-operations/api/layer/python/emergency_stop.py"
+    # One reader for every stop, the kit's: unreadable stands, only stands:false clears.
+    assert link.is_symlink()
+    assert link.resolve() == (REPO / "sap_kit/emergency_stop.py").resolve()

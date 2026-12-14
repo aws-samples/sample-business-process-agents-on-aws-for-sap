@@ -4,7 +4,6 @@
 import { describe, it, expect } from "vitest"
 import { CaseStatus } from "@/types/cases"
 import type { WorkItem } from "@/types/cases"
-import type { Ticket } from "@/types/tickets"
 import { briefingSentence, chips, greeting, narrationPrompt, queueOrder } from "@/lib/briefing"
 import { digest } from "@/lib/digest"
 import { AP_PACKS } from "@/test/packs"
@@ -22,10 +21,6 @@ function workItem(over: Partial<WorkItem>, attributes: Record<string, unknown> =
     updated_at: new Date(Date.now() - HOUR).toISOString(),
     ...over,
   } as WorkItem
-}
-
-function ticket(over: Partial<Ticket>): Ticket {
-  return { ticket_id: "T-1", status: "open", assigned_to: "z@e.com", ...over } as Ticket
 }
 
 describe("greeting", () => {
@@ -111,8 +106,8 @@ describe("the queue is unwindowed while the cleared count is not", () => {
   ]
 
   it("keeps a case older than the window in the queue and in the queue's count", () => {
-    const backlog = digest(cases, Number.POSITIVE_INFINITY, [])
-    const recent = digest(cases, 24, [])
+    const backlog = digest(cases, Number.POSITIVE_INFINITY)
+    const recent = digest(cases, 24)
 
     expect(queueOrder(backlog, new Set()).map(e => e.row.caseId)).toEqual(["OLD-1"])
     expect(backlog.waitingCount).toBe(1)
@@ -125,8 +120,8 @@ describe("the queue is unwindowed while the cleared count is not", () => {
   })
 
   it("labels the windowed count with the window and the queue count without one", () => {
-    const backlog = digest(cases, Number.POSITIVE_INFINITY, [])
-    const recent = digest(cases, 24, [])
+    const backlog = digest(cases, Number.POSITIVE_INFINITY)
+    const recent = digest(cases, 24)
     const labels = chips(backlog, recent, 0, "24")
     expect(labels.find(c => c.label.includes("last 24 hours"))?.label).toBe(
       "cleared without you in the last 24 hours"
@@ -136,32 +131,15 @@ describe("the queue is unwindowed while the cleared count is not", () => {
 })
 
 describe("queueOrder", () => {
-  it("puts yours first, then oldest first", () => {
+  it("puts waiting cases oldest first", () => {
     const cases = [
-      workItem({
-        case_id: "MINE-NEW",
-        ticket_id: "T-MINE",
-        inquiry_sent_at: "2026-08-28T09:00:00Z",
-      }),
-      workItem({
-        case_id: "THEIRS-OLD",
-        ticket_id: "T-THEM",
-        inquiry_sent_at: "2026-08-20T09:00:00Z",
-      }),
-      workItem({
-        case_id: "MINE-OLD",
-        ticket_id: "T-MINE2",
-        inquiry_sent_at: "2026-08-21T09:00:00Z",
-      }),
+      workItem({ case_id: "NEW", inquiry_sent_at: "2026-08-28T09:00:00Z" }),
+      workItem({ case_id: "OLD", inquiry_sent_at: "2026-08-20T09:00:00Z" }),
+      workItem({ case_id: "MID", inquiry_sent_at: "2026-08-21T09:00:00Z" }),
     ]
-    const tickets = [
-      ticket({ ticket_id: "T-MINE", assigned_to: "z@e.com" }),
-      ticket({ ticket_id: "T-MINE2", assigned_to: "Z@E.com" }),
-      ticket({ ticket_id: "T-THEM", assigned_to: "other@e.com" }),
-    ]
-    const d = digest(cases, Number.POSITIVE_INFINITY, tickets)
+    const d = digest(cases, Number.POSITIVE_INFINITY)
     const order = queueOrder(d, new Set(["z@e.com"])).map(e => e.row.caseId)
-    expect(order).toEqual(["MINE-OLD", "MINE-NEW", "THEIRS-OLD"])
+    expect(order).toEqual(["OLD", "MID", "NEW"])
   })
 
   it("puts blocked cases after waiting ones, never dropping them", () => {
@@ -169,7 +147,7 @@ describe("queueOrder", () => {
       workItem({ case_id: "BLOCKED-1", status: CaseStatus.ManualReviewRequired }),
       workItem({ case_id: "WAITING-1" }),
     ]
-    const d = digest(cases, Number.POSITIVE_INFINITY, [])
+    const d = digest(cases, Number.POSITIVE_INFINITY)
     expect(queueOrder(d, new Set()).map(e => [e.kind, e.row.caseId])).toEqual([
       ["waiting", "WAITING-1"],
       ["blocked", "BLOCKED-1"],
@@ -177,9 +155,9 @@ describe("queueOrder", () => {
   })
 
   it("never calls a case with no known owner yours", () => {
-    // No ticket at all: digest reports ownerKnown false, so this must stay unassigned even
-    // when the operator's own address is the one we are matching against.
-    const d = digest([workItem({ case_id: "ORPHAN" })], Number.POSITIVE_INFINITY, [])
+    // Nothing records who holds a waiting case: digest reports ownerKnown false, so this
+    // must stay unassigned even when the operator's own address is the one matched against.
+    const d = digest([workItem({ case_id: "ORPHAN" })], Number.POSITIVE_INFINITY)
     const [entry] = queueOrder(d, new Set(["z@e.com"]))
     expect(entry.mine).toBe(false)
     expect(entry.owner).toBeNull()
@@ -203,8 +181,8 @@ describe("briefingSentence", () => {
 
   it("states the window's clearing and the whole backlog, and says so", () => {
     const cases = [cleared, workItem({ case_id: "W-1" })]
-    const backlog = digest(cases, Number.POSITIVE_INFINITY, [])
-    const recent = digest(cases, 24, [])
+    const backlog = digest(cases, Number.POSITIVE_INFINITY)
+    const recent = digest(cases, 24)
     const sentence = briefingSentence(backlog, recent, "24")
     expect(sentence).toContain("last 24 hours")
     expect(sentence).toContain("1 case is waiting on a person")
@@ -212,14 +190,14 @@ describe("briefingSentence", () => {
   })
 
   it("says plainly when nothing needs a person", () => {
-    const d = digest([cleared], Number.POSITIVE_INFINITY, [])
+    const d = digest([cleared], Number.POSITIVE_INFINITY)
     expect(briefingSentence(d, d, "24")).toContain(
       "Nothing is waiting on a person and nothing is blocked."
     )
   })
 
   it("makes no value or spend claim about a window nothing happened in", () => {
-    const d = digest([], Number.POSITIVE_INFINITY, [])
+    const d = digest([], Number.POSITIVE_INFINITY)
     const sentence = briefingSentence(d, d, "24")
     expect(sentence).toContain("Nothing is waiting on a person")
     // Zero is a value; "nothing in the window" is no claim to make.
@@ -233,7 +211,7 @@ describe("briefingSentence", () => {
     const cases = [
       workItem({ case_id: "W-1", cost_summary: { total_cost_usd: 0.04 } } as Partial<WorkItem>),
     ]
-    const d = digest(cases, 24, [])
+    const d = digest(cases, 24)
     expect(d.total).toBe(1)
     expect(d.postedCount).toBe(0)
     const sentence = briefingSentence(d, d, "24")
@@ -246,7 +224,6 @@ describe("briefingSentence", () => {
     const d = digest(
       [posted({ case_id: "P-1" }, { amount: 1200, currency: "EUR" })],
       24,
-      [],
       AP_PACKS
     )
     const sentence = briefingSentence(d, d, "24")
@@ -262,7 +239,7 @@ describe("briefingSentence", () => {
       posted({ case_id: "P-1" }, { amount: 1200, currency: "EUR" }),
       posted({ case_id: "P-2" }),
     ]
-    const d = digest(cases, 24, [], AP_PACKS)
+    const d = digest(cases, 24, AP_PACKS)
     expect(d.valuePartial).toBe(true)
     expect(briefingSentence(d, d, "24")).toContain("At least 1,200.00 EUR")
   })
@@ -271,8 +248,8 @@ describe("briefingSentence", () => {
 describe("narrationPrompt", () => {
   it("hands the model the figures rather than asking it to compute them", () => {
     const cases = [workItem({ case_id: "W-1", inquiry_sent_at: "2026-08-20T09:00:00Z" })]
-    const backlog = digest(cases, Number.POSITIVE_INFINITY, [])
-    const recent = digest(cases, 24, [])
+    const backlog = digest(cases, Number.POSITIVE_INFINITY)
+    const recent = digest(cases, 24)
     const [oldest] = queueOrder(backlog, new Set())
     const prompt = narrationPrompt("Jane", backlog, recent, "24", oldest)
 
@@ -287,7 +264,7 @@ describe("narrationPrompt", () => {
   })
 
   it("omits the oldest-case line when there is no queue", () => {
-    const d = digest([], Number.POSITIVE_INFINITY, [])
+    const d = digest([], Number.POSITIVE_INFINITY)
     expect(narrationPrompt(null, d, d, "24", undefined)).not.toContain("waited longest")
   })
 
@@ -304,7 +281,7 @@ describe("narrationPrompt", () => {
         ],
       }),
     ]
-    const backlog = digest(cases, Number.POSITIVE_INFINITY, [])
+    const backlog = digest(cases, Number.POSITIVE_INFINITY)
     const [oldest] = queueOrder(backlog, new Set())
     const prompt = narrationPrompt("Jane", backlog, backlog, "24", oldest)
 
@@ -313,7 +290,7 @@ describe("narrationPrompt", () => {
   })
 
   it("leaves the greeting to the band, which is the only half that knows the hour", () => {
-    const d = digest([], 24, [])
+    const d = digest([], 24)
     expect(narrationPrompt("Jane", d, d, "24", undefined)).toContain(
       "do not open with a greeting of your own"
     )
@@ -323,14 +300,10 @@ describe("narrationPrompt", () => {
 describe("chips", () => {
   it("splits waiting into yours and theirs only when something is yours", () => {
     const cases = [
-      workItem({ case_id: "A", ticket_id: "T-MINE" }),
-      workItem({ case_id: "B", ticket_id: "T-THEM" }),
+      workItem({ case_id: "A" }),
+      workItem({ case_id: "B" }),
     ]
-    const tickets = [
-      ticket({ ticket_id: "T-MINE", assigned_to: "z@e.com" }),
-      ticket({ ticket_id: "T-THEM", assigned_to: "other@e.com" }),
-    ]
-    const backlog = digest(cases, Number.POSITIVE_INFINITY, tickets)
+    const backlog = digest(cases, Number.POSITIVE_INFINITY)
     const split = chips(backlog, backlog, 1, "24").map(c => c.label)
     expect(split).toContain("ready for you")
     expect(split).toContain("waiting on someone else")

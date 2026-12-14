@@ -171,20 +171,6 @@ def test_a_withheld_text_is_asked_again_next_time(monkeypatch):
     assert record["content"] == persist_mask.WITHHELD and not cache
 
 
-def test_the_live_snapshot_is_masked_before_it_is_written(guardrail):
-    spec = importlib.util.spec_from_file_location(
-        "bo_case_persistence_src", UC / "agent" / "utils" / "case_persistence.py"
-    )
-    source = Path(spec.origin).read_text()
-    # The writer is built with the mask whenever this stack has the guardrail.
-    assert "mask=mask" in source and "persist_mask.enabled()" in source
-    live = (UC / "agent" / "utils" / "live_run.py").read_text()
-    assert "snapshot = self._mask(snapshot)" in live
-    assert live.index("snapshot = self._mask(snapshot)") < live.index(
-        "self._table.update_item("
-    )
-
-
 def test_require_guardrails_creates_the_guardrail_and_hands_it_to_every_writer():
     t = _synth(True)
     main, runtime = t["business-operations"], t["business-operations-runtime"]

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """business-operations agent: what every Amazon Bedrock model is built with, and what it costs."""
 
+import ast
 import importlib
 import sys
 from pathlib import Path
@@ -88,6 +89,12 @@ def test_temperature_omitted_for_models_that_reject_it(model_id):
 @pytest.mark.parametrize("model_id", ACCEPTS_SAMPLING)
 def test_temperature_kept_where_still_accepted(model_id):
     assert sampling_kwargs(model_id, 0.1) == {"temperature": 0.1}
+
+
+@pytest.mark.parametrize("model_id", ACCEPTS_SAMPLING + ["us.anthropic.claude-next-9"])
+def test_no_temperature_is_sent_unless_one_is_configured(model_id):
+    # A model this file does not list yet gets no parameter it may reject.
+    assert sampling_kwargs(model_id, None) == {}
 
 
 def test_every_shipped_tier_default_is_explicitly_classified():
@@ -181,12 +188,12 @@ def test_an_unusable_override_falls_back_rather_than_reaching_the_model(
     assert max_tokens_kwargs() == {"max_tokens": _DEFAULT_MAX_TOKENS}
 
 
-def test_the_agent_takes_the_ceiling_from_here():
-    """The agent may not construct a BedrockModel without it. Read from source rather
-    than by constructing the agent, which needs the whole runtime."""
-    # The call, not the splat: basic_agent.py hoists it into `token_ceiling` so the
-    # [COST] line can report the number without invoking the helper twice.
-    assert "max_tokens_kwargs()" in _AGENT.read_text(encoding="utf-8")
+def test_the_agent_builds_its_model_with_these_helpers():
+    """An AST read, since constructing the agent needs the whole runtime: the token
+    ceiling and the pack's request fields both come from here."""
+    tree = ast.parse(_AGENT.read_text(encoding="utf-8"))
+    called = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert {"max_tokens_kwargs", "request_fields_kwargs", "sampling_kwargs"} <= called
 
 
 def test_an_unset_effort_and_editing_send_no_request_fields():
@@ -237,58 +244,39 @@ def test_context_editing_omits_the_thresholds_it_was_not_given():
     }
 
 
-def test_the_orchestrator_takes_its_request_fields_from_the_pack():
-    assert "**request_fields_kwargs(config)" in _AGENT.read_text(encoding="utf-8")
-
-
 # ── The runtime's cost estimate is priced by model id, never by tier. ──
 
 
 M = 1_000_000
 
 
-@pytest.mark.parametrize(
-    "model_id, want",
-    [
-        ("us.anthropic.claude-sonnet-5-5", 2.20),
-        ("global.anthropic.claude-sonnet-5-5", 2.00),
-        ("us.anthropic.claude-haiku-5-5", 0.11),
-        ("global.anthropic.claude-haiku-5-5", 0.10),
-        ("us.anthropic.claude-opus-5-5", 4.40),
-        ("global.anthropic.claude-opus-5-5", 4.00),
-        ("us.anthropic.claude-sonnet-5", 2.20),
-        ("us.anthropic.claude-haiku-4-5-20251001-v1:0", 1.10),
-        ("us.anthropic.claude-sonnet-4-6", 3.30),
-        ("global.anthropic.claude-sonnet-4-6", 3.00),
-    ],
-)
-def test_input_rate_is_the_models_own(model_id, want):
-    assert model_prices(model_id)["input"] == want
+def test_every_listed_model_has_prices_and_every_tier_default_is_listed():
+    for model, rates in agent_metrics._PRICING.items():
+        assert rates["input"] > 0 and rates["output"] > 0, model
+    # An unlisted model is budgeted at the highest rates (below): price a new default.
+    for model_id in _shipped_tier_defaults():
+        assert agent_metrics.is_priced(model_id), model_id
 
 
-def test_sonnet_5_5_is_not_priced_as_sonnet_5():
-    # Same input/output rate, but Sonnet 5.5 cache reads are half Sonnet 5's.
-    assert model_prices("us.anthropic.claude-sonnet-5-5")["cache_read"] == 0.11
-    assert model_prices("us.anthropic.claude-sonnet-5")["cache_read"] == 0.22
+def test_the_longest_listed_fragment_prices_a_model(monkeypatch):
+    # So `claude-sonnet-5-5` is never priced as `claude-sonnet-5`, and a `global.` row wins.
+    short, long = {"input": 1, "output": 1}, {"input": 2, "output": 2}
+    monkeypatch.setattr(agent_metrics, "_PRICING", {"m-5": short, "m-5-5": long})
+    assert model_prices("us.m-5-5") is long
+    assert model_prices("us.m-5") is short
 
 
 def test_cache_reads_are_not_billed_twice_as_input():
-    cost = _estimate_cost("us.anthropic.claude-haiku-5-5", M, 0, M // 2, 0)
-    assert cost == pytest.approx(0.5 * 0.11 + 0.5 * 0.011)
+    model = _shipped_tier_defaults()[0]
+    rates = model_prices(model)
+    cost = _estimate_cost(model, M, 0, M // 2, 0)
+    assert cost == pytest.approx(0.5 * rates["input"] + 0.5 * rates["cache_read"])
 
 
-def test_an_unlisted_model_falls_back_without_raising():
-    assert (
-        model_prices("us.anthropic.claude-opus-9")
-        is agent_metrics._PRICING[agent_metrics._FALLBACK_MODEL]
-    )
-
-
-def test_opus_5_5_rates_are_the_price_list_rates():
-    # AWS Price List, AmazonBedrockFoundationModels us-west-2, publication 2026-10-12.
-    assert model_prices("us.anthropic.claude-opus-5-5") == {
-        "input": 4.40,
-        "output": 22.00,
-        "cache_read": 0.22,
-        "cache_write": 5.50,
-    }
+def test_an_unlisted_model_is_unpriced_and_budgeted_at_the_highest_rates(capsys):
+    unlisted = "us.anthropic.claude-opus-9"
+    assert model_prices(unlisted) is None and not agent_metrics.is_priced(unlisted)
+    model_prices(unlisted)
+    assert capsys.readouterr().out.count("No price for model") == 1  # logged once
+    dearest = max(agent_metrics._PRICING.values(), key=lambda p: p["output"])
+    assert _estimate_cost(unlisted, 0, M, 0, 0) == pytest.approx(dearest["output"])

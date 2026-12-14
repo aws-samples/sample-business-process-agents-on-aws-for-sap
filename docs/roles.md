@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 Who does what in SAP exception handling, and what gives each role its access today. A role is
 a job, not a person. In a small team, one person can have several roles. The platform roles and
-the SAP roles are in [Roles](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/roles.md).
+the SAP roles are in [Roles](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/roles.md).
 
 This use case adds roles in two scopes:
 
@@ -32,10 +32,10 @@ This use case adds roles in two scopes:
 | **Control owner** | The controls on SAP writes: the limits, who approves, the checks before every write, the verifier (a second model that must agree with a payment write), and the tolerances those checks enforce | `business-operations-limit-owners`, plus the pack's `entitlement.limit_groups` where the pack sets them, to lower a limit in one deployment. Limit ceilings, approvers and checks are part of the pack's structure, which only `business-operations-pack-admins` can change |
 | **Case worker** | Working cases: starting runs while the trigger mode is `manual` (**Process** on a case, or **Start *n* runs** on **Cases**), asking the agent about a case, rating finished cases. A run that a case worker starts may post SAP writes up to the pack's auto-write limit with no approval | `business-operations-case-workers`, plus the pack's `entitlement.process_groups` where the pack sets them, to start runs. The pack's `entitlement.groups` to see cases and ask about them. Only an approver can answer the agent's question or decide a case |
 | **Approver** | Approving or denying one proposed SAP write. Making every other decision on a case, including a reply to the agent's question. Above the two-approver limit, a second, different approver must also approve | The pack's `entitlement.approve_groups` |
-| **Auditor** | Reviewing cases, approvals, pack versions and the audit trail | Cases through the pack's `entitlement.groups`. Versions and audit records through `ops.py` with AWS credentials. There is no read-only console role |
+| **Auditor** | Reviewing cases, approvals, pack versions and the audit trail | Cases through the pack's `entitlement.groups`. Versions and audit records through `ops.py` with AWS credentials. There is no read-only role in the Business Operations app |
 
-Every console route also needs `business-operations-users`. The names of a pack's groups start
-with `business-operations-` because all use cases share the user pool ([Security](security.md#console-permissions)).
+Every route of the app also needs `business-operations-users`. The names of a pack's groups start
+with `business-operations-` because all use cases share the user pool ([Security](security.md#app-permissions)).
 
 ## Pack parts and their owners
 
@@ -57,8 +57,9 @@ are the operator's. A pack's own contacts are its authors'.
 
 What the code enforces:
 
-- An approval counts only when it comes from a member of the pack's approver group who did not
-  raise the ticket. Above `DUAL_APPROVAL_LIMIT_USD`, two different approvers must approve.
+- An approval counts only when it comes from a member of the pack's approver group, and in
+  production not from the person who started the run. Above `DUAL_APPROVAL_LIMIT_USD`, two
+  different approvers must approve.
 - Quality and production deployments refuse every edit to a pack or procedure. A change reaches
   them only as an imported version with a change reference. Each version records who edited it.
 
@@ -83,7 +84,7 @@ Find your role. Each row starts with the page to read first. The other pages giv
 
 ### Pages for platform and SAP roles
 
-The platform and SAP roles read [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/next-steps.md) first. These
+The platform and SAP roles read [Next steps](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/next-steps.md) first. These
 are this use case's pages for them:
 
 | You are | Read first | Then |
@@ -99,7 +100,7 @@ are this use case's pages for them:
 | You are | Read first | Then |
 |---|---|---|
 | **AI engineer adding an SAP process** | The [`dev-new-sap-process`](../skills/dev-new-sap-process/SKILL.md) skill, run by your coding assistant | [Packs](packs.md), [Decisions](decisions.md) for why it is built this way, [evaluation runs](operating/evals.md) |
-| **Operator** (runs it day to day) | [The operator console](console.md), then [Operations](operating.md): commands, monitoring, cost, troubleshooting | [Configuration](configuration.md), [Pack promotion](packs/promotion.md), [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/TROUBLESHOOTING.md), the [`ops-run-case`](../skills/ops-run-case/SKILL.md) skill on a deployed stack |
+| **Operator** (runs it day to day) | [Business Operations app](app.md), then [Operations](operating.md): commands, monitoring, cost, troubleshooting | [Configuration](configuration.md), [Pack promotion](packs/promotion.md), [Troubleshooting](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/TROUBLESHOOTING.md), the [`ops-run-case`](../skills/ops-run-case/SKILL.md) skill on a deployed stack |
 
 ### Pages for pack roles
 
@@ -107,6 +108,6 @@ are this use case's pages for them:
 |---|---|---|
 | **Process owner or process analyst** (accounts payable lead, finance operations) | [Process owner guide](for-process-owners.md): how the standard operating procedures (SOPs) decide what the business process agent does, and who may change what | A shipped procedure, such as [price variance](../packs/finance_ops/sops/price_variance.txt), [Lifecycle](lifecycle.md) for what happens to a case, the [`owner-author-sop`](../skills/owner-author-sop/SKILL.md) skill |
 | **Control owner** | [Controls and evidence](controls-and-evidence.md): every path that changes SAP, who decides, and where the record is | [Approvals](for-process-owners.md#approvals), [Rules, limits and contacts](packs.md#rules-limits-and-contacts), the [use case's production checklist](production-checklist.md), the `sec-production-check` skill on a stack |
-| **Case worker or approver** | [The operator console](console.md) | [Human decision](lifecycle.md#5-human-decision) in the case lifecycle |
+| **Case worker or approver** | [Business Operations app](app.md) | [Human decision](lifecycle.md#5-human-decision) in the case lifecycle |
 | **Auditor** | [Controls and evidence](controls-and-evidence.md) | [Closure and feedback](lifecycle.md#6-closure-and-feedback), [Pack status](packs/status.md), [Separation of duties](#separation-of-duties) |
 

@@ -41,11 +41,6 @@ def _agent_utils(*names):
         sys.modules.update(held)
 
 
-def _skill_router():
-    (sr,) = _agent_utils("skill_router")
-    return sr
-
-
 @pytest.fixture
 def overrides(monkeypatch):
     monkeypatch.setenv("CONFIG_TABLE", "cfg-table")
@@ -158,11 +153,12 @@ def test_a_stale_rule_override_row_is_ignored_and_logged_once(overrides, caplog)
 
 def test_the_limit_symbols_are_the_ones_the_api_and_the_run_checks_hold():
     import pack_tiers
+    import run_hooks
     from business_operations_check import run_checks
 
     (mod,) = _agent_utils("config_overrides")
     assert mod.LIMIT_SYMBOLS == pack_tiers.LIMIT_SYMBOLS
-    assert mod.LIMIT_SYMBOLS == {run_checks.LIMIT_SYMBOL, run_checks.DUAL_LIMIT_SYMBOL}
+    assert mod.LIMIT_SYMBOLS == {run_checks.LIMIT_SYMBOL, run_hooks.DUAL_LIMIT_SYMBOL}
 
 
 @pytest.mark.parametrize(
@@ -217,53 +213,67 @@ def test_an_empty_pack_id_does_not_query_the_contact_namespace(overrides):
     overrides._table.query.assert_not_called()
 
 
-# The reader is only useful if both substitution paths consult it. These two pin
-# the seam — a plausible refactor that drops the merge in either place would leave
-# every unit above passing while operator edits silently did nothing.
+# The rules every path shares (the prompt, `load_sop`, the knowledge search): the
+# overrides reader is consulted, and only for what the pack declares.
 
 
-def test_a_lowered_limit_wins_over_the_packs_value_in_the_prompt(monkeypatch):
-    sr = _skill_router()
-    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
-    monkeypatch.setattr(
-        sr.config_overrides, "constant_overrides", lambda _: {"AUTO_WRITE_LIMIT_USD": 9}
+def _substitute(overrides, monkeypatch, text, contacts, constants, limits=None):
+    monkeypatch.setattr(overrides, "constant_overrides", lambda _: limits or {})
+    return overrides.substitute(text, contacts, constants, "finance_ops")
+
+
+def test_a_lowered_limit_wins_over_the_packs_value(overrides, monkeypatch):
+    text = _substitute(
+        overrides,
+        monkeypatch,
+        "up to {{AUTO_WRITE_LIMIT_USD}}",
+        {},
+        {"AUTO_WRITE_LIMIT_USD": 50},
+        {"AUTO_WRITE_LIMIT_USD": 9},
     )
-    config = {"pack_id": "finance_ops", "constants": {"AUTO_WRITE_LIMIT_USD": 50}}
-    assert sr._substitute("up to {{AUTO_WRITE_LIMIT_USD}}", config) == "up to 9"
+    assert text == "up to 9"
 
 
-def test_an_override_for_an_undeclared_symbol_cannot_introduce_one(monkeypatch):
-    sr = _skill_router()
-    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
-    monkeypatch.setattr(
-        sr.config_overrides, "constant_overrides", lambda _: {"SMUGGLED_LIMIT": 1}
-    )
-    config = {"pack_id": "finance_ops", "constants": {"QTY_VARIANCE_PCT": 5}}
+def test_an_override_for_an_undeclared_symbol_cannot_introduce_one(
+    overrides, monkeypatch
+):
     text = "cap {{SMUGGLED_LIMIT}}"
     # Verbatim, exactly as for any undeclared symbol: a value nothing declared is
     # a typo, and blanking it would hide the typo behind a working-looking prompt.
-    assert sr._substitute(text, config) == text
+    assert (
+        _substitute(
+            overrides,
+            monkeypatch,
+            text,
+            {},
+            {"QTY_VARIANCE_PCT": 5},
+            {"SMUGGLED_LIMIT": 1},
+        )
+        == text
+    )
 
 
-def test_a_contact_declared_with_no_value_stays_a_visible_placeholder(monkeypatch):
-    sr = _skill_router()
+def test_a_contact_declared_with_no_value_stays_a_visible_placeholder(
+    overrides, monkeypatch
+):
     # A contact key declared with no address arrives with a null. Rendering it would
     # put the literal string "None" in front of the model as an address to email.
-    monkeypatch.setattr(
-        sr.config_overrides, "contacts", lambda _p="": {"CONTACT_PROCUREMENT": None}
-    )
     text = "escalate to {{CONTACT_PROCUREMENT}}"
-    assert sr._substitute(text, {}) == text
+    contacts = {"CONTACT_PROCUREMENT": None}
+    assert _substitute(overrides, monkeypatch, text, contacts, {}) == text
 
 
-def test_a_threshold_of_zero_still_substitutes(monkeypatch):
-    sr = _skill_router()
+def test_a_threshold_of_zero_still_substitutes(overrides, monkeypatch):
     # The empty-value rule is not a falsiness check: zero tolerance is a real
     # tolerance, and leaving {{...}} here would read as a config defect.
-    monkeypatch.setattr(sr.config_overrides, "contacts", lambda _p="": {})
-    monkeypatch.setattr(sr.config_overrides, "constant_overrides", lambda _: {})
-    config = {"pack_id": "finance_ops", "constants": {"PRICE_VARIANCE_PCT": 0}}
-    assert sr._substitute("above {{PRICE_VARIANCE_PCT}}%", config) == "above 0%"
+    text = _substitute(
+        overrides,
+        monkeypatch,
+        "above {{PRICE_VARIANCE_PCT}}%",
+        {},
+        {"PRICE_VARIANCE_PCT": 0},
+    )
+    assert text == "above 0%"
 
 
 _PARITY_TEXT = (
@@ -272,29 +282,16 @@ _PARITY_TEXT = (
 )
 
 
-def test_the_prompt_resolves_constants_and_digit_bearing_contacts(monkeypatch):
-    # The earlier system's two copies of the placeholder rules once disagreed about a
-    # contact key with a digit in it; the shared rules must resolve it.
-    sr = _skill_router()
-    monkeypatch.setattr(
-        sr.config_overrides,
-        "contacts",
-        lambda _p="": {
-            "CONTACT_AP_TEAM": "ap@example.com",
-            "CONTACT_TIER2_OWNER": "t2@example.com",
-        },
-    )
-    monkeypatch.setattr(sr.config_overrides, "constant_overrides", lambda _: {})
-    text = sr._substitute(
-        _PARITY_TEXT, {"pack_id": "finance_ops", "constants": {"QTY_VARIANCE_PCT": 5}}
+def test_constants_and_digit_bearing_contacts_resolve(overrides, monkeypatch):
+    # Two copies of the placeholder rules can disagree about a contact key with a digit
+    # in it; the one shared rule set must resolve it.
+    contacts = {
+        "CONTACT_AP_TEAM": "ap@example.com",
+        "CONTACT_TIER2_OWNER": "t2@example.com",
+    }
+    text = _substitute(
+        overrides, monkeypatch, _PARITY_TEXT, contacts, {"QTY_VARIANCE_PCT": 5}
     )
     assert "5%" in text
     assert "t2@example.com" in text
     assert "{{UNDECLARED}}" in text
-
-
-def test_the_router_keeps_no_placeholder_pattern_of_its_own():
-    # A re-added local regex is how the earlier system's two copies drifted the first time.
-    source = (AGENT / "utils" / "skill_router.py").read_text(encoding="utf-8")
-    assert "config_overrides.substitute" in source
-    assert r"\{\{" not in source

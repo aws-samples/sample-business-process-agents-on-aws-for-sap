@@ -23,37 +23,9 @@ import { citationOf, segmentsOf } from "@/lib/caseTimeline"
  * a blank cell reads as "the field was empty", which is a different claim.
  */
 
-export type RowState =
-  /** Baseline read holds a different value. */
-  | "changed"
-  /** Baseline read holds the same value — the write was a no-op for this field. */
-  | "unchanged"
-  /** No before value on record: no matching read, or a create. */
-  | "no-baseline"
-  /** A stated current value that a read in this run agrees with. */
-  | "verified"
-  /** A stated current value that a read in this run contradicts. */
-  | "mismatch"
-  /** A stated current value with no read to check it against. */
-  | "unverified"
-
-export interface DiffRow {
-  name: string
-  before?: string
-  after: string
-  state: RowState
-  /**
-   * What a read in this run actually holds. Only set on `mismatch`, where knowing
-   * the claim is wrong is not enough to act on — the reviewer needs the real value.
-   */
-  observed?: string
-}
-
-export interface FunctionImportCard {
-  fn: string
-  target?: string
-  params: EvidenceField[]
-}
+// The rows WriteDiff renders are the app kit's; this module builds them.
+import type { DiffRow, FunctionImportCard } from "@sap-kit/app/approvals/diffRows"
+export type { DiffRow, FunctionImportCard, RowState } from "@sap-kit/app/approvals/diffRows"
 
 /**
  * `fields` arrives as JSON from DynamoDB and `Evidence`'s index signature admits any

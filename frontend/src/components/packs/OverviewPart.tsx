@@ -5,13 +5,13 @@ import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ChevronRight } from "lucide-react"
 import { toast } from "sonner"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
-import { Input } from "@/components/ui/input"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sap-kit/app/ui/card"
+import { Button } from "@sap-kit/app/ui/button"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { Input } from "@sap-kit/app/ui/input"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@sap-kit/app/ui/field"
 import {
   Item,
   ItemActions,
@@ -19,7 +19,7 @@ import {
   ItemDescription,
   ItemGroup,
   ItemTitle,
-} from "@/components/ui/item"
+} from "@sap-kit/app/ui/item"
 import { DetailLayout } from "@/components/layout/DetailLayout"
 import { TriggerModeSwitch } from "@/components/TriggerModeSwitch"
 import { stopStands } from "@/components/EmergencyStop"
@@ -321,7 +321,7 @@ function Contacts({ pack }: { pack: UseCasePack }) {
               {symbols.map(s => {
                 const c = contacts[s]
                 const name = humanise(contactKey(s))
-                const cites = c.cited_by.map(humanise).join(", ")
+                const cites = (c.cited_by ?? []).map(humanise).join(", ")
                 return (
                   <Field key={s}>
                     <FieldLabel htmlFor={`pack-contact-${s}`}>

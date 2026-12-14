@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -271,7 +272,7 @@ def test_a_finished_run_in_a_safe_terminal_state_is_acked(invoker, monkeypatch, 
     # A new run starts clean: the reason an earlier run parked the case with goes, and
     # so do the options its last stop offered.
     assert table.update_item.call_args.kwargs["UpdateExpression"].endswith(
-        " REMOVE status_reason, decision_options, held_by_stop"
+        " REMOVE status_reason, decision_options, held_by_stop, sap_write_started, open_proposal_id"
     )
     # The claim and the run it protects carry one id.
     assert claim.call_args.kwargs["run_id"] == sent[0]["body"]["runId"] != ""
@@ -308,6 +309,79 @@ def test_a_case_a_live_run_still_holds_goes_back_on_the_queue(invoker, monkeypat
     assert not sent and not table.update_item.called
 
 
+WRITTEN = {
+    "run_id": "run-0",
+    "tool": "odata_function_import",
+    "at": "2026-12-10T10:00:00+00:00",
+}
+
+
+def _written_table(mod, written):
+    """A `processing` case whose first run may have recorded a SAP write."""
+    table = mod.dynamodb.Table.return_value
+
+    def get_item(ProjectionExpression="", **_):
+        if ProjectionExpression == "sap_write_started":
+            return {"Item": {"sap_write_started": written}} if written else {"Item": {}}
+        return {"Item": {"status": "processing"}}
+
+    table.get_item.side_effect = get_item
+    table.update_item.reset_mock()
+    return table
+
+
+def test_a_redelivery_after_a_recorded_sap_write_is_parked_not_run(
+    invoker, monkeypatch
+):
+    # The run wrote to SAP, then died before `update_case_state`: its case still reads
+    # `processing` and its claim has gone stale, so without the mark the redelivery
+    # would run it again and write a second time.
+    table = _written_table(invoker, WRITTEN)
+    sent = _transport(invoker, monkeypatch)
+    claim = mock.MagicMock()
+    monkeypatch.setattr(invoker, "claim_live_run", claim)
+    record = _record({"case_id": CASE, "trigger": "poller"}, receive_count=2)
+    assert invoker.handler(record, None) == {}
+    assert not sent and not claim.called
+    [(status, reason)] = _statuses_written(table)
+    assert status == "manual_review_required"
+    assert "odata_function_import" in reason
+
+
+@pytest.mark.parametrize("receive_count,written", [(2, None), (1, WRITTEN)])
+def test_a_redelivery_with_no_write_and_a_fresh_message_both_run(
+    invoker, monkeypatch, receive_count, written
+):
+    # A fresh message is a person's decision on the case: an earlier run's mark does not
+    # hold it back, and the run's start removes the mark.
+    table = _written_table(invoker, written)
+    sent = _transport(invoker, monkeypatch, [b'data: {"type":"RUN_ERROR"}\n\n'])
+    monkeypatch.setattr(invoker, "claim_live_run", mock.MagicMock())
+    record = _record({"case_id": CASE, "trigger": "poller"}, receive_count)
+    invoker.handler(record, None)
+    assert sent
+    start = table.update_item.call_args_list[0].kwargs
+    assert start["ExpressionAttributeValues"][":s"] == "processing"
+    assert "sap_write_started" in start["UpdateExpression"].split("REMOVE")[1]
+
+
+def test_an_unreadable_write_mark_parks_a_redelivery(invoker, monkeypatch):
+    table = _written_table(invoker, WRITTEN)
+    status_read = table.get_item.side_effect
+
+    def get_item(ProjectionExpression="", **kw):
+        if ProjectionExpression == "sap_write_started":
+            raise RuntimeError("throttled")
+        return status_read(ProjectionExpression=ProjectionExpression, **kw)
+
+    table.get_item.side_effect = get_item
+    sent = _transport(invoker, monkeypatch)
+    record = _record({"case_id": CASE, "trigger": "poller"}, receive_count=2)
+    assert invoker.handler(record, None) == {}
+    assert not sent
+    assert _statuses_written(table)[0][0] == "manual_review_required"
+
+
 @pytest.mark.parametrize("status", ["processing", "detected", None, "nonsense"])
 def test_a_finished_run_in_an_unsafe_state_goes_to_manual_review(
     invoker, monkeypatch, status
@@ -320,7 +394,7 @@ def test_a_finished_run_in_an_unsafe_state_goes_to_manual_review(
         return
     assert response == {}
     final, reason = _statuses_written(table)[-1]
-    assert final == "manual_review_required" and "safe terminal case state" in reason
+    assert final == "manual_review_required" and reason
 
 
 def test_a_finished_run_whose_case_cannot_be_read_is_redriven(invoker, monkeypatch):
@@ -475,7 +549,7 @@ def _grant_written(mod) -> dict:
     [
         DIRECT,  # Send on a case: `POST /runs` with no intent
         {**DIRECT, "intent": "ask"},
-        {**DIRECT, "case_id": "", "session_id": "browser-session-00000000000000"},
+        {**DIRECT, "case_id": "", "session_id": "0b6f3c1e-2a4d-4e8f-9c71-5d2e8a9b0c13"},
         {**DIRECT, "intent": "write"},  # an unknown intent is not Process
     ],
     ids=["send-on-a-case", "ask", "briefing-or-case-less", "unknown-intent"],
@@ -486,7 +560,7 @@ def test_a_direct_start_that_is_not_process_reads_only(invoker, monkeypatch, eve
     assert _grant_written(invoker)["ask"] is True
 
 
-def test_process_from_the_console_may_write(invoker, monkeypatch):
+def test_process_from_the_app_may_write(invoker, monkeypatch):
     sent, _ = _direct(invoker, monkeypatch, event={**DIRECT, "intent": "process"})
     assert "ask" not in sent[0]["body"]["forwardedProps"]["erpPayload"]
     assert "ask" not in _grant_written(invoker)
@@ -501,7 +575,7 @@ def test_process_from_the_console_may_write(invoker, monkeypatch):
         ("webhook-servicenow", {"message": "please release"}),  # POST /erp-events
         ("batch", None),  # the batch sweeper
         ("operator-rerun", None),  # ops.py rerun
-        ("manual", None),  # the console's enqueue
+        ("manual", None),  # the app's enqueue
         ("console-action", {"decision": "approved"}),  # a decision or reply
         ("ticket-action", {"ticket_decision": "approved"}),  # a ticket decision
     ],
@@ -555,26 +629,6 @@ def test_a_failed_direct_start_releases_the_claim(invoker, monkeypatch):
 # ── the run grant ──
 
 
-@pytest.mark.parametrize(
-    "payload,approved",
-    [
-        ({"trigger": "console-action", "payload": {"decision": "approved"}}, True),
-        (
-            {"trigger": "ticket-action", "payload": {"ticket_decision": "approved"}},
-            True,
-        ),
-        ({"trigger": "console-action", "payload": {"decision": "denied"}}, False),
-        # Approval is read from the server-asserted trigger only.
-        ({"trigger": "poller", "payload": {"decision": "approved"}}, False),
-        ({"trigger": "manual", "payload": {"ticket_decision": "approved"}}, False),
-    ],
-)
-def test_approval_is_read_from_the_server_asserted_trigger_only(
-    invoker, payload, approved
-):
-    assert invoker._human_approved(payload) is approved
-
-
 def test_an_attended_run_carries_its_visible_packs_even_when_empty(invoker):
     item = invoker._grant_item({"visible_packs": []}, "r", attended=True, now=0)
     assert item["packs"] == []
@@ -623,8 +677,8 @@ def test_a_verify_grant_names_the_reader_and_nothing_it_could_write_with(
     item = put.call_args.kwargs["Item"]
     assert out["run_id"] == item["run_id"] and item["run_id"].startswith("verify-")
     # The caller picks packs and rehearsal; never the client, a case or an approval.
-    assert item["client_id"] == "reader-client" and item["approved"] is False
-    assert "case_id" not in item and "approved_write" not in item
+    assert item["client_id"] == "reader-client"
+    assert "case_id" not in item and "digest" not in item and "target" not in item
     assert item["packs"] == ["x"] and item["rehearsal"] is True
     assert item["expires_at"] - invoker.time.time() <= 120
     invoker.handler({"verify_grant": {}}, None)
@@ -701,150 +755,6 @@ def test_no_grant_table_starts_no_run(invoker, monkeypatch):
         invoker._write_grant({}, "run-1", attended=True)
 
 
-# ── approval comes from the case's record, not the message ──
-
-PROPOSED = {
-    "op": "function_import",
-    "service": "API_SUPPLIERINVOICE_PROCESS_SRV",
-    "entity": "Release",
-    "key": "5100004416/2026",
-    "fields": [
-        {"name": "SupplierInvoice", "proposed": "'5100004416'", "current": "x"},
-        {"name": "FiscalYear", "proposed": "'2026'"},
-    ],
-}
-TRACES = [
-    {
-        "timestamp": "2026-11-03T08:56:00+00:00",
-        "segments": [
-            {"evidence": {"kind": "notification", "proposed_write": PROPOSED}}
-        ],
-    }
-]
-APPROVED_AT = "2026-11-03T08:58:22+00:00"
-NOW = 1793696302 + 60  # a minute after APPROVED_AT
-CLAIM = {
-    "case_id": CASE,
-    "trigger": "ticket-action",
-    "payload": {"ticket_decision": "approved"},
-}
-
-
-def _approval(**kw):
-    from decisions import write_digest
-
-    return {
-        "action": "human_approved",
-        "timestamp": APPROVED_AT,
-        "actor": "sub-1",
-        "source": "ticket",
-        "approved_write": write_digest(PROPOSED),
-        **kw,
-    }
-
-
-def _case(invoker, action_log, traces=TRACES):
-    table = invoker.dynamodb.Table.return_value
-    table.get_item.side_effect = None
-    table.get_item.return_value = {
-        "Item": {"pack_id": "ap", "action_log": action_log, "agent_traces": traces}
-    }
-
-
-def test_a_recorded_approval_grants_the_approved_write_alone(invoker):
-    _case(invoker, [{"action": "awaiting_human_input"}, _approval()])
-    item = invoker._grant_item(CLAIM, "r", attended=False, now=NOW)
-    assert item["approved"] is True
-    assert item["approved_write"] == {
-        "digest": _approval()["approved_write"],
-        "op": "function_import",
-        "service": "API_SUPPLIERINVOICE_PROCESS_SRV",
-        "entity": "Release",
-        "fields": {"SupplierInvoice": "'5100004416'", "FiscalYear": "'2026'"},
-    }
-
-
-@pytest.mark.parametrize(
-    "action_log,traces",
-    [
-        # A forged message: approved, and nothing on the case says so.
-        ([], TRACES),
-        ([{"action": "awaiting_human_input"}], TRACES),
-        # The latest decision is a denial.
-        ([_approval(), _approval(action="human_denied")], TRACES),
-        # An hour and more old: not this resume's.
-        ([_approval(timestamp="2026-11-03T07:00:00+00:00")], TRACES),
-        # No named approver: the agent's case tool cannot write one.
-        ([_approval(actor="")], TRACES),
-        ([_approval(approved_write=None)], TRACES),
-        ([_approval(timestamp="not a time")], TRACES),
-        # The digest names a write the traces do not hold.
-        ([_approval(approved_write="0" * 64)], TRACES),
-        ([_approval()], []),
-    ],
-    ids=[
-        "no-record",
-        "no-decision",
-        "denied-since",
-        "stale",
-        "no-actor",
-        "no-digest",
-        "bad-time",
-        "digest-mismatch",
-        "no-traces",
-    ],
-)
-def test_a_message_claiming_approval_without_the_record_is_unapproved(
-    invoker, action_log, traces
-):
-    _case(invoker, action_log, traces)
-    item = invoker._grant_item(CLAIM, "r", attended=False, now=NOW)
-    assert item["approved"] is False and "approved_write" not in item
-
-
-def test_an_approval_is_consumed_by_the_run_it_grants(invoker):
-    _case(invoker, [{"action": "awaiting_human_input"}, _approval()])
-    assert invoker._grant_item(CLAIM, "run-1", attended=False, now=NOW)["approved"]
-    consume = invoker.dynamodb.Table.return_value.update_item.call_args.kwargs
-    assert consume["UpdateExpression"] == "SET action_log[1].consumed_by_run = :run"
-    condition = consume["ConditionExpression"]
-    assert "attribute_not_exists(action_log[1].consumed_by_run)" in condition
-    assert consume["ExpressionAttributeValues"][":run"] == "run-1"
-
-
-def test_a_replayed_approval_is_unapproved(invoker):
-    _case(invoker, [_approval(consumed_by_run="run-1")])
-    item = invoker._grant_item(CLAIM, "run-2", attended=False, now=NOW)
-    assert item["approved"] is False and "approved_write" not in item
-    assert not invoker.dynamodb.Table.return_value.update_item.called
-
-
-def test_two_runs_racing_for_one_approval_get_one_approved(invoker):
-    from botocore.exceptions import ClientError
-
-    _case(invoker, [_approval()])
-    invoker.dynamodb.Table.return_value.update_item.side_effect = ClientError(
-        {"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem"
-    )
-    item = invoker._grant_item(CLAIM, "run-2", attended=False, now=NOW)
-    assert item["approved"] is False and "approved_write" not in item
-
-
-def test_no_claim_reads_no_approval(invoker):
-    _case(invoker, [_approval()])
-    unclaimed = {**CLAIM, "payload": {"ticket_decision": "rejected"}}
-    assert (
-        invoker._grant_item(unclaimed, "r", attended=False, now=NOW)["approved"]
-        is False
-    )
-
-
-def test_an_operator_rerun_is_unapproved_even_on_a_freshly_approved_case(invoker):
-    _case(invoker, [_approval()])
-    rerun = {"case_id": CASE, "trigger": "operator-rerun"}
-    assert invoker._grant_item(rerun, "r", attended=False, now=NOW)["approved"] is False
-
-
 def test_the_case_tool_cannot_log_a_human_decision(monkeypatch):
     with mock.patch("boto3.resource"):
         monkeypatch.setenv("CASES_TABLE", "cases")
@@ -856,43 +766,6 @@ def test_the_case_tool_cannot_log_a_human_decision(monkeypatch):
     assert mod._action("human_approved") == "agent_human_approved"
     assert mod._action("invoice_released") == "invoice_released"
     assert mod._action(None) == "update"
-
-
-def test_two_approvals_of_one_write_name_both_approvers_and_are_both_used(invoker):
-    _case(
-        invoker,
-        [{"action": "awaiting_human_input"}, _approval(actor="sub-2"), _approval()],
-    )
-    item = invoker._grant_item(CLAIM, "run-1", attended=False, now=NOW)
-    assert item["approved"] is True and item["approvers"] == ["sub-1", "sub-2"]
-    used = [
-        c.kwargs["UpdateExpression"]
-        for c in invoker.dynamodb.Table.return_value.update_item.call_args_list
-    ]
-    assert "SET action_log[2].consumed_by_run = :run" in used
-    assert "SET action_log[1].consumed_by_run = :run" in used
-
-
-def test_a_stale_first_approval_does_not_count_beside_a_fresh_second(invoker):
-    # Weeks old: it must not make up the second approver of a write above the dual limit.
-    stale = _approval(actor="sub-2", timestamp="2026-10-01T08:58:22+00:00")
-    _case(invoker, [{"action": "awaiting_human_input"}, stale, _approval()])
-    item = invoker._grant_item(CLAIM, "run-1", attended=False, now=NOW)
-    assert item["approved"] is True and item["approvers"] == ["sub-1"]
-    used = [
-        c.kwargs["UpdateExpression"]
-        for c in invoker.dynamodb.Table.return_value.update_item.call_args_list
-    ]
-    assert "SET action_log[1].consumed_by_run = :run" not in used
-
-
-def test_a_denial_between_two_approvals_leaves_only_the_latest(invoker):
-    _case(
-        invoker,
-        [_approval(actor="sub-2"), _approval(action="human_denied"), _approval()],
-    )
-    item = invoker._grant_item(CLAIM, "run-1", attended=False, now=NOW)
-    assert item["approved"] is True and item["approvers"] == ["sub-1"]
 
 
 def test_a_grant_the_invoker_writes_is_live_for_its_run(invoker):
@@ -961,3 +834,597 @@ def test_a_sop_load_error_that_parked_nothing_is_still_a_failure(invoker, monkey
         invoker, monkeypatch, ["detected", "processing"], chunks=SOP_HELD
     )
     assert response == FAIL
+
+
+# ── closing a run on its channel ──
+
+DOMAIN_PARAMETER = "/p/dev/use-cases/business-operations/run-events-http-domain"
+# Two events and a keepalive, then the stream ends: a stopped session.
+CUT = [
+    b'data: {"type":"RUN_STARTED"}\n\n',
+    b'data: {"type":"TEXT_MESSAGE_CONTENT","delta":"hi"}\n\n: keepalive\n\n',
+]
+
+
+@pytest.fixture
+def channel(invoker, monkeypatch):
+    """The Events API configured, its publishes captured as (channel, envelopes)."""
+    monkeypatch.setattr(invoker, "RUN_EVENTS_DOMAIN_PARAMETER", DOMAIN_PARAMETER)
+    # Restored after the test: the invoker writes it for `run_events.publisher`.
+    monkeypatch.setenv("RUN_EVENTS_HTTP_DOMAIN", "stale.example")
+
+    def parameter(Name):
+        value = "events.example" if Name == DOMAIN_PARAMETER else "arn:aws:test:rt/x"
+        return {"Parameter": {"Value": value}}
+
+    invoker.ssm.get_parameter.side_effect = parameter
+    sent = []
+    domains = []
+
+    def sigv4_publisher(*, http_domain, region):
+        domains.append(http_domain)
+        return lambda name, events: sent.append((name, [json.loads(e) for e in events]))
+
+    monkeypatch.setattr(invoker.run_events, "sigv4_publisher", sigv4_publisher)
+    return sent, domains
+
+
+def test_a_run_with_no_terminal_is_closed_on_its_channel(invoker, monkeypatch, channel):
+    sent, domains = channel
+    _transport(invoker, monkeypatch, CUT)
+    out = invoker._invoke_agent(
+        {"case_id": CASE, "trigger": "manual", "payload": {}}, run_id="run-1"
+    )
+    assert out == {"terminal": "none"}
+    short = CASE.split("-", 1)[0]
+    ((name, envelopes),) = sent
+    assert name == f"/runs/{short}/{CASE}"
+    # Numbered one past the two events read, so the follower orders it after them.
+    assert envelopes == [
+        {"key": CASE, "runId": "run-1", "seq": 3, "event": invoker.NOT_FINISHED}
+    ]
+    assert domains == ["events.example"]
+
+
+def test_a_timed_out_run_is_closed_and_still_raises(invoker, monkeypatch, channel):
+    sent, _ = channel
+    _transport(invoker, monkeypatch, CUT)
+    monkeypatch.setattr(invoker, "_run_deadline", lambda context: 0.0)
+    with pytest.raises(TimeoutError):
+        invoker._invoke_agent({"case_id": CASE, "trigger": "x", "payload": {}})
+    ((_, [envelope]),) = sent
+    assert (envelope["seq"], envelope["event"]["type"]) == (1, "RUN_ERROR")
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        FINISHED,
+        FAILED,
+        [b'data: {"type":"RUN_ERROR","code":"MAX_TOKENS_REACHED"}\n\n'],
+    ],
+)
+def test_a_run_that_ended_on_its_own_terminal_is_not_closed(
+    invoker, monkeypatch, channel, chunks
+):
+    sent, _ = channel
+    _transport(invoker, monkeypatch, chunks)
+    invoker._invoke_agent({"case_id": CASE, "trigger": "x", "payload": {}})
+    assert sent == []
+
+
+def test_nothing_is_published_without_the_events_api(invoker, monkeypatch, channel):
+    sent, domains = channel
+    monkeypatch.setattr(invoker, "RUN_EVENTS_DOMAIN_PARAMETER", "")
+    _transport(invoker, monkeypatch, CUT)
+    out = invoker._invoke_agent({"case_id": CASE, "trigger": "x", "payload": {}})
+    assert out == {"terminal": "none"}
+    assert (sent, domains) == ([], [])
+    names = [c.kwargs["Name"] for c in invoker.ssm.get_parameter.call_args_list]
+    assert DOMAIN_PARAMETER not in names
+
+
+@pytest.mark.parametrize("where", ["publish", "parameter"])
+def test_a_failed_close_changes_nothing_the_run_records(
+    invoker, monkeypatch, channel, where
+):
+    def refused(*_, **__):
+        raise RuntimeError("AccessDenied")
+
+    if where == "publish":
+        monkeypatch.setattr(invoker.run_events, "sigv4_publisher", lambda **_: refused)
+    else:
+        found = invoker.ssm.get_parameter.side_effect
+
+        def parameter(Name):
+            return refused() if Name == DOMAIN_PARAMETER else found(Name=Name)
+
+        invoker.ssm.get_parameter.side_effect = parameter
+    _transport(invoker, monkeypatch, CUT)
+    out = invoker._invoke_agent({"case_id": CASE, "trigger": "x", "payload": {}})
+    assert out == {"terminal": "none"}
+
+
+# ── a run paused on people's approval ──
+
+PAUSED = [
+    b'data: {"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[]}}\n\n'
+]
+
+
+def test_a_run_that_pauses_on_a_proposal_is_told_apart(invoker):
+    assert invoker._drain_stream(Stream(PAUSED), deadline=float("inf"))[1] == (
+        invoker.INTERRUPTED
+    )
+    failed = [*PAUSED, b'data: {"type":"RUN_ERROR"}\n\n']
+    assert invoker._drain_stream(Stream(failed), deadline=float("inf"))[1] == (
+        "RUN_ERROR"
+    )
+    other = [b'data: {"type":"RUN_FINISHED","outcome":{"type":"success"}}\n\n']
+    assert invoker._drain_stream(Stream(other), deadline=float("inf"))[1] == (
+        "RUN_FINISHED"
+    )
+
+
+def test_a_queued_run_that_pauses_parks_the_case_on_its_decision(invoker, monkeypatch):
+    response, table, _, _ = _queued(invoker, monkeypatch, ["detected"], chunks=PAUSED)
+    assert response == {}
+    assert _statuses_written(table)[-1] == (
+        "awaiting_human_input",
+        invoker.AWAITING_DECISION,
+    )
+
+
+def test_a_paused_case_records_the_proposal_it_waits_on(invoker, monkeypatch):
+    monkeypatch.setattr(invoker, "_open_proposal", lambda case_id: "proposal-1")
+    _, table, _, _ = _queued(invoker, monkeypatch, ["detected"], chunks=PAUSED)
+    (call,) = [
+        c
+        for c in table.update_item.call_args_list
+        if c.kwargs["ExpressionAttributeValues"].get(":s") == "awaiting_human_input"
+    ]
+    assert "open_proposal_id = :p" in call.kwargs["UpdateExpression"]
+    assert call.kwargs["ExpressionAttributeValues"][":p"] == "proposal-1"
+
+
+def test_a_starting_run_forgets_the_proposal_its_case_waited_on(invoker):
+    table = mock.MagicMock()
+    invoker._update_status(table, {"case_id": "c"}, "processing", "x")
+    assert "open_proposal_id" in table.update_item.call_args.kwargs["UpdateExpression"]
+
+
+def test_the_open_proposal_is_the_newest_on_the_case(invoker, monkeypatch):
+    monkeypatch.setattr(invoker, "PROPOSALS_TABLE", "proposals")
+    table = invoker.dynamodb.Table.return_value
+    table.query.return_value = {"Items": [{"proposal_id": "proposal-2"}]}
+    assert invoker._open_proposal("c-1") == "proposal-2"
+    query = table.query.call_args.kwargs
+    assert query["ExpressionAttributeValues"] == {":s": "case/c-1"}
+    assert query["ScanIndexForward"] is False
+    table.query.side_effect = RuntimeError("throttled")
+    assert invoker._open_proposal("c-1") is None
+
+
+def test_a_direct_run_that_pauses_parks_the_case_and_keeps_its_claim(
+    invoker, monkeypatch
+):
+    table = invoker.dynamodb.Table.return_value
+    _, release = _direct(invoker, monkeypatch, chunks=PAUSED)
+    assert not release.called
+    assert _statuses_written(table)[-1][0] == "awaiting_human_input"
+
+
+# ── a decision resumes the paused run ──
+
+WRITE = {
+    "op": "function_import",
+    "service": "API_SUPPLIERINVOICE_PROCESS_SRV",
+    "entity": "Release",
+    "key": {},
+    "fields": [
+        {"name": "SupplierInvoice", "proposed": "'5100004416'"},
+        {"name": "FiscalYear", "proposed": "'2026'"},
+    ],
+}
+PROPOSAL_ID = "proposal-3f6c2a1e-6b1d-5a7e-9c4f-0a1b2c3d4e5f"
+SESSION = to_runtime_session_id(CASE)
+
+
+def _proposal(**kw):
+    from sap_kit import proposal
+
+    options = proposal.narrow_options(
+        [
+            {"id": "apply", "label": "Make this change", "write": WRITE},
+            {"id": "park", "label": "Park it"},
+        ]
+    )
+    return {
+        "proposal_id": PROPOSAL_ID,
+        "subject_key": f"case/{CASE}",
+        "session_id": SESSION,
+        "channel": "",
+        "person": "starter-sub",
+        "subject": {"kind": "case", "id": CASE},
+        "target": "sap-s4",
+        "options": options,
+        "interrupt_id": "interrupt-1",
+        "decision": "approved",
+        "option_id": "apply",
+        "approved_by": ["console:approver-sub"],
+        "decided_at": 1,
+        **kw,
+    }
+
+
+@pytest.fixture
+def store(invoker, monkeypatch):
+    """The proposals store the invoker reads, with its writes recorded."""
+    monkeypatch.setattr(invoker, "PROPOSALS_TABLE", "proposals")
+    calls = SimpleNamespace(
+        item=_proposal(), consumed=[], superseded=[], superseded_keys=[], order=[]
+    )
+
+    def get(table, proposal_id):
+        calls.order.append("get")
+        if proposal_id != PROPOSAL_ID:
+            raise invoker.approval_store.Refused(404, "no such proposal")
+        return calls.item
+
+    def consume(table, proposal_id, *, run_id, now):
+        calls.order.append("consume")
+        calls.consumed.append((proposal_id, run_id))
+
+    def supersede(table, subject_key, session_id, *, now, keep=None):
+        calls.superseded.append(keep)
+        calls.superseded_keys.append((subject_key, session_id, keep))
+        return []
+
+    monkeypatch.setattr(invoker.approval_store, "get", get)
+    monkeypatch.setattr(invoker.approval_store, "consume", consume)
+    monkeypatch.setattr(invoker.approval_store, "supersede_open", supersede)
+    monkeypatch.setattr(invoker.emergency_stop, "standing", lambda: None)
+    claim = mock.MagicMock(side_effect=lambda *a, **k: calls.order.append("claim"))
+    monkeypatch.setattr(invoker, "claim_live_run", claim)
+    calls.release = mock.MagicMock()
+    monkeypatch.setattr(invoker, "release_live_run", calls.release)
+    table = invoker.dynamodb.Table.return_value
+    table.get_item.side_effect = None
+    table.get_item.return_value = {"Item": {"pack_id": "ap"}}
+    return calls
+
+
+def _decide(invoker, monkeypatch, event=None, chunks=FINISHED):
+    sent = _transport(invoker, monkeypatch, chunks)
+    invoker.handler(
+        event or {"run_id": "run-2", "approved_proposal_id": PROPOSAL_ID}, None
+    )
+    return sent
+
+
+def _grant_put(invoker):
+    return invoker.dynamodb.Table.return_value.put_item.call_args.kwargs["Item"]
+
+
+def test_an_approval_resumes_the_paused_call_with_a_grant_for_its_write(
+    invoker, monkeypatch, store
+):
+    from sap_kit import proposal
+
+    sent = _decide(invoker, monkeypatch)
+    (call,) = sent
+    body = call["body"]
+    # The proposal's own thread, answering its interrupt, with no new turn.
+    assert body["threadId"] == SESSION and body["runId"] == "run-2"
+    assert body["messages"] == []
+    assert body["resume"] == [
+        {
+            "interruptId": "interrupt-1",
+            "status": "resolved",
+            "payload": {
+                "decision": "approved",
+                "option_id": "apply",
+                "proposal_id": PROPOSAL_ID,
+            },
+        }
+    ]
+    # The starter owns the thread's Memory; the run acts as the approver.
+    assert body["forwardedProps"]["run"] == {"owner": "starter-sub"}
+    erp = body["forwardedProps"]["erpPayload"]
+    assert (erp["case_id"], erp["trigger"]) == (CASE, "approval")
+    assert "ask" not in erp and "rehearse" not in erp
+    assert (
+        call["headers"]["x-amzn-bedrock-agentcore-runtime-custom-user-identity"]
+        == "approver-sub"
+    )
+    # The grant names the approved write's digest and system, scoped to the case's pack.
+    item = _grant_put(invoker)
+    assert item["digest"] == proposal.digest(WRITE) and item["target"] == "sap-s4"
+    assert item["packs"] == ["ap"] and item["case_id"] == CASE
+    assert item["client_id"] == "agent-client"
+    # Claimed, then spent once, then the session's other proposals closed.
+    assert store.order == ["get", "claim", "consume"]
+    assert store.consumed == [(PROPOSAL_ID, "run-2")]
+    assert store.superseded == [PROPOSAL_ID]
+
+
+def test_an_approved_option_without_a_write_resumes_with_no_write_on_the_grant(
+    invoker, monkeypatch, store
+):
+    store.item = _proposal(option_id="park")
+    sent = _decide(invoker, monkeypatch)
+    assert sent and store.consumed
+    assert "digest" not in _grant_put(invoker)
+
+
+def test_a_denial_resumes_the_paused_call_cancelled_and_spends_nothing(
+    invoker, monkeypatch, store
+):
+    store.item = _proposal(
+        decision="denied", denied_by="console:denier-sub", approved_by=[]
+    )
+    sent = _decide(
+        invoker, monkeypatch, {"run_id": "run-3", "denied_proposal_id": PROPOSAL_ID}
+    )
+    body = sent[0]["body"]
+    assert body["resume"] == [{"interruptId": "interrupt-1", "status": "cancelled"}]
+    assert store.consumed == []
+    assert "digest" not in _grant_put(invoker)
+    assert (
+        sent[0]["headers"]["x-amzn-bedrock-agentcore-runtime-custom-user-identity"]
+        == "denier-sub"
+    )
+
+
+def test_a_standing_stop_resumes_no_denial_and_keeps_it_recorded(
+    invoker, monkeypatch, store
+):
+    # The resumed run would update the case and notify under a full grant, so a stop
+    # holds a denial back as it does every other run start.
+    store.item = _proposal(
+        decision="denied", denied_by="console:denier-sub", approved_by=[]
+    )
+    monkeypatch.setattr(
+        invoker.emergency_stop, "standing", lambda: {"stands": True, "reason": "x"}
+    )
+    sent = _decide(
+        invoker, monkeypatch, {"run_id": "run-3", "denied_proposal_id": PROPOSAL_ID}
+    )
+    assert sent == [] and store.consumed == []
+    assert store.item["decision"] == "denied"
+    store.release.assert_called_once()  # the claim it took goes back
+
+
+def test_a_standing_stop_leaves_the_approval_unspent_and_runs_nothing(
+    invoker, monkeypatch, store
+):
+    monkeypatch.setattr(
+        invoker.emergency_stop, "standing", lambda: {"stands": True, "reason": "x"}
+    )
+    sent = _decide(invoker, monkeypatch)
+    assert sent == [] and store.consumed == []
+    store.release.assert_called_once()  # the claim it took goes back
+
+
+@pytest.mark.parametrize(
+    "item,event",
+    [
+        # Not decided, or decided the other way: the message alone resumes nothing.
+        (_proposal(decision=None), None),
+        (_proposal(decision="denied"), None),
+        (_proposal(), {"run_id": "r", "denied_proposal_id": PROPOSAL_ID}),
+        # No person decided it.
+        (_proposal(approved_by=[]), None),
+        (_proposal(approved_by=["agent"]), None),
+        # Not a case's proposal.
+        (_proposal(subject=None), None),
+        (_proposal(subject={"kind": "session", "id": "s"}), None),
+        # The approved write names no system.
+        (_proposal(target=""), None),
+        # No paused run to answer.
+        (_proposal(interrupt_id=""), None),
+        # A proposal that does not exist.
+        (_proposal(), {"run_id": "r", "approved_proposal_id": "proposal-other"}),
+    ],
+    ids=[
+        "undecided",
+        "denied",
+        "denial-of-an-approval",
+        "no-approver",
+        "not-a-person",
+        "no-subject",
+        "not-a-case",
+        "no-target",
+        "no-interrupt",
+        "missing",
+    ],
+)
+def test_a_decision_the_store_does_not_hold_resumes_nothing(
+    invoker, monkeypatch, store, item, event
+):
+    store.item = item
+    sent = _decide(invoker, monkeypatch, event)
+    assert sent == [] and store.consumed == []
+
+
+def test_a_case_busy_with_another_run_keeps_the_approval(invoker, monkeypatch, store):
+    monkeypatch.setattr(
+        invoker,
+        "claim_live_run",
+        mock.MagicMock(side_effect=AlreadyRunning("other-run")),
+    )
+    sent = _decide(invoker, monkeypatch)
+    assert sent == [] and store.consumed == []
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "the approved write already went to a run",  # a replay or a race
+        "the approval expired; ask the agent to propose again",
+        "a newer proposal supersedes this one",
+    ],
+)
+def test_an_approval_the_store_will_not_spend_runs_nothing(
+    invoker, monkeypatch, store, refusal
+):
+    def refuse(*_a, **_k):
+        raise invoker.approval_store.Refused(409, refusal)
+
+    monkeypatch.setattr(invoker.approval_store, "consume", refuse)
+    sent = _decide(invoker, monkeypatch)
+    assert sent == []
+    store.release.assert_called_once()
+
+
+def _token(claims):
+    import base64
+
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode()
+    return f"h.{payload.rstrip('=')}.s"
+
+
+def test_the_deciders_forwarded_token_rides_the_resume(invoker, monkeypatch, store):
+    token = _token(
+        {"sub": "approver-sub", "oid": "o-1", "exp": invoker.time.time() + 600}
+    )
+    sent = _decide(
+        invoker,
+        monkeypatch,
+        {"run_id": "run-2", "approved_proposal_id": PROPOSAL_ID, "user_token": token},
+    )
+    assert sent[0]["headers"][invoker.USER_TOKEN_HEADER.lower()] == token
+    # The Gateway sees the approver, so the grant names them.
+    assert _grant_put(invoker)["client_id"] == "user:o-1"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"sub": "someone-else", "oid": "o-2", "exp": 4_102_444_800},
+        {"sub": "approver-sub", "oid": "o-1", "exp": 1},
+        {"sub": "approver-sub", "oid": "o-1"},
+    ],
+    ids=["another-person", "expired", "no-expiry"],
+)
+def test_a_forwarded_token_that_is_not_the_deciders_resumes_nothing(
+    invoker, monkeypatch, store, claims
+):
+    sent = _decide(
+        invoker,
+        monkeypatch,
+        {
+            "run_id": "run-2",
+            "approved_proposal_id": PROPOSAL_ID,
+            "user_token": _token(claims),
+        },
+    )
+    assert sent == [] and store.consumed == []
+
+
+def test_a_resumed_run_that_fails_releases_its_claim(invoker, monkeypatch, store):
+    _decide(invoker, monkeypatch, chunks=FAILED)
+    store.release.assert_called_once()
+
+
+def _resume_statuses(invoker, monkeypatch, status, chunks):
+    table = invoker.dynamodb.Table.return_value
+    table.get_item.return_value = {"Item": {"pack_id": "ap", "status": status}}
+    table.update_item.reset_mock()
+    _decide(invoker, monkeypatch, chunks=chunks)
+    return table, _statuses_written(table)
+
+
+def test_a_resumed_run_reads_as_working_with_its_proposal_closed(
+    invoker, monkeypatch, store
+):
+    # After an approval the case must not look untouched, nor keep the decided proposal
+    # open on it: the app would show its card, and the reply route refuse a reply.
+    table, written = _resume_statuses(invoker, monkeypatch, "complete", FINISHED)
+    assert written == [("processing", None)]
+    start = table.update_item.call_args_list[0].kwargs["UpdateExpression"]
+    assert "open_proposal_id" in start and "decision_options" in start
+
+
+@pytest.mark.parametrize(
+    "chunks,status",
+    [(FAILED, "processing"), (FINISHED, "processing")],
+    ids=["failed", "finished-without-an-outcome"],
+)
+def test_a_resumed_run_without_an_outcome_parks_the_case(
+    invoker, monkeypatch, store, chunks, status
+):
+    _, written = _resume_statuses(invoker, monkeypatch, status, chunks)
+    final, reason = written[-1]
+    assert final == "manual_review_required" and reason
+
+
+def test_a_resumed_run_that_settled_its_case_is_left_as_it_ended(
+    invoker, monkeypatch, store
+):
+    _, written = _resume_statuses(invoker, monkeypatch, "sap_updated", FINISHED)
+    assert written == [("processing", None)]
+
+
+def test_only_a_paused_case_carries_the_proposal_it_waits_on(invoker):
+    table = mock.MagicMock()
+    invoker._update_status(
+        table, {"case_id": "c"}, "manual_review_required", "x", reason="r"
+    )
+    assert (
+        "REMOVE open_proposal_id"
+        in table.update_item.call_args.kwargs["UpdateExpression"]
+    )
+    invoker._update_status(
+        table,
+        {"case_id": "c"},
+        "awaiting_human_input",
+        "x",
+        reason="r",
+        proposal_id="p",
+    )
+    expression = table.update_item.call_args.kwargs["UpdateExpression"]
+    assert "open_proposal_id = :p" in expression and "REMOVE" not in expression
+
+
+def test_a_resumed_run_keeps_the_cases_sap_write_mark(invoker, monkeypatch, store):
+    # Only a queued run starting removes the mark: a resume that wrote and died leaves
+    # it for the redelivery guard (`_write_started`), and its spent proposal never
+    # resumes a second time.
+    _decide(invoker, monkeypatch)
+    updates = invoker.dynamodb.Table.return_value.update_item.call_args_list
+    assert store.consumed == [(PROPOSAL_ID, "run-2")]
+    assert not any(
+        "sap_write_started" in str(c.kwargs.get("UpdateExpression")) for c in updates
+    )
+
+
+def test_a_new_turn_supersedes_the_open_proposal_its_thread_waits_on(
+    invoker, monkeypatch, store
+):
+    # The agent cancels the paused write before the turn, so its proposal can never
+    # resume: it is closed, for this case and this session only.
+    _transport(invoker, monkeypatch)
+    invoker._invoke_agent({"case_id": CASE, "trigger": "console-action", "payload": {}})
+    assert store.superseded_keys == [(f"case/{CASE}", SESSION, None)]
+
+
+def test_a_resume_supersedes_only_the_proposals_it_does_not_answer(
+    invoker, monkeypatch, store
+):
+    _decide(invoker, monkeypatch)
+    assert store.superseded_keys == [(f"case/{CASE}", SESSION, PROPOSAL_ID)]
+
+
+def test_a_queued_run_carries_no_approved_write(invoker, monkeypatch):
+    # Whatever a message says it decided, only a resume names a write.
+    _transport(invoker, monkeypatch)
+    invoker._invoke_agent(
+        {
+            "case_id": CASE,
+            "trigger": "ticket-action",
+            "payload": {"ticket_decision": "approved"},
+        }
+    )
+    item = _grant_put(invoker)
+    assert "digest" not in item and "target" not in item

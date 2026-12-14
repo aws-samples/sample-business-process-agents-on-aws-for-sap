@@ -12,7 +12,7 @@ let renew: Renew | null = null
 
 /**
  * Register how a 401 renews the session. The auth tree calls this once; `apiFetch` itself
- * holds no auth state. The API Gateway's own 401 carries the console origin, so an expired
+ * holds no auth state. The API Gateway's own 401 carries the app origin, so an expired
  * token reaches here as a status rather than as "Failed to fetch".
  */
 export function onUnauthorized(fn: Renew | null): void {

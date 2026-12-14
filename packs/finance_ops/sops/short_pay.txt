@@ -1,6 +1,6 @@
 SHORT PAY / DEDUCTION DISPUTE — INVOICE EXCEPTION RESOLUTION
 STANDARD OPERATING PROCEDURE (SOP)
-Version 1.1
+Version 1.2
 
 ================================================================================
 PURPOSE
@@ -74,9 +74,9 @@ STEP 2: DECIDE
 ================================================================================
 
 2.1  The agent MUST NOT enter this SOP on its own classification. IF case state
-     carries no approver answer, the agent MUST raise an approval ticket to
-     {{CONTACT_PROCUREMENT}} offering both answers (approve as billed, or short
-     pay), MUST state in the case notes that a short pay was considered without
+     carries no approver answer, the agent MUST ask {{CONTACT_PROCUREMENT}} to
+     choose between approve_as_billed and short_pay (a question with both
+     options), MUST state in the case notes that a short pay was considered without
      an approval on record, MUST update case state to "awaiting_human_input",
      and STOP.
 
@@ -97,13 +97,14 @@ STEP 2: DECIDE
 2.5  IF the invoice's InvoiceGrossAmount exceeds ${{AUTO_WRITE_LIMIT_USD}} and
      this run carries no approved decision on the Cancel itself, the agent MUST
      NOT write. The approval of the deduction does not raise this pack's
-     unattended write ceiling. The agent MUST raise an approval ticket to
-     {{CONTACT_AP_TEAM}} for the Cancel, with everything STEP 4 would send and
-     the proposed write, MUST update case state to "awaiting_human_input", and
-     STOP. Approve on this ticket means "execute the Cancel in STEP 3". It does
-     NOT change the short-pay answer already recorded, and the agent MUST NOT
-     read it as "approve as billed" under clause 2.2. IF approved, the agent
-     MUST continue at STEP 3; IF denied, the agent MUST set the case to
+     unattended write ceiling. The agent MUST make the Cancel in STEP 3 and,
+     when it is refused as needing a person's approval, make the same call
+     again so that it waits for people to approve it, and MUST notify
+     {{CONTACT_AP_TEAM}} with everything STEP 4 would send. Approving that
+     Cancel does NOT change the short-pay answer already recorded, and the
+     agent MUST NOT read it as "approve as billed" under clause 2.2. IF
+     approved, the Cancel is made and the agent MUST continue at clause 3.4;
+     IF not approved, the agent MUST set the case to
      "manual_review_required".
 
 2.6  IF the disputed amount is equal to or greater than InvoiceGrossAmount, this
@@ -160,8 +161,8 @@ STEP 3: EXECUTE RESOLUTION
      both SAP messages in case state.
 
 3.7  IF the Cancel still fails after that one retry, or fails in any other way,
-     the agent MUST NOT attempt it again. It MUST raise a free-text ticket to
-     {{CONTACT_AP_TEAM}} asking them to perform the reversal in SAP and reply
+     the agent MUST NOT attempt it again. It MUST ask {{CONTACT_AP_TEAM}}
+     (a question without options) to perform the reversal in SAP and reply
      with the reversal document number, MUST include the invoice number,
      fiscal year, the parameters sent and each SAP message verbatim, MUST
      update case state to "awaiting_human_input", and STOP. When AP replies
@@ -205,11 +206,11 @@ ESCALATION RULES
 
 | Trigger                              | Action                               |
 |--------------------------------------|--------------------------------------|
-| No approver answer on record         | Approval ticket, wait (2.1)          |
+| No approver answer on record         | Question with options, wait (2.1)    |
 | Invoice no longer blocked            | Notify {{CONTACT_AP_TEAM}}, STOP     |
-| Invoice above the auto-write limit   | Approval ticket, {{CONTACT_AP_TEAM}} |
+| Invoice above the auto-write limit   | Cancel waits for approval (2.5)      |
 | Cancel 4xx naming an input fault     | One corrected retry (3.6)            |
-| Cancel fails again, or otherwise     | Ticket to {{CONTACT_AP_TEAM}} (3.7)  |
+| Cancel fails again, or otherwise     | Ask {{CONTACT_AP_TEAM}} (3.7)        |
 
 ================================================================================
 CONTACTS
@@ -238,3 +239,4 @@ REVISION HISTORY
 |---|---|---|---|
 | 1.0 | 2026-09-11 | Pack author | Initial SOP: short pay executed as Cancel |
 | 1.1 | 2026-10-23 | Pack author | Approval tickets (2.1, 2.5); reversal on the original's PostingDate as a datetime literal (3.1a, 3.1b); one corrected retry, then a ticket (3.5-3.7) |
+| 1.2 | 2026-12-10 | Pack author | Questions on the case replace tickets (2.1, 3.7); the Cancel above the limit waits for people's approval of it (2.5) |

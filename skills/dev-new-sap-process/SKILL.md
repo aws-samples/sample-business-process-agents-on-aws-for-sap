@@ -56,7 +56,7 @@ with a named owner.
   | What you find | Next |
   |---|---|
   | A published service with the entity | As above: `get_metadata`, then `odata_read` with `$top=3` |
-  | A standard service the system has but has not activated | Basis activates it in `/IWFND/MAINT_SERVICE` ([SAP setup, step 3](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/sap-setup.md#3-activate-the-odata-services)) and adds it to the service user's `S_SERVICE`. Write the pack now; it polls once the service is published. Not on the quickest path |
+  | A standard service the system has but has not activated | Basis activates it in `/IWFND/MAINT_SERVICE` ([SAP setup, step 3](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/sap-setup.md#3-activate-the-odata-services)) and adds it to the service user's `S_SERVICE`. Write the pack now; it polls once the service is published. Not on the quickest path |
   | No service exposes the exception | See the triage below. An ABAP developer builds and publishes a Core Data Services (CDS) view. Not on the quickest path |
 
   Give the person in SAP the exact service name and the reason, in one message. Take field
@@ -113,6 +113,10 @@ names the document to the `source.key` field it must equal, such as
 `{"SupplierInvoice": "SupplierInvoice", "FiscalYear": "FiscalYear"}`. The run checks then refuse
 any write to another document, in every Cedar mode. A pack with a write and no case document
 check has every write refused.
+When the process writes more than one document, or the write parameters differ by entity, give
+a list of rules instead, one per service, each with its own `params` and optional `entities` and
+`amount_field` ([A second SAP process](../../docs/packs.md#a-second-sap-process)). A write no
+rule covers is refused.
 
 A pack that includes an SAP write also declares:
 
@@ -123,6 +127,28 @@ A pack that includes an SAP write also declares:
 The synth refuses the pack otherwise. Set `write_amount_field` to the write field that contains
 the amount (for the supplier invoice service, `InvoiceGrossAmount`). The run checks then compare
 the amount the write posts with the case's amount and with the limit.
+
+**What is still Accounts Payable's.** The shared code assumes nothing of the process except in
+these places, which `docs/packs.md#a-second-sap-process` details:
+
+- **Write guards** check only `API_SUPPLIERINVOICE_PROCESS_SRV`. On another service, declare
+  `write_guards: []`. A guard of the process's own is a code change in three places:
+  `agent/utils/guard_rules.py` (`GUARDS`, `GUARD_SYMBOLS`), `agent/utils/write_guards.py` (the
+  check and the writes it gates) and the `write_guards` enum in `packs/pack.schema.json`, with
+  tests in `agent/tests/test_write_guards.py`. While a pack declares a guard or a verifier, a
+  write on the invoice service that is neither a function import nor an update is refused as
+  `unguardable_write`.
+- **Tool names** carry the SAP system: write `sap-<system>___<tool>` for the pack's `sap_system`.
+  Nothing derives them from `sap_system`.
+- **Precedent** keys on `supplier_number` unless the pack names its own `precedent_key`.
+- **The general instructions** go in the pack's `base_prompt.txt`: service names, entity-name
+  pitfalls, function imports and what a Deny means. `packs/_platform_prompt.txt` names no pack's
+  entities.
+- **Evaluations**: an optional `judge.txt` beside `pack.json` is the pack's custom judge rubric,
+  naming its constants and none of their values. `seed.steps` post sandbox master data; copy
+  `finance_ops`' only on an S/4HANA Fully-Activated Appliance.
+- **Constant names** end in `_PCT` (0 to 100), `_DAYS` (0 to 365) or anything else (0 to
+  1,000,000,000): the ending sets the bounds.
 
 ## 4. Validate
 
@@ -164,7 +190,7 @@ keys. So a nudge for a record that is not an exception creates nothing.
    CloudFormation shortens generated role names. Grant the SAP host's role `sts:AssumeRole`
    on exactly that ARN.
 3. On the SAP side, import the SAP layer's generic outbox once per system
-   ([`layers/sap/abap/`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/abap): table `ZAWS_EVT_OUTBOX`, class
+   ([`layers/sap/abap/`](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/abap): table `ZAWS_EVT_OUTBOX`, class
    `ZCL_AWS_EVT_OUTBOX`, SM36 report `ZAWS_EVT_DRAIN`). Its class header lists the SDK setup
    (`/AWS1/IMG` profile `ZAWS_EVT`, TVARVC `ZAWS_EVT_BUS_ARN` and `ZAWS_EVT_SYSTEM`).
    - Then write the pack's Business Add-In (BAdI) implementation, which calls

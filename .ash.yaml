@@ -176,7 +176,7 @@ global_settings:
     expiration: '2027-11-01'
   - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
     path: use-cases/business-operations/frontend/src/mocks/fixtures.ts
-    reason: 'Mock data for the console''s offline mode: the string is the RFC 4648 lowercase base32 alphabet
+    reason: 'Mock data for the app''s offline mode: the string is the RFC 4648 lowercase base32 alphabet
       (a-z, 2-7) fakeCaseId draws characters from to shape a fake case id; no credential.'
     expiration: '2027-11-01'
   - rule_id: SECRET-SECRET-KEYWORD
@@ -480,21 +480,14 @@ global_settings:
   - rule_id: CKV_AWS_18
     path: '*-uc-business-operations.template.json'
     reason: 'Sops, Registry and Exemplars are private (BLOCK_ALL, a TLS-only bucket policy) and reachable
-      only through this stack''s IAM roles; the pack composer is the only HTTP-reachable writer, and Sops
-      and Registry are versioned. Server access logs are not on: CloudTrail S3 data events on the platform
+      only through this stack''s IAM roles; the pack composer is the only HTTP-reachable writer, and all
+      three are versioned. Server access logs are not on: CloudTrail S3 data events on the platform
       trail would be the production control. Accepted for now; re-review by the expiry.'
     expiration: '2027-05-01'
   - rule_id: CKV_AWS_21
     path: '*-uc-business-operations-console.template.json'
-    reason: 'Unversioned by design: HostingBucket holds the console bundle that BucketDeployment rebuilds
-      from source on every deploy, its access-log sink holds append-only logs expired at 90 days, and
-      Exemplars holds machine-written exemplars regenerated from case history (business_operations/data.py).'
-    expiration: '2027-11-01'
-  - rule_id: CKV_AWS_21
-    path: '*-uc-business-operations.template.json'
-    reason: 'Unversioned by design: HostingBucket holds the console bundle that BucketDeployment rebuilds
-      from source on every deploy, its access-log sink holds append-only logs expired at 90 days, and
-      Exemplars holds machine-written exemplars regenerated from case history (business_operations/data.py).'
+    reason: 'Unversioned by design: HostingBucket holds the app bundle that BucketDeployment rebuilds
+      from source on every deploy, and its access-log sink holds append-only logs expired at 90 days.'
     expiration: '2027-11-01'
   - rule_id: generic.secrets.security.detected-generic-secret.detected-generic-secret
     path: '*-uc-business-operations-runtime.template.json'
@@ -637,8 +630,8 @@ global_settings:
   - rule_id: CFN_NAG_W35
     path: '*-uc-business-operations.template.json'
     reason: 'Sops, Registry and Exemplars are private (BLOCK_ALL, a TLS-only bucket policy) and reachable
-      only through this stack''s IAM roles; the pack composer is the only HTTP-reachable writer, and Sops
-      and Registry are versioned. Server access logs are not on: CloudTrail S3 data events on the platform
+      only through this stack''s IAM roles; the pack composer is the only HTTP-reachable writer, and all
+      three are versioned. Server access logs are not on: CloudTrail S3 data events on the platform
       trail would be the production control. Accepted for now; re-review by the expiry.'
     expiration: '2027-05-01'
   - rule_id: CFN_NAG_W35
@@ -688,7 +681,7 @@ global_settings:
     expiration: '2027-11-01'
   - rule_id: CFN_NAG_W70
     path: '*-uc-business-operations-console.template.json'
-    reason: 'ACCEPTED: the console distribution uses CloudFront''s default *.cloudfront.net certificate,
+    reason: 'ACCEPTED: the app''s distribution uses CloudFront''s default *.cloudfront.net certificate,
       for which CloudFront sets the security policy; MinimumProtocolVersion takes effect only with a custom
       certificate. A custom domain with an ACM certificate and TLSv1.2_2021 is the adopter''s step (cdk-nag
       CFR4 is suppressed for the same reason).'
@@ -802,4 +795,12 @@ global_settings:
     path: use-cases/business-operations/.gitlab-ci.yml
     reason: 'The hex strings are the published SHA-256 checksums of the pinned Node.js, grype, syft and
       gitleaks release archives, which the jobs verify each download against.'
+    expiration: '2027-11-01'
+  - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+    path: use-cases/business-operations/tests/fixtures/runtime-logical-ids.json
+    reason: 'Test fixture: the strings are CloudFormation logical ids, whose suffix is CDK''s path hash, mapped to resource types; no credential.'
+    expiration: '2027-11-01'
+  - rule_id: SECRET-SECRET-KEYWORD
+    path: use-cases/business-operations/tests/test_business_operations_agent_evidence.py
+    reason: 'Unit test: _SECRET_TEXT is a retrieved document''s text (a planted instruction), which the test checks the evidence record never copies; not a credential.'
     expiration: '2027-11-01'

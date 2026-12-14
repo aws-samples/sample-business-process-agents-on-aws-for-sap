@@ -1,0 +1,134 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PackSpec",
+  "$comment": "The `create` body of `POST /packs`, and the one statement of it. `pack_compose.check_spec` enforces it with `pack_schema.schema_errors`, `openapi.yaml` points at it, and the app's frontend/src/types/generated-pack-spec.ts and the authoring MCP's `create_pack` input schema are generated from it. Edit this, then run `deploy.sh usecase run business-operations types`; the drift test fails until both copies match. The checks it cannot state (a reserved or repeated attribute name, a currency field that names no attribute, `older_than_days` only for `aging`, a constant's range) stay in `pack_compose.check_spec`.",
+  "description": "What a new pack is, in the analyst's words, never pack keys. The server composes `gateway_tools` (the read set, and only the read set), `model_tier`, `process_type_to_sop`, `source` and `fields` itself, so no field here widens what the agent can reach. A key this does not declare is refused rather than ignored, so a submitter who tried to set `gateway_tools` is told it is not theirs to set.",
+  "type": "object",
+  "required": [
+    "display_name",
+    "description",
+    "short_id",
+    "kind",
+    "definition",
+    "process_types"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "display_name": {
+      "$ref": "#/definitions/Text",
+      "description": "What an operator sees, e.g. `Field Service Parts`."
+    },
+    "description": {
+      "$ref": "#/definitions/Text",
+      "description": "One or two sentences on what this pack is for."
+    },
+    "short_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,7}$",
+      "description": "2 to 8 characters, lowercase letters and digits, starting with a letter. The prefix of every case id this pack mints, so no two packs may claim the same one: a collision is a 400 naming the pack that holds it."
+    },
+    "kind": {
+      "$ref": "#/definitions/CreateKind"
+    },
+    "definition": {
+      "$ref": "#/definitions/Text",
+      "description": "What makes a record an exception, in business language. The composed prompt is written around it and it becomes the text of the `source` marker the survey resolves, so it does the most work of any field here."
+    },
+    "process_types": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/definitions/Name"
+      },
+      "description": "One name per situation this pack handles. Each is mapped to `<pack_id>/<process_type>.txt`, so write an SOP per name with `PUT /packs/{pack_id}/sops/{process_type}`. Required, because `process_type_to_sop` is privileged: a pack created without one could never be given one over HTTP."
+    },
+    "attributes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/definitions/PackAttributeSpec"
+      },
+      "description": "What each case carries, and how it renders. Worth filling in now: `fields` and `field_map` are privileged, so an attribute left out here is a checkout change later. Each SAP path is written as a marker for the survey to resolve, and an empty list composes cases with no attributes."
+    },
+    "constants": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "number"
+      },
+      "description": "The pack's thresholds, by symbol, e.g. `{\"MIN_STOCK_PCT\": 20}`, checked against the ranges every write path enforces."
+    },
+    "older_than_days": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How old a record must be to become a case. Required for `kind: aging` and refused for any other kind."
+    }
+  },
+  "definitions": {
+    "Text": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 2000,
+      "description": "Free text, not blank. Bounded because `registry.json` inlines every pack and every runtime reads it at cold start."
+    },
+    "Name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Lowercase letters, digits and underscores, starting with a letter."
+    },
+    "CreateKind": {
+      "type": "string",
+      "enum": [
+        "filter",
+        "absence",
+        "aging"
+      ],
+      "description": "How the exception is found: `filter` matches a condition on a record, `absence` a record missing an expected counterpart, `aging` one older than `older_than_days`. These are the kinds the poller can execute; `event`, `comparison` and `derived` are authored from a checkout."
+    },
+    "AttributeType": {
+      "type": "string",
+      "enum": [
+        "string",
+        "date",
+        "amount",
+        "decimal"
+      ],
+      "description": "What a renderer can do with the value."
+    },
+    "PackAttributeSpec": {
+      "type": "object",
+      "description": "One attribute a created pack carries. Its SAP path is written as a survey marker.",
+      "required": [
+        "name",
+        "label",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/Name",
+          "description": "May not shadow a property of every case record: the attribute is written into the case's open `attributes` map, so the platform's own column of that name is what a reader would lose."
+        },
+        "label": {
+          "$ref": "#/definitions/Text",
+          "description": "The column heading, and the name the agent is shown."
+        },
+        "type": {
+          "$ref": "#/definitions/AttributeType"
+        },
+        "currency_field": {
+          "type": "string",
+          "description": "Required for `amount` and read for nothing else. Must name another attribute this spec declares: a figure without its currency is a bare number."
+        },
+        "panel": {
+          "type": "boolean",
+          "description": "false hides the field from the case detail panel while leaving it available to the agent."
+        }
+      }
+    }
+  }
+}

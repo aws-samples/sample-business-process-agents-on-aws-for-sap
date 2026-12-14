@@ -6,7 +6,7 @@
 ships as an asset; a custom resource keyed on its hash invokes `pack_composer` with a pack import
 request. In a `promotion.role: development` stack it imports each checkout pack that has
 no version yet or that changed since the last deploy import took it, and fails the deploy for a
-pack that console edits changed too; every stack adopts its live packs as version 0 and
+pack that edits in the app changed too; every stack adopts its live packs as version 0 and
 republishes the platform prompt. Outside development everything is `ops.py bundle
 import` (`pack_composer`'s verbs), which writes SOPs first and the registry last, so a
 published mapping always has its SOP.
@@ -18,12 +18,12 @@ the `.txt.metadata.json`/`.md.metadata.json` sidecar naming a SOP's pack, to eve
 An IAM grant cannot override an explicit deny, so a function holding `s3:PutObject` on
 the account cannot rewrite the entitlement map or the agent's instructions.
 
-**Routes** on the console API: `POST /packs`, `/packs/status`, `/packs/{pack_id}` (GET,
+**Routes** on the app's API: `POST /packs`, `/packs/status`, `/packs/{pack_id}` (GET,
 PATCH), its `base_prompt`, its `evaluations`, its `sops` by process type, and
 `/sops/sync`. Each handler admits first
 (this API's client and the base group), then the authoring gates.
 
-**Alarm.** An unreadable `registry.json` turns every console route into a 503; the
+**Alarm.** An unreadable `registry.json` turns every app route into a 503; the
 handlers count it as `RegistryUnavailable`, and an alarm on that count publishes to the
 platform's ops topic.
 
@@ -95,7 +95,6 @@ def known_tools(cfg: BusinessOperationsConfig, case_tools: list[dict]) -> set[st
     defined = {
         names.CASE_TARGET: case_tools,
         names.NOTIFICATION_TARGET: notifications.NOTIFICATION_TOOLS,
-        names.TICKETS_TARGET: notifications.TICKET_TOOLS,
         names.KNOWLEDGE_TARGET: list(knowledge.SEARCH_TOOLS.values()),
         names.SOPS_TARGET: sop_tools.TOOLS,
         names.AGENT_KNOWLEDGE_TARGET: agent_knowledge.TOOLS,
@@ -365,10 +364,12 @@ def create(
         "authorization_type": api.authorization_type,
     }
     root = api.rest_api.root
-    sops = apigw.LambdaIntegration(sops_fn)
+    # No test-invoke permission, as on the other routes of the app's API (api.py `route`):
+    # one per method only serves API Gateway's console Test button.
+    sops = apigw.LambdaIntegration(sops_fn, allow_test_invoke=False)
     # Reindexing is every pack's, so it stays at the root.
     root.add_resource("sops").add_resource("sync").add_method("POST", sops, **authed)
-    packs_i = apigw.LambdaIntegration(packs_fn)
+    packs_i = apigw.LambdaIntegration(packs_fn, allow_test_invoke=False)
     pack_r = uc_api.pack_resource(api.rest_api)
     packs_r = pack_r.parent_resource
     packs_r.add_method("POST", packs_i, **authed)
@@ -510,7 +511,7 @@ def _registry_alarm(stack: cdk.Stack, ctx: UseCaseContext, api: uc_api.Api) -> N
         stack,
         "RegistryUnavailableAlarm",
         alarm_description=(
-            f"{ctx.prefix} {NAME}: registry.json could not be read, so every console "
+            f"{ctx.prefix} {NAME}: registry.json could not be read, so every app "
             "route answers 503. Check the registry bucket and the pack composer's log."
         ),
         # The dimension the handlers emit (api_http.route).

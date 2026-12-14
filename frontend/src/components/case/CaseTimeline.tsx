@@ -15,6 +15,7 @@ import {
   Clock,
   Copy,
   Database,
+  FileSearch,
   FileText,
   PenLine,
   Unplug,
@@ -40,15 +41,15 @@ import { appliedRows, baselineFor, functionImportCard, proposedRows } from "@/li
 import { TONE_BADGE, TONE_TEXT } from "@/lib/statusTone"
 import { TRANSPORT_ICON, describeTransport } from "@/lib/transports"
 import { humanise } from "@/lib/registry"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { Button } from "@sap-kit/app/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sap-kit/app/ui/collapsible"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@sap-kit/app/ui/empty"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sap-kit/app/ui/tooltip"
 import { Citation } from "@/components/chat/Citation"
-import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer"
-import { ToolCallDisplay } from "@/components/chat/ToolCallDisplay"
-import { WriteDiff } from "@/components/case/WriteDiff"
+import { MarkdownRenderer } from "@sap-kit/app/chat/MarkdownRenderer"
+import { ToolCallDisplay } from "@sap-kit/app/chat/ToolCallDisplay"
+import { WriteDiff } from "@sap-kit/app/approvals/WriteDiff"
 import { cn } from "@/lib/utils"
 
 /**
@@ -73,6 +74,7 @@ const KIND_ICON: Record<string, typeof Database> = {
   [EvidenceKind.SapRead]: Database,
   [EvidenceKind.SapWrite]: PenLine,
   [EvidenceKind.SopLookup]: FileText,
+  [EvidenceKind.DocumentLookup]: FileSearch,
   [EvidenceKind.CaseUpdate]: Check,
   [EvidenceKind.Notification]: Bell,
   [EvidenceKind.Computation]: Calculator,
@@ -506,7 +508,7 @@ export function HumanDecisions({ log }: { log?: ActionLogEntry[] }) {
             {e.option_label || e.action.replace("human_", "")}
           </span> by {e.actor_display || e.actor}
           <span className="text-muted-foreground">
-            {e.source ? ` via ${e.source}` : ""} · <When at={e.timestamp} />
+            {e.source ? ` via ${e.source === "console" ? "the app" : e.source}` : ""} · <When at={e.timestamp} />
             {e.approved_write ? ` · write ${e.approved_write.slice(0, 12)}` : ""}
           </span>
         </li>

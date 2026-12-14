@@ -17,7 +17,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import bo_sap_helper
 import test_business_operations_packs as tp
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 from test_business_operations_packs import FakeS3
 
 CLERK = "business-operations-ap-clerk"
@@ -28,7 +30,7 @@ def stack(monkeypatch, tmp_path):
     """A development stack: seeded, then a rule edit, then a limit lowered in the pack,
     then a SOP edit, each a version."""
     root = tmp_path / "packs"
-    shutil.copytree(tp.UC / "packs", root, ignore=shutil.ignore_patterns("_seed"))
+    shutil.copytree(FIXTURE_PACKS, root, ignore=shutil.ignore_patterns("_seed"))
     for name in ("SOPS_KB_ID_PARAM", "SOPS_DATA_SOURCE_ID_PARAM"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delitem(sys.modules, "sop_store", raising=False)
@@ -186,6 +188,25 @@ def test_the_routes_write_nothing(stack):
 
 
 def test_the_routes_are_mounted_for_get_only():
-    text = (tp.UC / "business_operations" / "packs.py").read_text()
-    assert 'versions_r.add_method("GET"' in text
-    assert 'add_resource("{version}").add_method("GET"' in text
+    resources = bo_sap_helper.template()["Resources"]
+
+    def parts(part: str, parents=None) -> set[str]:
+        return {
+            k
+            for k, r in resources.items()
+            if r["Type"] == "AWS::ApiGateway::Resource"
+            and r["Properties"]["PathPart"] == part
+            and (parents is None or r["Properties"]["ParentId"].get("Ref") in parents)
+        }
+
+    one = parts("{version}", parts("versions"))
+    versions = {resources[k]["Properties"]["ParentId"]["Ref"] for k in one}
+    assert one and versions
+    for rid in one | versions:
+        verbs = {
+            m["Properties"]["HttpMethod"]
+            for m in resources.values()
+            if m["Type"] == "AWS::ApiGateway::Method"
+            and m["Properties"]["ResourceId"].get("Ref") == rid
+        }
+        assert verbs - {"OPTIONS"} == {"GET"}, (rid, verbs)

@@ -1,0 +1,5 @@
+# The direct pin; requirements.txt is compiled from it with hashes, every
+# dependency included, so pip installs exactly these files (see requirements.txt).
+# Newer than the Lambda runtime's bundled boto3: the lessons Memory calls need record
+# metadata, metadata filters and record expiry (lesson_queue.require_memory_sdk).
+boto3==1.43.123

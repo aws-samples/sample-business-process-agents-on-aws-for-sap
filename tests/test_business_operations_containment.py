@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -22,7 +22,7 @@ sys.path.insert(0, str(UC))
 
 MAIN = "agentcore-workshop-dev-uc-business-operations"
 PARAM = "/agentcore-workshop/dev/use-cases/business-operations/autonomy/trigger-mode"
-FIRED = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+FIRED = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
 
 
 class FakeSsm:
@@ -44,7 +44,7 @@ class FakeSsm:
 
     def put_parameter(self, **kw):
         self.puts.append(kw)
-        self.params[kw["Name"]] = (kw["Value"], datetime.now(timezone.utc))
+        self.params[kw["Name"]] = (kw["Value"], datetime.now(UTC))
 
 
 @pytest.fixture
@@ -174,12 +174,25 @@ def test_the_rule_sends_the_trigger_alarms_alarm_state_to_the_function(resources
     assert target["Arn"] == {"Fn::GetAtt": [fn, "Arn"]}
 
 
-def test_the_platform_alarm_it_names_is_the_one_the_platform_creates():
+def test_the_platform_alarm_it_names_is_one_the_platform_creates():
+    """Read off the synthesized platform with its alarms on, not its source."""
+    import yaml
     from business_operations import containment
 
-    source = (REPO / "stacks" / "observability_stack.py").read_text()
+    cfg = yaml.safe_load(
+        (UC / "fixtures/contract/business-operations.yaml").read_text()
+    )
+    cfg.setdefault("observability", {})["alarms"] = True
+    result, out = synth_app(yaml.safe_dump(cfg))
+    assert result.returncode == 0, result.stderr[-2000:]
+    created = {
+        res["Properties"].get("AlarmName")
+        for template in out.glob("*.template.json")
+        for res in json.loads(template.read_text())["Resources"].values()
+        if res["Type"] == "AWS::CloudWatch::Alarm"
+    }
     for name in containment.PLATFORM_TRIGGERS:
-        assert f'"{name}"' in source
+        assert f"agentcore-workshop-dev-{name}" in created, name
 
 
 def test_its_role_holds_the_switch_and_the_topic_and_nothing_else(resources):

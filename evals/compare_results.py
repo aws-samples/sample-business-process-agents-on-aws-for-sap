@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-from run_regression import summarize  # noqa: E402
+from run_regression import summarize
 
 
 def rows(current: dict, baseline: dict) -> list[tuple[str, float, float | None]]:

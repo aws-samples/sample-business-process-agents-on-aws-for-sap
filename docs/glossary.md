@@ -2,17 +2,17 @@
 
 The terms of SAP exception handling, in the order you meet them. The platform's terms, the
 SAP layer's terms, the SAP terms and the acronyms are in
-[Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/concepts.md). Each entry links to the page that covers it in
+[Concepts](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/concepts.md). Each entry links to the page that covers it in
 depth. The last column gives the name that you see in configuration, commands or code, where
 that name is different.
 
-![Concept nesting: the platform contains the use cases and the SAP layer; the SAP exception handling use case contains its packs; the finance_ops pack contains its general instructions and its process types, each mapped to one procedure: invoice_matching to the triage procedure, six exception types to one exception procedure each, and short_pay to a shared procedure. hello-sap has no packs](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.2.1/docs/start/concept-nesting.drawio.png)
+![Concept nesting: the platform contains the use cases and the SAP layer; the SAP exception handling use case contains its packs; the finance_ops pack contains its general instructions and its process types, each mapped to one procedure: invoice_matching to the triage procedure, six exception types to one exception procedure each, and short_pay to a shared procedure. hello-sap has no packs](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/raw/v0.3.0/docs/start/concept-nesting.drawio.png)
 
 ## Use case
 
 | Term | What it means | In config or code |
 |---|---|---|
-| **SAP exception handling** | The complete example use case, preloaded and optional. A business process agent works SAP exceptions with its packs and procedures, and people run it from the operator console. [Walkthrough](../walkthrough.md) | `business-operations` |
+| **SAP exception handling** | The complete example use case, preloaded and optional. A business process agent works SAP exceptions with its packs and procedures, and people run it from the Business Operations app. [Walkthrough](../walkthrough.md) | `business-operations` |
 | **Business process agent** | This use case has one business process agent. It follows the procedures of the case's pack. | |
 | **Skills** | The instructions for an AI coding agent that deploy, run and change this use case. [Skills](../skills/README.md) | |
 
@@ -24,7 +24,8 @@ that name is different.
 | **Case status** | Where a case is: `detected`, `processing`, `awaiting_human_input`, `sap_updated`, `complete`, `manual_review_required` or `error`. [Case states](lifecycle.md#case-states) | |
 | **Run** | One pass of the agent over one case. A case can have several runs, for example one before and one after an approval. | |
 | **Poller** | The scheduled job that reads SAP for new exceptions and creates their cases, every 15 minutes by default. SAP can also send events instead. | |
-| **Operator console** | The web app where people see cases, start runs, approve writes and edit procedures. | |
+| **Business Operations app** | The web app where people see cases, start runs, approve writes and edit procedures. | |
+| **Company documents** | Policies and supplier contracts the agent searches with the knowledge layer's `Retrieve`, in every pack. Off by default. What a search found is recorded on the case as a document lookup: the query and each document's location, never its text. [Configuration](configuration.md#knowledge) | `knowledge.enterprise_documents`, `document_lookup` |
 | **Trigger mode** | Whether a new case starts a run by itself. It is set for the deployment and for each pack. `manual`, the default for both, waits for a person to start each case. When both are `auto`, the pack's cases are queued as soon as they are found. With two switches, an operator can stop automatic runs for every pack at once, and turn on each pack separately when it is trusted. | `ops trigger-mode`, `PUT /deployment/trigger-mode` |
 | **Case worker** | A person who may start runs while the trigger mode is `manual`. [Roles](roles.md) | `business-operations-case-workers` |
 | **Approver** | A person in a pack's approver group. Only approvers approve or deny a proposed SAP write, or answer the agent's questions on a case. [Roles](roles.md) | `entitlement.approve_groups` |

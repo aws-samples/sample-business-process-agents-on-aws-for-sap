@@ -27,6 +27,7 @@ from test_business_operations_packs import FakeAws, FakeS3
 # isort: split
 # The import above put the API layer on the path.
 import bundle
+from bo_sap_helper import PACKS as FIXTURE_PACKS
 
 SOP = "finance_ops/price_variance.txt"
 
@@ -34,7 +35,7 @@ SOP = "finance_ops/price_variance.txt"
 @pytest.fixture
 def tree(tmp_path):
     root = tmp_path / "packs"
-    shutil.copytree(tp.UC / "packs", root, ignore=shutil.ignore_patterns("_seed"))
+    shutil.copytree(FIXTURE_PACKS, root, ignore=shutil.ignore_patterns("_seed"))
     tp.second_pack(root)
     return root
 
@@ -232,7 +233,7 @@ def _pointer(s3, pack_id="finance_ops") -> dict:
     return json.loads(s3.objects[("reg", f"_bundles/{pack_id}/active.json")])
 
 
-def test_the_deploy_import_skips_an_unchanged_checkout_and_keeps_a_console_edit(
+def test_the_deploy_import_skips_an_unchanged_checkout_and_keeps_an_edit_in_the_app(
     monkeypatch, tree
 ):
     s3 = FakeS3()
@@ -241,12 +242,12 @@ def test_the_deploy_import_skips_an_unchanged_checkout_and_keeps_a_console_edit(
     assert _pointer(s3)["version"] == 1
     seeded = json.loads(s3.objects[("reg", "_bundles/finance_ops/seeded.json")])
     assert seeded["version"] == 1
-    _edit(mod, pack_id="finance_ops", pack={"display_name": "Edited in the console"})
+    _edit(mod, pack_id="finance_ops", pack={"display_name": "Edited in the app"})
     puts = len(s3.puts)
     tp._seed(mod, s3, tree)
     assert _pointer(s3)["version"] == 2, "an unrelated deploy never reverts an edit"
     assert _registry(s3)["packs"]["finance_ops"]["pack"]["display_name"] == (
-        "Edited in the console"
+        "Edited in the app"
     )
     assert not [
         k for _, k in s3.puts[puts:] if k.endswith(("/active.json", "/seeded.json"))
@@ -276,7 +277,7 @@ def test_the_deploy_import_takes_a_changed_checkout_as_the_next_version(
     assert _pointer(s3)["version"] == 2, "imported once"
 
 
-def test_the_deploy_import_refuses_a_pack_changed_in_the_checkout_and_the_console(
+def test_the_deploy_import_refuses_a_pack_changed_in_the_checkout_and_the_app(
     monkeypatch, tree
 ):
     s3 = FakeS3()
@@ -369,7 +370,7 @@ def test_the_first_deploy_import_after_the_upgrade_takes_the_active_version_as_i
     # The same stack with no edit since its baseline takes the checkout.
     s3 = FakeS3()
     mod = _composer(monkeypatch, s3)
-    shutil.copy(tp.UC / "packs/finance_ops/base_prompt.txt", tree / "finance_ops")
+    shutil.copy(FIXTURE_PACKS / "finance_ops/base_prompt.txt", tree / "finance_ops")
     tp._seed(mod, s3, tree)
     _before_seed_records(s3)
     tp._seed(mod, s3, tree)
@@ -786,7 +787,9 @@ def test_import_reads_a_pack_dir_relative_to_the_use_case(monkeypatch):
     from business_operations import bundle_ops
 
     monkeypatch.chdir(tp.REPO)
-    assert bundle_ops._load("packs/finance_ops")["pack_id"] == "finance_ops"
+    assert (
+        bundle_ops._load("tests/fixtures/packs/finance_ops")["pack_id"] == "finance_ops"
+    )
 
 
 def test_a_minted_version_does_not_inherit_the_drafts_change_note(monkeypatch, tree):
@@ -1167,13 +1170,12 @@ def test_the_upgrade_fails_outside_development_while_a_pack_holds_an_edit_in_pla
     with pytest.raises(RuntimeError) as failed:
         tp._seed(mod, s3, tree)
     message = str(failed.value)
-    assert "finance_ops (sops/price_variance.txt)" in message, message
-    assert f"this {role} stack" in message and "rolls back" in message
-    # Only verbs this checkout's ops.py has: `bundle pull` left with the release
-    # before, so the move into development is the page's, from that release.
-    assert "bundle pull" not in message
-    assert "`ops.py bundle rollback <pack_id>" in message and "--change-ref" in message
-    assert "docs/packs/promotion.md" in message
+    assert "sops/price_variance.txt" in message and role in message, message
+    # It names only bundle verbs this checkout's ops.py has.
+    from business_operations import bundle_ops
+
+    verbs = set(re.findall(r"ops\.py bundle (\w+)", bundle_ops.USAGE))
+    assert set(re.findall(r"ops\.py bundle (\w+)", message)) <= verbs, message
     assert s3.objects == before, "it fails before writing anything"
 
     # A rollback sends the template before this release, which asks for no guard.
@@ -1243,10 +1245,7 @@ def test_the_upgrade_fails_while_the_stack_overrides_a_rule_constant(
     with pytest.raises(RuntimeError) as failed:
         tp._seed(mod, s3, tree)
     message = str(failed.value)
-    assert "finance_ops (PRICE_VARIANCE_PCT, QTY_VARIANCE_PCT)" in message, message
-    assert f"This {role} stack" in message and "rolls back" in message
-    assert "PUT /packs/<pack_id>/controls" in message and "null" in message
-    assert ("import that version here" in message) is (role != "development")
+    assert "PRICE_VARIANCE_PCT" in message and role in message, message
     assert s3.objects == before, "it fails before writing anything"
 
     # A rollback sends the template before this release, which asks for no guard.

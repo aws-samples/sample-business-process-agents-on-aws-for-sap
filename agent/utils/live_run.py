@@ -19,7 +19,7 @@ from __future__ import annotations
 import copy
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from utils.contracts import (
     LIVE_RUN_STALE_SECONDS,  # noqa: F401 - re-exported; the spec test reads it here
@@ -40,7 +40,7 @@ LIVE_RUN_INTERVAL_SECONDS = 2.0
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def live_run_snapshot(

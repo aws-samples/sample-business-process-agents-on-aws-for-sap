@@ -6,7 +6,7 @@
 `write_gate.py` holds one limit as code — the amount ceiling. Every other rule a
 finance SOP states is prose the model is asked to follow, and the e2e benchmark shows
 what that costs: a non-PO invoice released after the agent raised its own approval
-ticket (missing_purchase_order 3.3), a duplicate paid because the duplicate read was
+request (missing_purchase_order 3.3), a duplicate paid because the duplicate read was
 skipped (invoice_matching 1.3/4.0), a release with no goods receipt (2.1a). None of
 those is a judgement call. Each is a fact SAP can answer, so the runtime asks SAP
 itself, through the same `odata_read` tool the agent holds, and refuses the write when
@@ -20,24 +20,22 @@ none is not checked (declare-to-restrict, as `AUTO_WRITE_LIMIT_USD` is).
 cannot read refuses the write as `sap_reread`. A constant a guard needs and the pack
 does not declare refuses it as `config`.
 
-**What counts as approval** (`within_tolerance_or_approved`, and the duplicate
-exemption of invoice_matching 4.0a): the run resumed on a ticket, and that ticket —
-read back through `demo_get_ticket`, never from the model's text — is on this case, is
-an approval ticket, is approved, and was decided by a principal holding one of the
-pack's `approve_groups` who is not the ticket's creator. The tickets route records
-`decided_by` / `decided_by_groups` from the authorizer when the decision is made; an
-approval recorded before that field existed carries neither and does not count.
+**What counts as approval** (`within_tolerance_or_approved`, and the duplicate exemption
+of invoice_matching 4.0a): people approved this very call on its proposal (`approved`,
+from the agent's ApprovalHook; the approvals route checked the approver's
+`approve_groups`, and in production that the approver did not start the run). A write over
+the tolerance, or one matching a posted invoice, without it waits for people
+(`needs_people`, APPROVAL_NEEDED).
 
 Nothing here can approve anything: `po_reference` and `gr_coverage` have no override.
 An approval cannot conjure a purchase order or a delivery.
 """
 
 import json
-import re
 from collections.abc import Awaitable, Callable
 from decimal import Decimal, InvalidOperation
 
-from .case_key import try_normalize_case_id
+from .approval_gate import APPROVAL_NEEDED
 from .guard_rules import GUARDS
 from .mcp_topology import SAP_WRITE_TOOLS
 
@@ -48,13 +46,12 @@ GR_SERVICE = "API_MATERIAL_DOCUMENT_SRV"
 #: document and pays nothing. Anything else there is treated as a release.
 _NON_RELEASING = frozenset({"CANCEL"})
 
-#: The currency every `_USD` constant is denominated in (invoice_matching 2.4).
+#: The currency of a pack's `_USD` constants when it declares no `limit_currency`
+#: (invoice_matching 2.4). Whatever the names say, they are in the pack's currency.
 USD = "USD"
 
 #: Read(service, entity_set, filter, select) -> records. Raises GuardRefusal on failure.
 Read = Callable[[str, str, str, str], Awaitable[list[dict]]]
-#: GetTicket(ticket_id) -> the stored ticket, or None when there is none.
-GetTicket = Callable[[str], Awaitable[dict | None]]
 
 
 class GuardRefusal(Exception):
@@ -65,11 +62,15 @@ class GuardRefusal(Exception):
     #: What the agent is told made the decision, so it does not argue with a model.
     source = "a check of SAP data made in code"
 
-    def __init__(self, predicate: str, detail: str, next_step: str = ""):
+    def __init__(
+        self, predicate: str, detail: str, next_step: str = "", needs_people=False
+    ):
         super().__init__(f"{predicate}: {detail}")
         self.predicate = predicate
         self.detail = detail
         self.next_step = next_step
+        #: People may approve this write: the same call made again waits for them.
+        self.needs_people = needs_people
 
     @property
     def reason(self) -> str:
@@ -200,25 +201,6 @@ def records(text: str) -> list[dict]:
 READ_TOP = 100
 
 
-def ticket_from(text: str) -> dict | None:
-    """The stored ticket out of a `demo_get_ticket` result, or None.
-
-    Through the Gateway the text is the bare ticket (measured live 2026-10-26). The
-    ticket Lambda itself returns an MCP `content` envelope, so that shape is unwrapped
-    too rather than read as a ticket with no `case_id`.
-    """
-    for _ in range(3):
-        try:
-            value = json.loads(text)
-        except (ValueError, TypeError):
-            return None
-        content = value.get("content") if isinstance(value, dict) else None
-        if not isinstance(content, list):
-            return value if isinstance(value, dict) and "ticket_id" in value else None
-        text = "".join(c.get("text", "") for c in content if isinstance(c, dict))
-    return None
-
-
 def _q(value) -> str:
     """An OData string literal, single quotes doubled (invoice_matching 1.3)."""
     return "'" + str(value).replace("'", "''") + "'"
@@ -279,6 +261,7 @@ def variances_above_tolerance(
     reference_qty: Decimal,
     currency: str,
     constants: dict,
+    limit_currency: str = USD,
 ) -> list[str]:
     """Why this item is ABOVE tolerance, as SOP clauses define it; empty when within.
 
@@ -289,11 +272,14 @@ def variances_above_tolerance(
     above when it breaches BOTH `QTY_VARIANCE_PCT` and `QTY_VARIANCE_UNITS`, or bills
     more than `LINE_AMOUNT_TOLERANCE_USD` beyond the supported quantity.
 
-    A non-USD invoice is above by definition (invoice_matching 2.4): the limits are in
-    dollars and no exchange rate is declared, so only a human can grade it.
+    An invoice in another currency than the pack's `limit_currency` is above by
+    definition (invoice_matching 2.4): no exchange rate is declared, so only a human
+    can grade it.
     """
-    if currency and currency != USD:
-        return [f"the invoice is in {currency} and every tolerance is in {USD}"]
+    if currency and currency != limit_currency:
+        return [
+            f"the invoice is in {currency} and every tolerance is in {limit_currency}"
+        ]
     if invoice_qty <= 0 or po_price <= 0:
         raise GuardRefusal(
             "sap_reread",
@@ -311,7 +297,7 @@ def variances_above_tolerance(
     ) or overcharge > line_limit:
         reasons.append(
             f"price variance {price_pct:.2f}% ({unit_diff:+.2f}/unit, line "
-            f"{overcharge:+.2f} USD) exceeds tolerance"
+            f"{overcharge:+.2f} {limit_currency}) exceeds tolerance"
         )
 
     if invoice_qty > reference_qty:
@@ -323,50 +309,9 @@ def variances_above_tolerance(
         ) or units * po_price > line_limit:
             reasons.append(
                 f"invoiced quantity {invoice_qty} exceeds the supported {reference_qty} "
-                f"by {units} ({qty_pct:.2f}%, {units * po_price:.2f} USD)"
+                f"by {units} ({qty_pct:.2f}%, {units * po_price:.2f} {limit_currency})"
             )
     return reasons
-
-
-def approval_problem(
-    ticket: dict | None, case_id: str, approve_groups: list[str]
-) -> str | None:
-    """Why this ticket is not an approval a payment release may rely on, or None."""
-    if not ticket:
-        return "the ticket could not be read back"
-    tid = ticket.get("ticket_id", "?")
-    if try_normalize_case_id(ticket.get("case_id")) != case_id:
-        return f"ticket {tid} is not on this case"
-    if ticket.get("response_type") != "approval":
-        return (
-            f"ticket {tid} is a {ticket.get('response_type')} ticket, not an approval"
-        )
-    if ticket.get("status") != "approved":
-        return f"ticket {tid} is {ticket.get('status')!r}, not approved"
-    decider = str(ticket.get("decided_by") or "")
-    if not decider:
-        return f"ticket {tid} records no principal who decided it"
-    if decider in ("agent", str(ticket.get("created_by") or "")):
-        return f"ticket {tid} was decided by the principal that raised it"
-    if not approve_groups:
-        return "this pack declares no approve_groups, so no approval can be verified"
-    if not set(ticket.get("decided_by_groups") or []) & set(approve_groups):
-        return (
-            f"ticket {tid} was decided by a principal in none of the pack's "
-            f"approve_groups {sorted(approve_groups)}"
-        )
-    return None
-
-
-def resumed_ticket(payload: dict) -> str | None:
-    """The ticket an approved `ticket-action` run resumed on, or None."""
-    ctx = payload.get("payload") or {}
-    if (
-        payload.get("trigger") != "ticket-action"
-        or ctx.get("ticket_decision") != "approved"
-    ):
-        return None
-    return str(ctx.get("ticket_id") or "") or None
 
 
 async def check(
@@ -375,37 +320,20 @@ async def check(
     invoice: str,
     fiscal_year: str,
     case_id: str,
-    payload: dict,
     constants: dict,
-    approve_groups: list[str],
     read: Read,
-    get_ticket: GetTicket,
+    limit_currency: str = USD,
+    approved: bool = False,
 ) -> None:
-    """Raise GuardRefusal unless every enabled guard holds for this invoice."""
+    """Raise GuardRefusal unless every enabled guard holds for this invoice.
+
+    `limit_currency` is the pack's: the currency its tolerance constants are in.
+    `approved`: people approved this call on its proposal."""
     unknown = sorted(set(guards) - set(GUARDS))
     if unknown:
         raise GuardRefusal("config", f"unknown write_guards {unknown}", _MANUAL_REVIEW)
     enabled = set(guards)
     key = f"SupplierInvoice eq {_q(invoice)} and FiscalYear eq {_q(fiscal_year)}"
-
-    approval_cache: dict = {}
-
-    async def approval() -> tuple[dict | None, str | None]:
-        """`(ticket, problem)` for the ticket this run resumed on; read at most once."""
-        if "v" not in approval_cache:
-            ticket_id = resumed_ticket(payload)
-            if not ticket_id:
-                approval_cache["v"] = (
-                    None,
-                    "this run did not resume on an approved ticket",
-                )
-            else:
-                ticket = await get_ticket(ticket_id)
-                approval_cache["v"] = (
-                    ticket,
-                    approval_problem(ticket, case_id, approve_groups),
-                )
-        return approval_cache["v"]
 
     headers = await read(
         INVOICE_SERVICE,
@@ -440,13 +368,20 @@ async def check(
             "po_reference",
             f"invoice {invoice}/{fiscal_year} has no purchase-order item",
             "Per missing_purchase_order 3.3 and 4.2 the agent never releases an invoice "
-            "without a valid PO reference, and no ticket or approval changes that: set "
+            "without a valid PO reference, and no approval changes that: set "
             "the case to manual_review_required for the AP team and stop.",
         )
 
     if "no_duplicate" in enabled:
         await _check_duplicate(
-            header, invoice, fiscal_year, currency, constants, read, approval
+            header,
+            invoice,
+            fiscal_year,
+            currency,
+            constants,
+            read,
+            approved,
+            limit_currency,
         )
 
     # One entry per PO item, however many invoice lines bill it: two lines of 10 against
@@ -472,7 +407,9 @@ async def check(
 
     above: list[str] = []
     for line in lines.values():
-        above += await _check_item(line, enabled, currency, constants, read)
+        above += await _check_item(
+            line, enabled, currency, constants, read, limit_currency
+        )
 
     # Money on the invoice that no PO line accounts for — a G/L line, unplanned delivery
     # cost — is graded too, or one clean $100 PO line carries a $39,900 G/L line through.
@@ -480,38 +417,42 @@ async def check(
     if (
         "within_tolerance_or_approved" in enabled
         and po_items
-        and (not currency or currency == USD)
+        and (not currency or currency == limit_currency)
     ):
         unmatched = _dec(header.get("InvoiceGrossAmount"), "InvoiceGrossAmount") - sum(
             (line["amount"] for line in lines.values()), Decimal(0)
         )
         if unmatched > _const(constants, "LINE_AMOUNT_TOLERANCE_USD"):
             above.append(
-                f"{unmatched:.2f} USD of the invoice gross is on no purchase-order line"
+                f"{unmatched:.2f} {limit_currency} of the invoice gross is on no "
+                "purchase-order line"
             )
 
-    if above and "within_tolerance_or_approved" in enabled:
-        ticket, problem = await approval()  # noqa: RUF059
-        if problem:
-            resumed = resumed_ticket(payload) is not None
-            raise GuardRefusal(
-                "within_tolerance_or_approved",
-                f"{'; '.join(above)}, and {problem}",
-                (
-                    "The approval this run resumed on does not qualify. "
-                    + _MANUAL_REVIEW
-                    if resumed
-                    else "Raise an approval ticket for this write — response_type "
-                    '"approval", with the variance and the limit it breaches — then set '
-                    "the case to awaiting_human_input and stop."
-                ),
-            )
+    if above and "within_tolerance_or_approved" in enabled and not approved:
+        raise GuardRefusal(
+            "within_tolerance_or_approved",
+            f"{'; '.join(above)}, and people have not approved this write",
+            APPROVAL_NEEDED,
+            needs_people=True,
+        )
 
 
 async def _check_duplicate(
-    header, invoice, fiscal_year, currency, constants, read, approval
+    header,
+    invoice,
+    fiscal_year,
+    currency,
+    constants,
+    read,
+    approved,
+    limit_currency=USD,
 ):
-    """invoice_matching 1.3's read, made by the gate itself; 4.0a is the one exemption."""
+    """invoice_matching 1.3's read, made by the gate itself; 4.0a is the one exemption.
+
+    With no reference and a currency the amount window is not in, no read can rule a
+    duplicate out, so it holds the write for people: their approval of this very write,
+    AP's decision that the invoice is a separate claim, lets it through.
+    """
     party = header.get("InvoicingParty")
     reference = header.get("SupplierInvoiceIDByInvcgParty")
     if not party:
@@ -519,12 +460,17 @@ async def _check_duplicate(
     if reference:
         term = f"SupplierInvoiceIDByInvcgParty eq {_q(reference)}"
     else:
-        if currency and currency != USD:
+        if currency and currency != limit_currency:
+            if approved:
+                return
             raise GuardRefusal(
                 "no_duplicate",
-                f"invoice {invoice} has no reference and is in {currency}, so the USD "
-                "amount window cannot be applied",
-                _MANUAL_REVIEW,
+                f"invoice {invoice} has no reference and is in {currency}, so the "
+                f"{limit_currency} amount window cannot rule a duplicate out",
+                "Notify AP that this invoice needs their confirmation that it is not a "
+                "duplicate; only people's approval of this very write lets it through. "
+                + APPROVAL_NEEDED,
+                needs_people=True,
             )
         gross = _dec(header.get("InvoiceGrossAmount"), "InvoiceGrossAmount")
         window = _const(constants, "DUPLICATE_MATCH_WINDOW_USD")
@@ -545,31 +491,23 @@ async def _check_duplicate(
     )
     if not matches:
         return
-    ticket, problem = await approval()
-    if not problem:
-        if (ticket or {}).get("category") != "duplicate_review":
-            problem = "the approved ticket is not a duplicate_review ticket"
-        else:
-            named = f"{ticket.get('title', '')}\n{ticket.get('description', '')}"
-            missing = [
-                m
-                for m in matches
-                if not re.search(rf"(?<!\d)0*{re.escape(m.lstrip('0'))}(?!\d)", named)
-            ]
-            if missing:
-                problem = f"the duplicate_review ticket does not name {missing}"
-    if problem:
-        raise GuardRefusal(
-            "no_duplicate",
-            f"invoice {invoice} matches posted invoice(s) {matches} from invoicing party "
-            f"{party}, and {problem}",
-            "Per invoice_matching 1.3 this is a duplicate: load_sop duplicate_invoice and "
-            "follow it. Only an approved duplicate_review ticket naming every one of "
-            f"{matches} lets this write through (invoice_matching 4.0a).",
-        )
+    if approved:
+        return
+    raise GuardRefusal(
+        "no_duplicate",
+        f"invoice {invoice} matches posted invoice(s) {matches} from invoicing party "
+        f"{party}, and people have not approved this write",
+        "Per invoice_matching 1.3 this is a duplicate: load_sop duplicate_invoice and "
+        "follow it. Only people's approval of this very write lets it through "
+        f"(invoice_matching 4.0a); say in your notes that it matches {matches}. "
+        + APPROVAL_NEEDED,
+        needs_people=True,
+    )
 
 
-async def _check_item(item, enabled, currency, constants, read) -> list[str]:
+async def _check_item(
+    item, enabled, currency, constants, read, limit_currency=USD
+) -> list[str]:
     """gr_coverage for one PO item, and the tolerance reasons it contributes.
 
     `item` is every invoice line on that PO item summed: `amount` and `qty`.
@@ -635,4 +573,5 @@ async def _check_item(item, enabled, currency, constants, read) -> list[str]:
         else _dec(po_row.get("OrderQuantity"), "OrderQuantity"),
         currency=currency,
         constants=constants,
+        limit_currency=limit_currency,
     )

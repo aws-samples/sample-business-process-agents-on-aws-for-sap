@@ -7,13 +7,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useAuth } from "react-oidc-context"
 import { toast } from "sonner"
 import { ArrowLeft, CircleCheck, CircleX, FlaskConical, Pencil } from "lucide-react"
-import { Button, buttonVariants } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Button, buttonVariants } from "@sap-kit/app/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sap-kit/app/ui/card"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sap-kit/app/ui/tabs"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Spinner } from "@sap-kit/app/ui/spinner"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@sap-kit/app/ui/empty"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,7 +23,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
+} from "@sap-kit/app/ui/alert-dialog"
 import {
   Dialog,
   DialogContent,
@@ -31,7 +31,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@sap-kit/app/ui/dialog"
 import { EditorLayout } from "@/components/layout/EditorLayout"
 import { ReasonButton } from "@/components/ReasonButton"
 import { SetHereBadge } from "@/components/packs/PartHeader"
@@ -46,7 +46,7 @@ import {
   usePromotionOnly,
 } from "@/hooks/usePack"
 import { PromotionOnlyBanner } from "@/components/packs/PromotionOnlyBanner"
-import { Badge } from "@/components/ui/badge"
+import { Badge } from "@sap-kit/app/ui/badge"
 import { contactKey } from "@/services/deploymentService"
 import { fetchBasePrompt, patchPack } from "@/services/packsService"
 import { checkSop, fetchSop, saveSop } from "@/services/sopsService"

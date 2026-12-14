@@ -44,7 +44,7 @@ asked, what the pack's checker and this stack's limits say the case should end a
 (`test_data_expectation.py`), the documents SAP created and the case id. This function
 is the table's only writer, so the record, and the `test_data` mark the poller copies
 from it onto the case it opens (`pipeline/case_store.py`), say what was really posted.
-A seed whose record cannot be written posts nothing. `post_id` comes from the console's
+A seed whose record cannot be written posts nothing. `post_id` comes from the app's
 route, which invokes this asynchronously and without retry; `ops.py seed` sends none and
 one is minted here.
 """

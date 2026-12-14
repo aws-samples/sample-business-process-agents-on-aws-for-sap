@@ -17,7 +17,8 @@ it builds per request (``_create_agent``), and the one route that streams a run
 
 * ``utils/payload`` — inbound payload → skill, prompt, session id
 * ``utils/hooks`` — the turn-limit, metrics, and evidence hooks
-* ``utils/gateway_client`` — the Gateway token and the MCP client
+* ``utils/mcp_topology`` — the tools a run holds, and its Gateway client (the kit's)
+* ``utils/approval_gate`` — which SAP writes wait for people (the kit's ApprovalHook)
 * ``utils/case_persistence`` — the live snapshot, the trace append, the review flag
 * ``utils/stream`` — event naming, RUN_ERROR redaction, SSE keepalive
 
@@ -42,6 +43,8 @@ from bedrock_agentcore.memory.integrations.strands.config import AgentCoreMemory
 from bedrock_agentcore.memory.integrations.strands.session_manager import (
     AgentCoreMemorySessionManager,
 )
+from bedrock_agentcore.runtime import BedrockAgentCoreContext
+from bedrock_agentcore.runtime.models import ACCESS_TOKEN_HEADER
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from strands import Agent, ModelRetryStrategy
@@ -52,6 +55,7 @@ from strands.hooks import (
     AfterToolCallEvent,
     BeforeInvocationEvent,
     BeforeModelCallEvent,
+    BeforeToolCallEvent,
     HookProvider,
     HookRegistry,
 )
@@ -59,12 +63,9 @@ from strands.models.bedrock import CacheConfig
 from strands.vended_plugins.skills import AgentSkills
 from utils import registry
 from utils.agent_metrics import emit_agent_metrics
+from utils.approval_gate import approval_hook, thread_inputs
 from utils.arithmetic import calculator
-from utils.auth import (
-    extract_user_id_from_headers,
-    forwarded_user_token,
-    to_memory_actor_id,
-)
+from utils.case_key import run_channel
 from utils.case_persistence import (
     _flag_case_for_review,
     _live_run_writer,
@@ -74,9 +75,13 @@ from utils.case_persistence import (
 from utils.conversation import MemorySafeSessionManager, MemorySafeSlidingWindow
 from utils.dates import current_time, days_between
 from utils.evidence import sop_text_in
-from utils.gateway_client import bind_agentcore_workload_token, create_gateway_client
-from utils.hooks import EvidenceHook, MaxTurnsHook, MetricsHook
-from utils.mcp_topology import RUNTIME_GRANT_HEADER, bare_names
+from utils.hooks import EvidenceHook, MaxTurnsHook, MetricsHook, SapWriteHook
+from utils.identity import acting_subject, forwarded_user_token, to_memory_actor_id
+from utils.mcp_topology import (
+    RUNTIME_GRANT_HEADER,
+    bare_names,
+    create_gateway_client,
+)
 from utils.model_config import (
     guardrail_kwargs,
     max_tokens_kwargs,
@@ -93,7 +98,7 @@ from utils.payload import (
     _safe_session_id,
     is_ask,
 )
-from utils.run_channel import run_channel_publisher
+from utils.run_events import publisher as run_events_publisher
 from utils.segments import accumulate_segment
 from utils.skill_router import SopLoadError, UnsetContact, discovery_skills
 from utils.snapshot_safe import use_system_random
@@ -131,6 +136,16 @@ MODEL_TIERS = {
         {"opus": os.environ["MODEL_ID_OPUS"]} if os.environ.get("MODEL_ID_OPUS") else {}
     ),
 }
+
+
+def bind_agentcore_workload_token(request: Request) -> None:
+    """Bind Runtime's reserved workload token for AgentCore Identity decorators."""
+    workload_token = request.headers.get(ACCESS_TOKEN_HEADER)
+    if not workload_token:
+        raise ValueError(
+            "AgentCore Runtime request is missing its workload access token."
+        )
+    BedrockAgentCoreContext.set_workload_access_token(workload_token)
 
 
 def _tier_model(tier: str) -> str:
@@ -175,6 +190,7 @@ def _create_agent(
     payload: dict | None = None,
     gateway_bearer: str | None = None,
     run_grant: str | None = None,
+    memory_actor: str | None = None,
 ) -> tuple[
     Agent,
     MetricsHook,
@@ -183,11 +199,15 @@ def _create_agent(
     HookProvider,
     EvidenceHook,
 ]:
-    """Create the request-specific ERP agent template and adapter dependencies."""
+    """Create the request-specific ERP agent template and adapter dependencies.
+
+    `memory_actor` is whose Memory the run reads and writes, when it is not `user_id`: on a
+    resume after an approval, the run's starter, whose session holds the paused write.
+    """
     config = skill.get("config", {})
     # Stamped by payload._resolve_system_prompt from the run's `rehearse` or `ask` flag: a
     # pack exercised before it goes Live, or a person's question, so no tool that writes
-    # SAP, moves a case, cuts a ticket or sends mail is loaded. The run's grant carries
+    # SAP, moves a case or sends mail is loaded. The run's grant carries
     # `rehearsal` or `ask` too, and the run checks refuse those tools whatever is loaded.
     read_only = bool(skill.get("read_only"))
 
@@ -203,7 +223,7 @@ def _create_agent(
     bedrock_model = FencedBedrockModel(
         model_id=model_id,
         cache_config=CacheConfig(strategy="auto"),
-        **sampling_kwargs(model_id, 0.1),
+        **sampling_kwargs(model_id, config.get("temperature")),
         **token_ceiling,
         **guardrail_kwargs(),
         **request_fields_kwargs(config),
@@ -217,7 +237,7 @@ def _create_agent(
         agentcore_memory_config=AgentCoreMemoryConfig(
             memory_id=memory_id,
             session_id=session_id,
-            actor_id=to_memory_actor_id(user_id),
+            actor_id=to_memory_actor_id(memory_actor or user_id),
             # Historical toolUse/toolResult blocks (e.g. large SAP OData responses)
             # are dropped from restored history; only text turns are reloaded. That
             # filtering breaks role alternation, which the manager subclass repairs.
@@ -254,6 +274,10 @@ def _create_agent(
     evidence_hook = EvidenceHook(
         sop_baseline=sop_text_in(skill.get("system_prompt", ""))
     )
+    write_hook = SapWriteHook(
+        str((payload or {}).get("case_id") or ""),
+        str((audit_context or {}).get("correlation_id") or ""),
+    )
 
     skills_plugin = _discovery_plugin(skill)
     if skills_plugin:
@@ -262,7 +286,8 @@ def _create_agent(
         tools.extend(skills_plugin.tools)
 
     class _Hooks(HookProvider):
-        """Register turn-limit, metrics and evidence callbacks on the adapter's clone."""
+        """Register turn-limit, metrics, evidence and SAP write callbacks on the
+        adapter's clone."""
 
         def register_hooks(self, registry: HookRegistry, **kwargs) -> None:
             registry.add_callback(BeforeInvocationEvent, turns_hook.reset)
@@ -283,8 +308,16 @@ def _create_agent(
             for callback in getattr(skills_plugin, "hooks", []):
                 for event_type in getattr(callback, "_hook_event_types", []):
                     registry.add_callback(event_type, callback)
+            # A write that needs people pauses on the kit's interrupt (approval_gate.py).
+            if approvals is not None:
+                approvals.register_hooks(registry)
+                registry.add_callback(AfterToolCallEvent, needs.after)
+            # After the gate, so it records only a write that goes to the Gateway.
+            registry.add_callback(BeforeToolCallEvent, write_hook.before_tool)
 
     hook_provider = _Hooks()
+    # Set below, once the tools are named; read when the adapter's clone registers hooks.
+    approvals = needs = None
 
     # This is a template. ag-ui-strands creates the invocation agent and receives
     # the request-specific Memory session manager and hooks explicitly below.
@@ -328,6 +361,23 @@ def _create_agent(
     if renames:
         print(f"[TOOLS] Renamed {len(renames)} tools: {list(renames.values())}")
 
+    if not read_only:
+        case_id = (payload or {}).get("case_id") or ""
+        approvals, needs = approval_hook(
+            run={
+                "run_id": (payload or {}).get("run_id") or "",
+                "session_id": session_id,
+                "channel": run_channel(
+                    case_id, (payload or {}).get("runtimeSessionId") or session_id
+                ),
+                "person": memory_actor or user_id,
+                "subject": {"kind": "case", "id": case_id} if case_id else None,
+            },
+            client=mcp_client,
+            registered=registered,
+            renames=renames,
+        )
+
     # The write guards and verifier re-read SAP and ask a model, which the Gateway
     # cannot; the run checks at the Gateway hold everything else. Inert until a pack
     # declares one.
@@ -336,6 +386,7 @@ def _create_agent(
         payload or {},
         model_tiers=MODEL_TIERS,
         verifier_log=metrics_hook.verifier_calls,
+        approved=approvals.approved if approvals is not None else None,
     )
     if guarded:
         print(f"[WRITE-GUARD] Guard wrappers: {guarded} tool(s)")
@@ -432,12 +483,25 @@ async def agent_stream(
 
         try:
             bind_agentcore_workload_token(request)
-            user_id = extract_user_id_from_headers(request.headers)
+            user_id = acting_subject(request.headers)
             # The person's own token, when POST /runs forwarded one for an obo SAP
             # system: the Gateway bearer for this run instead of the vault token.
             gateway_bearer = forwarded_user_token(request.headers, user_id)
             # The invoker's secret for this run's grant; the browser never holds it.
             run_grant = request.headers.get(RUNTIME_GRANT_HEADER)
+            # A resume after an approval acts as the decider on its starter's thread, whose
+            # Memory holds the paused write: `owner`, which only the invoker, the one client
+            # the runtime admits, can send.
+            forwarded_run = (
+                (input_data.forwarded_props or {}).get("run")
+                if isinstance(input_data.forwarded_props, dict)
+                else None
+            ) or {}
+            owner = (
+                str(forwarded_run.get("owner") or "")
+                if input_data.resume and isinstance(forwarded_run, dict)
+                else ""
+            )
             # Here, before anything reads a pack, and never mid-run: a bundle import
             # reaches a warm session on its next invocation instead of its idle timeout.
             # ponytail: one session per microVM, so concurrent invocations sharing this
@@ -455,7 +519,12 @@ async def agent_stream(
             routed_pack = skill.get("pack_id") or ""
             routed_type = skill.get("process_type") or ""
             prompt = _build_prompt(payload)
-            runtime_input = _input_with_prompt(input_data, prompt)
+            # A resume answers the paused write; the adapter gives Strands no message then.
+            runtime_input = (
+                input_data.model_copy(update={"tools": [], "context": []})
+                if input_data.resume
+                else _input_with_prompt(input_data, prompt)
+            )
             # Publishes the run's shape onto the case while it streams, so a tab that
             # joins or reloads mid-run has something to render. None when there is no
             # table or no parseable case.
@@ -464,8 +533,8 @@ async def agent_stream(
             # case-less conversation, the one its session id names — so a tab that did
             # not start the run can follow it live. None when the Event API is not
             # configured or neither key names a channel.
-            run_publisher = run_channel_publisher(
-                case_id, input_data.run_id, input_data.thread_id
+            run_publisher = run_events_publisher(
+                run_channel(case_id, input_data.thread_id), input_data.run_id
             )
 
             audit_context = {
@@ -478,7 +547,7 @@ async def agent_stream(
                 # still attributes to the machine subject. Why the delegated value is
                 # trustworthy — the Runtime allowlists that header only where its
                 # authorizer accepts the machine client alone — is in
-                # utils/auth.get_inbound_identity_from_headers. Read that before
+                # utils/identity.get_inbound_identity_from_headers. Read that before
                 # widening either half.
                 "correlation_id": input_data.run_id,
                 "initiator": user_id,
@@ -505,6 +574,7 @@ async def agent_stream(
                 payload=payload,
                 gateway_bearer=gateway_bearer,
                 run_grant=run_grant,
+                memory_actor=owner or None,
             )
             agent_created = True
 
@@ -514,7 +584,7 @@ async def agent_stream(
                 # re-registers the SAP tools with the `target___` prefix stripped.
                 # Building the adapter first would expose prefixed tool names that no
                 # longer match the names SOPs reference. Verified against
-                # ag-ui-strands 0.2.3; see agent/tests/test_adapter_version_pin.py.
+                # ag-ui-strands 1.2.0; see agent/tests/test_adapter_version_pin.py.
                 agent=template_agent,
                 name="SAPExceptionAgent",
                 description="Skill-routed SAP exception processing agent",
@@ -525,6 +595,17 @@ async def agent_stream(
                 ),
                 hooks=[hook_provider],
             )
+
+            # A new turn on a thread paused for people cancels the wait first, so the write
+            # is refused and the turn runs; its events are dropped. A resume cancels every
+            # other wait it does not answer.
+            cancel, runtime_input = await thread_inputs(
+                agui_agent, runtime_input, session_manager
+            )
+            if cancel is not None:
+                async for event in agui_agent.run(cancel):
+                    if _event_name(event) == "RUN_ERROR":
+                        raise RuntimeError("the paused write's cancel failed")
 
             # An immediate heartbeat confirms the stream opened before the model has
             # produced anything, and starts the cadence for the idle gaps that follow.
@@ -537,6 +618,11 @@ async def agent_stream(
                     continue
                 event = item
                 event_name = _event_name(event)
+                if event_name == "RAW":
+                    # Unmapped Strands events, each model call's metadata among them,
+                    # guardrail trace included. No client reads them, so they stay off
+                    # the browser's stream and the case's channel.
+                    continue
                 if (
                     event_name == "RUN_FINISHED"
                     and turns_hook is not None

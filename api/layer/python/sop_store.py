@@ -229,9 +229,9 @@ def checked_put(body: object) -> tuple[str, str]:
 
 
 def lint(key: str, text: str) -> list[str]:
-    """What `lint_sop.py` would say about this SOP against its pack as published: the
-    sections, the Version line, RFC 2119, the symbols and the mapping. Findings, not
-    refusals: a write refuses only what `checked_put` refuses."""
+    """What fails `lint_sop.py` for this SOP against its pack as published: the Version
+    line, RFC 2119 capitals, the symbols and the mapping (its section advice is not a
+    finding). Findings, not refusals: a write refuses only what `checked_put` refuses."""
     pack_id = pack_of(key)
     pack = (registry.packs().get(pack_id) or {}).get("pack") or {}
     return sop_lint.problems(

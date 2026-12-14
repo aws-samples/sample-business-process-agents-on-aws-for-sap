@@ -25,10 +25,10 @@ ops() { ./scripts/deploy.sh usecase run business-operations "$@"; }
 
 | Class | Keys | Who | How it reaches a stack |
 |---|---|---|---|
-| **Content** | `display_name`, `description`, `base_prompt.txt`, the text of a mapped procedure | The pack's authors (`business-operations-authors`, narrowed by `entitlement.author_groups`) | A development stack: console `/packs`, the authoring Model Context Protocol (MCP) server's `publish_pack_content`, or `PATCH /packs/{pack_id}`. Active at once. In other stacks, only by importing a bundle (`ops-promote-pack`) |
-| **Content, with `constant_groups`** | The **value** of a rule constant the pack already declares (every constant except the two write limits) | The pack's authors, narrowed by `entitlement.constant_groups` | `constants` on `publish_pack_content`, `PATCH /packs/{pack_id}` or **Edit values** on the pack's **Procedures** tab in the console, in a development stack. This is the only place to set it: no stack overrides a rule value, and the pack includes it in every stack it is imported into |
+| **Content** | `display_name`, `description`, `base_prompt.txt`, the text of a mapped procedure | The pack's authors (`business-operations-authors`, narrowed by `entitlement.author_groups`) | A development stack: the Business Operations app's `/packs`, the authoring Model Context Protocol (MCP) server's `publish_pack_content`, or `PATCH /packs/{pack_id}`. Active at once. In other stacks, only by importing a bundle (`ops-promote-pack`) |
+| **Content, with `constant_groups`** | The **value** of a rule constant the pack already declares (every constant except the two write limits) | The pack's authors, narrowed by `entitlement.constant_groups` | `constants` on `publish_pack_content`, `PATCH /packs/{pack_id}` or **Edit values** on the pack's **Procedures** tab in the app, in a development stack. This is the only place to set it: no stack overrides a rule value, and the pack includes it in every stack it is imported into |
 | **Structure** | Every other `pack.json` key, declaring or removing a constant **name**, the value of `AUTO_WRITE_LIMIT_USD` or `DUAL_APPROVAL_LIMIT_USD`, and which procedure files exist | `business-operations-pack-admins`, in a `promotion.role: development` stack only | The checkout, then `ops bundle import packs/<pack_id>` (dry run, then `--apply`), or a deploy of the development stack, which imports a changed checkout pack. Elsewhere only by importing a bundle exported from development (`ops-promote-pack`) |
-| **Current setting** | A contact, or a write limit **lowered** below the pack's value (never raised) | `business-operations-admins` for the deployment's contacts, the pack's authors for its own; `business-operations-limit-owners` for a limit, narrowed by `entitlement.limit_groups` | `PUT /deployment/settings` or `PUT /packs/{pack_id}/contacts` for a contact (or `ops contacts set`), `PUT /packs/{pack_id}/controls` for a limit: in the console, or with the MCP server's `lower_pack_limits`. In any stack, and never transported between stacks. `PUT /packs/{pack_id}/controls` refuses a rule value |
+| **Current setting** | A contact, or a write limit **lowered** below the pack's value (never raised) | `business-operations-admins` for the deployment's contacts, the pack's authors for its own; `business-operations-limit-owners` for a limit, narrowed by `entitlement.limit_groups` | `PUT /deployment/settings` or `PUT /packs/{pack_id}/contacts` for a contact (or `ops contacts set`), `PUT /packs/{pack_id}/controls` for a limit: in the app, or with the MCP server's `lower_pack_limits`. In any stack, and never transported between stacks. `PUT /packs/{pack_id}/controls` refuses a rule value |
 
 A constant's name is structure because procedures cite it (`{{SYMBOL}}`). Every procedure
 write path refuses a procedure that cites a symbol no pack declares. The two write limits are
@@ -60,14 +60,17 @@ pack admin:
 | `pack_id` | `snake_case`, equal to the directory name. It prefixes every case id |
 | `display_name`, `description` | What an operator reads. The business process agent never sees them |
 | `model_tier` | `haiku` (start here), `sonnet`, or `opus` (only where the deployment allows an Opus model). A tier the stack does not serve fails the synth |
-| `max_turns` | 1 to 15, default 15. A run needs 5 to 7. Lower it only after you measure runs |
+| `max_turns` | 1 to 50, default 15. A run needs 5 to 7. Change it only after you measure runs; `run_budget` stops a run on tokens and cost whatever this allows |
 | `run_budget` | Omit for the default (`max_tokens` 2,000,000, `max_cost_usd` 0.50). Set it only from a measured run |
 | `model_effort`, `context_editing` | Omit unless a benchmark says otherwise (`dev-tune-cost`) |
+| `temperature` | 0 to 1. Omit: none is sent then, and the current Sonnet, Haiku and Opus models reject it, so the runtime never sends it to them anyway |
 | `sap_system` | A key of `layers.sap.systems`. Omit when the deployment has exactly one |
 | `sap_service` | The services and entity sets the business process agent is told about (`services[].service`; `entities.<alias>.name` is the **entity set**, such as `A_SupplierInvoice`, not the type). It is documentation for the model, and grants nothing |
-| `gateway_tools` | The allowlist of tools, as full names `<target>___<tool>`. Case tools: `business-operations-case-management___get_case_state`, `___update_case_state`; `business-operations-sops___load_sop`; `business-operations-knowledge___search_sap_sops`; `business-operations-notification___send_notification`; with sample ticketing, `business-operations-tickets___demo_create_ticket`, `___demo_get_ticket`. SAP reads: `sap-<system>___odata_read`, `___odata_count`, `___get_metadata`. SAP writes: `sap-<system>___odata_update`, `___odata_create`, `___odata_function_import`. An unknown name fails the synth |
-| `case_document_check` | **Required when `gateway_tools` includes an SAP write and the pack has a `source`.** `{"<write parameter>": "<source.key field>"}`. The run checks refuse any SAP write whose checked parameter is missing or differs from the case's own key, in every Cedar mode. So a run can write only its own document. Without this key, every write is refused |
-| `write_amount_field` | The write field that contains the amount an SAP write posts (`InvoiceGrossAmount` for the supplier invoice service). Optional; letters, digits and `_`. When it is set, the run checks read that amount from the call's body, parameters or key fields. They compare it with the case's amount and with `AUTO_WRITE_LIMIT_USD`. A create or update that omits the field, or whose value is not a finite number, is refused. A function import (Release, Cancel) is checked only when it includes the field; otherwise its amount is still the case row's amount. A write that a person approved field by field is not checked again. Structure |
+| `gateway_tools` | The allowlist of tools, as full names `<target>___<tool>`. Case tools: `business-operations-case-management___get_case_state`, `___update_case_state`; `business-operations-sops___load_sop`; `business-operations-knowledge___search_sap_sops`; `business-operations-notification___send_notification`. SAP reads: `sap-<system>___odata_read`, `___odata_count`, `___get_metadata`. SAP writes: `sap-<system>___odata_update`, `___odata_create`, `___odata_function_import`. An unknown name fails the synth. With `knowledge.enterprise_documents` set, every pack's runs also hold the knowledge layer's `kb-<base>___Retrieve`, whatever this list says, so leave it out |
+| `case_document_check` | **Required when `gateway_tools` includes an SAP write and the pack has a `source`.** `{"<write parameter>": "<source.key field>"}`. The run checks refuse any SAP write whose checked parameter is missing or differs from the case's own key, in every Cedar mode. So a run can write only its own document. Without this key, every write is refused. A pack that writes more than one document gives a list of rules instead, `[{"service", "entities"?, "params", "amount_field"?}]`: each covers the writes on its service (and listed entity sets or functions), and a write no rule covers is refused ([A second SAP process](../../docs/packs.md#a-second-sap-process)) |
+| `precedent_key` | The case attribute (a `source.field_map` name) that `get_precedent` and `check_vendor_risk` rows key on: the counterparty a comparable case shares. Omit for `supplier_number`. The tools still take its value in their `supplier_number` argument, so say in `base_prompt.txt` which attribute to pass. Structure |
+| `write_amount_field` | The write field that contains the amount an SAP write posts (`InvoiceGrossAmount` for the supplier invoice service). Optional; letters, digits and `_`. When it is set, the run checks read that amount from the call's body, parameters or key fields. They compare it with the case's amount and with `AUTO_WRITE_LIMIT_USD`. A create or update that omits the field, or whose value is not a finite number, is refused. A function import (Release, Cancel) is checked only when it includes the field; otherwise its amount is still the case row's amount. A write that a person approved field by field is not checked again. A pack with list-form `case_document_check` rules may name it per rule as `amount_field` instead, never both. Structure |
+| `limit_currency` | The ISO 4217 currency every money constant is in (`AUTO_WRITE_LIMIT_USD`, `DUAL_APPROVAL_LIMIT_USD`, the tolerances); `USD` when unset. The `_USD` in those names is historical. A case in another currency is never compared to them: its write needs a person's approval, and two where the pack declares `DUAL_APPROVAL_LIMIT_USD`. `{{LIMIT_CURRENCY}}` in `base_prompt.txt` names it. Structure |
 | `write_limit_waiver` | Why a pack that grants SAP writes has no `AUTO_WRITE_LIMIT_USD`, at least 20 characters. Required in that case: the synth refuses a pack that has an SAP write and has neither key. Not read at run time. Structure |
 | `constants` | `{"UPPER_SNAKE": number}`: every threshold a procedure cites as `{{SYMBOL}}`. Numbers only. Bounds by suffix: `_PCT` 0 to 100, `_DAYS` 0 to 365, anything else 0 to 1,000,000,000. Two constants are special, and both stay structure, where the other values are content. `AUTO_WRITE_LIMIT_USD` is required in a pack that grants an SAP write (or give `write_limit_waiver`), and an SAP write above it needs a person's approval. `DUAL_APPROVAL_LIMIT_USD` is the second. Never start a constant's name with `CONTACT_` |
 | `process_type_to_sop` | `{"<process_type>": "<pack_id>/<file>.txt"}`, each file under this pack's `sops/`. A process type that two packs both name fails the synth |
@@ -76,7 +79,7 @@ pack admin:
 | `entitlement` | `groups` (who may read cases), `approve_groups` (a subset of `groups`), `author_groups`, `constant_groups` (rule values), `process_groups` (starting the business process agent on a case, within `business-operations-case-workers`), `limit_groups` (lowering a write limit in a stack, within `business-operations-limit-owners`). Every group name starts `business-operations-`. The stack creates the groups a checkout pack names. An import into another stack needs them to exist there (`ops add-group <name>`) |
 | `write_guards`, `verifier` | Payment-release checks for `API_SUPPLIERINVOICE_PROCESS_SRV` only. A **write guard** is a fixed check that the agent runtime makes by reading SAP again before it allows a write that releases a payment: `po_reference`, `no_duplicate`, `gr_coverage`, `within_tolerance_or_approved`. The **verifier** is a second, independent model that must agree with each payment write after the guards pass; anything but a clear agree refuses the write. A pack that grants an SAP write must declare `write_guards`, or `write_guards: []` to say it chose none. The synth refuses a pack that declares neither. Other services have no guards, so `[]` there means only the run checks apply to the write |
 | `source`, `fields` | Where cases come from, and how their attributes are shown: `dev-new-sap-process` |
-| `seed` | How `ops.py seed` posts one exception into SAP: `inputs`, `presets`, the documents to post as `steps` (templates; the schema says what they may read) and the `case` the poller opens for them. No code. Omit it when there is no chain of sandbox documents to post |
+| `seed` | How `ops.py seed` posts one exception into SAP: `inputs`, `presets`, the documents to post as `steps` (templates; the schema says what they may read) and the `case` the poller opens for them. No code. Omit it when there is no chain of sandbox documents to post. `finance_ops`' steps use the S/4HANA Fully-Activated Appliance's sample master data (supplier `USSU-VSF04`, material `MZ-RM-R300-01`, company code `1710`); a new pack uses its own sandbox's |
 
 ## `base_prompt.txt`
 
@@ -86,7 +89,7 @@ pack admin:
   exactly once, at the end, under a `STANDARD OPERATING PROCEDURE` heading. If either one is
   missing, the runtime drops that section with no error, and every write path refuses the prompt.
 - Never repeat `packs/_platform_prompt.txt`. Every pack already gets its tool usage, OData (Open
-  Data Protocol) scoping, write semantics, the ticket protocol and the citation rules. A
+  Data Protocol) scoping, write semantics, the approval and question protocol and the citation rules. A
   variation for the domain is fine; a copy is not.
 - Leave no `<AWAITING_SURVEY…>` marker from a scoping scaffold. Publishing refuses them.
 - Use `{{SYMBOL}}` and `{{CONTACT_*}}` only where the persona needs them; they belong in
@@ -99,6 +102,10 @@ pack admin:
 2. Classify each change with the table above.
 3. Write `pack.json` and `base_prompt.txt`, with `packs/finance_ops/` as the model. Give the
    procedures to `owner-author-sop` with the exact constant names.
+   - A pack shipped in the checkout's `packs/` that adds or drops an SAP write: make
+     `platform.example.yaml`'s `layers.sap.access.business-operations.write` name exactly the
+     shipped packs' write operations. `tests/test_business_operations_shipped_packs.py` checks
+     the two match, and that every shipped pack validates and its procedures pass the lint.
 4. Validate offline: `./scripts/deploy.sh synth` with the use case enabled. A broken pack
    stops the synth with `packs/ is not publishable:` and one line per problem.
 5. Validate against the deployed stack: `ops bundle import packs/<pack_id>` (a dry run). It
@@ -108,11 +115,11 @@ pack admin:
 6. Show that diff and get a yes, then run `ops bundle import packs/<pack_id> --apply`. It writes
    the procedures, then the pack, then `registry.json`, and restores everything if a write
    fails.
-   - An edit to content only can go through the console or the MCP server instead, in a
+   - An edit to content only can go through the app or the MCP server instead, in a
      development stack only. A quality or production stack refuses every edit, and receives
      the pack only through `ops-promote-pack`.
    - A deploy of the development stack also imports the checkout, without the dry run. It fails
-     for a pack that a console or MCP edit changed since the last deploy. In that case, either
+     for a pack that an edit in the app or an MCP client changed since the last deploy. In that case, either
      export those edits into the checkout (`ops bundle export <pack_id> --to-dir
      use-cases/business-operations/packs`, after you move the directory to another place) and
      merge, or run the import above to replace them.

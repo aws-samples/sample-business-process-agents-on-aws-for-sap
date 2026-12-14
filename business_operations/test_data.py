@@ -1,12 +1,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Test data: the seeder, its record of what it posted, and the console's routes to it.
+"""Test data: the seeder, its record of what it posted, and the app's routes to it.
 
 Built only when `test_data.enabled`, which `deployment.mode: production` refuses.
 
 **Who may seed.** `ops.py seed <pack>` invokes the seeder over IAM, so whoever holds
 `lambda:InvokeFunction` on it may seed; CloudTrail names them only on a trail that logs
-Lambda data events, which the platform's does not. The console's routes
+Lambda data events, which the platform's does not. The app's routes
 (`/packs/{pack_id}/test-data`, `api/test_data/index.py`) are the other caller: an
 operator who may see the pack, for a pack whose system is a sandbox. The route invokes
 the seeder asynchronously, because a chain outlasts API Gateway's 29 s, and the seeder's
@@ -55,7 +55,7 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as _lambda
 from aws_cdk import aws_ssm as ssm
 
-from business_operations import names
+from business_operations import names, validate_packs
 from business_operations.api import API_SRC, Api, pack_resource
 from business_operations.config import BusinessOperationsConfig
 from business_operations.data import Data
@@ -65,7 +65,7 @@ from sap_kit.functions import uc_function
 
 UC = Path(__file__).resolve().parents[1]
 SRC = UC / "test_data"
-PACKS = UC / "packs"
+PACKS = validate_packs.PACKS
 NAME = names.NAME
 
 
@@ -243,7 +243,7 @@ def _routes(
     seeder: _lambda.Function,
     systems: dict[str, dict],
 ) -> None:
-    """`/packs/{pack_id}/test-data` on the console API: the only function besides
+    """`/packs/{pack_id}/test-data` on the app's API: the only function besides
     `ops.py seed` that may invoke the seeder."""
     fn = uc_function(
         stack,
@@ -271,7 +271,7 @@ def _routes(
         "authorizer": api.authorizer,
         "authorization_type": api.authorization_type,
     }
-    integration = apigw.LambdaIntegration(fn)
+    integration = apigw.LambdaIntegration(fn, allow_test_invoke=False)
     pack = pack_resource(api.rest_api)
     test_data = pack.add_resource("test-data")
     for method in ("GET", "POST"):

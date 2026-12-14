@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 import { useAuth } from "react-oidc-context"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   ArrowDown,
@@ -16,7 +16,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsList, TabsTrigger } from "@sap-kit/app/ui/tabs"
 import {
   Table,
   TableBody,
@@ -24,16 +24,16 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table"
-import { Checkbox } from "@/components/ui/checkbox"
-import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+} from "@sap-kit/app/ui/table"
+import { Checkbox } from "@sap-kit/app/ui/checkbox"
+import { Button } from "@sap-kit/app/ui/button"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Spinner } from "@sap-kit/app/ui/spinner"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@sap-kit/app/ui/empty"
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@sap-kit/app/ui/input-group"
+import { NativeSelect, NativeSelectOption } from "@sap-kit/app/ui/native-select"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -42,7 +42,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+} from "@sap-kit/app/ui/dropdown-menu"
 import { CaseMarker } from "@/components/SandboxMarker"
 import { FirstRunBanner } from "@/components/FirstRunBanner"
 import { TruncatedText } from "@/components/TruncatedText"
@@ -58,9 +58,7 @@ import {
 import { useRegistry } from "@/hooks/useRegistry"
 import { useShell } from "@/hooks/useAgentChat"
 import { useApi } from "@/hooks/useApi"
-import { useDemoFeatures } from "@/hooks/useDemoEnabled"
 import { enqueueCases, queryCasePages, type CaseSummaryTotals } from "@/services/casesService"
-import { fetchTickets } from "@/services/ticketsService"
 import { digest } from "@/lib/digest"
 import { BRIEFING_HOURS, narrationPrompt, queueOrder } from "@/lib/briefing"
 import { operatorFirstName, operatorIdentities } from "@/lib/identity"
@@ -125,7 +123,6 @@ export default function CasesPage() {
   const getToken = useApi()
   const queryClient = useQueryClient()
   const { chat, openAssistant } = useShell()
-  const { ticketing } = useDemoFeatures()
   const registry = useRegistry()
   const state = caseListState(params)
   const { view, q, exceptions, sort } = state
@@ -134,11 +131,6 @@ export default function CasesPage() {
   const views = useViewCounts(state)
   const [facetOpen, setFacetOpen] = useState(false)
   const typeCounts = useExceptionTypeCounts(state, facetOpen)
-  const tickets = useQuery({
-    queryKey: ["tickets", "all"],
-    queryFn: async () => fetchTickets({}, await getToken()),
-    enabled: auth.isAuthenticated && ticketing,
-  })
 
   // Old links: /cases?case=x opens the case.
   const legacy = params.get("case")
@@ -268,8 +260,8 @@ export default function CasesPage() {
     )
     const all = [...open.flatMap(r => r.items), ...done.items]
     const packs = registry.byId
-    const backlog = digest(all, Number.POSITIVE_INFINITY, tickets.data, packs)
-    const recent = digest(all, Number(BRIEFING_HOURS), tickets.data, packs)
+    const backlog = digest(all, Number.POSITIVE_INFINITY, packs)
+    const recent = digest(all, Number(BRIEFING_HOURS), packs)
     const queue = queueOrder(backlog, me)
     openAssistant()
     void chat.narrate(

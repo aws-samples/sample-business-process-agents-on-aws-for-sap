@@ -74,6 +74,7 @@ STRUCTURE_KEYS = frozenset(
         "max_turns",
         "run_budget",
         "model_effort",
+        "temperature",
         "context_editing",
         "sap_service",
         "sap_system",
@@ -82,7 +83,9 @@ STRUCTURE_KEYS = frozenset(
         "case_document_check",
         "write_amount_field",
         "write_limit_waiver",
+        "limit_currency",
         "verifier",
+        "precedent_key",
         "process_type_to_sop",
         "shared_sops",
         "dispositions",
@@ -94,7 +97,7 @@ STRUCTURE_KEYS = frozenset(
 )
 
 #: The pack part (`docs/packs.md#pack-parts`) each top-level `pack.json` key belongs to.
-#: `GET /packs/{pack_id}` serves it so the console groups keys from the API, and
+#: `GET /packs/{pack_id}` serves it so the app groups keys from the API, and
 #: `pack_access` derives each part's key set from it. `constants` is Procedures; the two
 #: write limits inside it are Controls (`CONSTANT_PARTS`). The SOP files and
 #: `base_prompt.txt` are Procedures and `evals.json` Evaluations, but are not keys.
@@ -106,7 +109,15 @@ EVALUATIONS = "evaluations"
 PART_NAMES = (INTAKE, PROCEDURES, CONTROLS, AGENT_CONFIGURATION, EVALUATIONS)
 PARTS = {
     **dict.fromkeys(
-        ("source", "fields", "case_document_check", "sap_service", "sap_system"), INTAKE
+        (
+            "source",
+            "fields",
+            "case_document_check",
+            "sap_service",
+            "sap_system",
+            "precedent_key",
+        ),
+        INTAKE,
     ),
     **dict.fromkeys(
         (
@@ -127,6 +138,7 @@ PARTS = {
             "verifier",
             "write_amount_field",
             "write_limit_waiver",
+            "limit_currency",
         ),
         CONTROLS,
     ),
@@ -137,6 +149,7 @@ PARTS = {
             "gateway_tools",
             "run_budget",
             "model_effort",
+            "temperature",
             "context_editing",
         ),
         AGENT_CONFIGURATION,

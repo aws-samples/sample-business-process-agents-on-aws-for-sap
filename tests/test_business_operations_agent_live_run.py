@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """business-operations agent: the live-run snapshot and how the stream loop writes it."""
 
+import ast
 import importlib
-import inspect
-import re
 import sys
 from pathlib import Path
 
@@ -268,52 +267,99 @@ def test_a_snapshot_failure_does_not_end_the_run(monkeypatch):
     assert table.calls == []
 
 
-# ── Source-text pins on how live_run is wired into the agent's streaming loop. ──
+# ── How live_run is wired into the case writers and the agent's streaming loop. ──
 
 
 _AGENT = AGENT / "basic_agent.py"
-_PERSISTENCE = AGENT / "utils" / "case_persistence.py"
 
 
 def _trace_append_expressions() -> list[str]:
-    """Both forms of the UpdateExpression that appends a trace: with and without the
-    case's exception type. Each must keep the whole write one statement."""
-    return [case_persistence.trace_append_expression(i) for i in (False, True)]
+    """Every form of the UpdateExpression that appends a trace: with and without the
+    case's exception type and the run's initiator. Each must keep the whole write one
+    statement."""
+    return [
+        case_persistence.trace_append_expression(i, j)
+        for i in (False, True)
+        for j in (False, True)
+    ]
 
 
-def test_the_trace_append_is_the_expression_the_writer_sends():
-    text = _PERSISTENCE.read_text()
-    assert "UpdateExpression=trace_append_expression(" in text, (
-        "the trace write moved, so the atomicity below is no longer being checked"
+def _resolved_table(monkeypatch):
+    """A fake cases table behind `_cases_table`, and the case ids it was asked for."""
+    table, asked = _FakeTable(), []
+
+    def resolve(case_id):
+        asked.append(case_id)
+        return table, {"case_id": case_id}
+
+    monkeypatch.setattr(case_persistence, "_cases_table", resolve)
+    return table, asked
+
+
+def test_the_trace_append_is_the_expression_the_writer_sends(monkeypatch):
+    table, _ = _resolved_table(monkeypatch)
+    _save_trace_to_ddb("c1", "manual", "p", SEGMENTS, "success")
+    sent = {call["UpdateExpression"] for call in table.calls}
+    assert sent & set(_trace_append_expressions()), sent
+
+
+def test_all_three_case_writers_resolve_the_table_through_one_helper(monkeypatch):
+    # The pairing invariant — live_run is only ever written to a case whose trace write
+    # will REMOVE it — holds because these share their guards.
+    _, asked = _resolved_table(monkeypatch)
+    _live_run_writer("c1", "run-1", "manual", "p").maybe_write(SEGMENTS)
+    _save_trace_to_ddb("c2", "manual", "p", SEGMENTS, "success")
+    _flag_case_for_review("c3", "why")
+    assert asked == ["c1", "c2", "c3"]
+
+
+def test_the_live_writer_masks_exactly_when_the_stack_has_the_guardrail(monkeypatch):
+    table, _ = _resolved_table(monkeypatch)
+    monkeypatch.setattr(case_persistence.persist_mask, "enabled", lambda: False)
+    assert _live_run_writer("c1", "run-1", "manual", "p")._mask is None
+    monkeypatch.setattr(case_persistence.persist_mask, "enabled", lambda: True)
+    monkeypatch.setattr(
+        case_persistence, "mask_record", lambda s, cache: {**s, "prompt": "{MASKED}"}
     )
+    _live_run_writer("c1", "run-1", "manual", "p").maybe_write(SEGMENTS)
+    (call,) = table.calls
+    assert call["ExpressionAttributeValues"][":live"]["prompt"] == "{MASKED}"
 
 
 def test_writer_is_built_from_the_runs_own_identity():
-    text = _AGENT.read_text()
-    assert re.search(
-        r"live_writer = _live_run_writer\(\s*case_id,\s*input_data\.run_id,\s*trigger,\s*prompt,?\s*\)",
-        text,
-    ), (
-        "The writer must be constructed from the run's own input_data.run_id, so the "
-        "live snapshot and the trace's correlation_id name the same run."
-    )
+    # An AST read of basic_agent.py: the live snapshot and the trace's correlation_id
+    # must name the same run, input_data.run_id.
+    calls = [
+        node
+        for node in ast.walk(ast.parse(_AGENT.read_text()))
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "_live_run_writer"
+    ]
+    assert calls
+    for call in calls:
+        assert [ast.unparse(a) for a in call.args] == [
+            "case_id",
+            "input_data.run_id",
+            "trigger",
+            "prompt",
+        ]
 
 
 def test_every_accumulated_segment_offers_a_live_write():
-    text = _AGENT.read_text()
-    # Comment lines are allowed between the three statements, nothing executable is:
-    # anything that ran in between would see `segments` in a state the write missed.
-    assert re.search(
-        r"accumulate_segment\(segments, canonical\)\n"
-        r"(?:\s*#[^\n]*\n)*"
-        r"\s+if live_writer is not None:\n"
-        r"(?:\s*#[^\n]*\n)*"
-        r"\s+live_writer\.maybe_write\(segments\)\n",
-        text,
-    ), (
-        "maybe_write must be called immediately after accumulate_segment — that is the "
-        "only point where `segments` holds everything the run has produced so far."
-    )
+    # An AST read of basic_agent.py: maybe_write is the statement right after
+    # accumulate_segment, the only point where `segments` holds everything so far.
+    offered = []
+    for node in ast.walk(ast.parse(_AGENT.read_text())):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for i, stmt in enumerate(body):
+            if ast.unparse(stmt) == "accumulate_segment(segments, canonical)":
+                after = ast.unparse(body[i + 1]) if i + 1 < len(body) else ""
+                offered.append(
+                    after
+                    == "if live_writer is not None:\n    live_writer.maybe_write(segments)"
+                )
+    assert offered and all(offered)
 
 
 def test_remove_rides_the_trace_append():
@@ -334,14 +380,3 @@ def test_the_trace_append_expression_is_well_formed():
                 f"{section.strip()} must appear exactly once in the trace-append "
                 f"UpdateExpression. Expression was: {update}"
             )
-
-
-def test_all_three_case_writers_resolve_the_table_through_one_helper():
-    # The pairing invariant — live_run is only ever written to a case whose trace write
-    # will REMOVE it — holds because these share their guards. Re-inlining any of them
-    # lets the guard sets drift apart silently.
-    for writer in (_live_run_writer, _save_trace_to_ddb, _flag_case_for_review):
-        assert "_cases_table(case_id)" in inspect.getsource(writer), (
-            f"{writer.__name__} must resolve the cases table through _cases_table, not "
-            "its own copy of the CASES_TABLE / to_case_key guards"
-        )

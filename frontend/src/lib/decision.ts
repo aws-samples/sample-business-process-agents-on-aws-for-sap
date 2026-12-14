@@ -1,14 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  WriteOp,
-  type AgentTrace,
-  type Citation,
-  type ProposedWrite,
-  type WorkItem,
-} from "@/types/cases"
-import type { Ticket } from "@/types/tickets"
+import type { Citation, WorkItem } from "@/types/cases"
 import type { PackControls } from "@/services/controlsService"
 import type { UseCasePack } from "@/lib/registry"
 import { pendingProposal } from "@/lib/writeDiff"
@@ -21,22 +14,27 @@ import { guardLabel } from "@/lib/packParts"
  * a pack: outcomes, fields, limits and checks come from the API.
  */
 
-/** The limits a deployment applies to a write, and the one currency they are in. */
+/**
+ * The limits a deployment applies to a write. They are in the pack's `limit_currency`, which
+ * the controls carry, whatever the `_USD` in their names says.
+ */
 export const AUTO_LIMIT = "AUTO_WRITE_LIMIT_USD"
 export const DUAL_LIMIT = "DUAL_APPROVAL_LIMIT_USD"
-const LIMIT_CURRENCY = "USD"
+
+function limitCurrency(controls: PackControls | undefined): string {
+  return controls?.limit_currency || "USD"
+}
 
 /**
  * One outcome the SOP allows for this decision (2.23): the agent records them on the case as
- * `decision_options` when it parks the case, each with the exact write it would make, or none.
+ * `decision_options` when it parks the case. None makes a SAP write: a write waits on its own
+ * proposal (`open_proposal_id`), which people approve or deny on the kit's card.
  */
 export interface DecisionOption {
   id: string
   label: string
   /** One line on what happens. */
   effect: string
-  /** The exact change this outcome makes in SAP; absent for an outcome that makes none. */
-  write?: ProposedWrite
 }
 
 /** The case's current set of options, `[]` for a case that offers none. */
@@ -50,15 +48,17 @@ export function optionsOf(c: WorkItem): DecisionOption[] {
   )
 }
 
-/** One choice in the panel: an option from the case, or Approve, Deny or Reply only. */
+/**
+ * One choice in the panel: an option from the case, or Reply only; or, once sent, the
+ * proposal's Approve or Deny.
+ */
 export interface Outcome {
   id: string
   label: string
   summary: string
-  /** What the routes record: an option is `approved` with a write, `chose` without one. */
+  /** What was sent: an option is `chose`; a proposal's decision is `approved` or `denied`. */
   decision: "approved" | "denied" | "replied" | "chose"
-  write: ProposedWrite | null
-  /** The submit button's words, before "in production". */
+  /** The submit button's words. */
   action: string
   /** Set on an option from the case (2.23); the routes take its id. */
   optionId?: string
@@ -67,60 +67,25 @@ export interface Outcome {
 /** What the panel shows. */
 export type DecisionMode = "idle" | "decide" | "reply"
 
-export function decisionMode(c: WorkItem, ticket?: Ticket | null): DecisionMode {
+export function decisionMode(c: WorkItem): DecisionMode {
   if (c.status !== "awaiting_human_input") return "idle"
-  if (ticket) return ticket.response_type === "free_text" ? "reply" : "decide"
   return awaitsReply(c) ? "reply" : "decide"
 }
 
-/** "Release", "Update", "Create": the change's own verb, from the write. */
-export function writeVerb(write: ProposedWrite | null | undefined): string | null {
-  if (!write) return null
-  if (write.op === WriteOp.FunctionImport) return write.entity || null
-  if (write.op === WriteOp.Create) return "Create"
-  return "Update"
-}
-
-/** The outcomes on offer, in the order the panel lists them. */
-export function outcomesFor(c: WorkItem, traces?: AgentTrace[]): Outcome[] {
-  const options = optionsOf(c)
-  if (options.length)
-    return [
-      ...options.map(o => ({
-        id: `option:${o.id}`,
-        optionId: o.id,
-        label: o.label,
-        summary: o.effect ?? "",
-        decision: o.write ? ("approved" as const) : ("chose" as const),
-        write: o.write ?? null,
-        action: o.label,
-      })),
-      // A reply authorises nothing, so it stays beside the options (2.23).
-      REPLY_ONLY,
-    ]
-  const pending = pendingProposal(traces ?? c.agent_traces)
-  const write = pending?.proposal ?? null
-  const verb = writeVerb(write)
+/** The outcomes on offer, in the order the panel lists them: the case's options, then a
+ *  reply, which authorises nothing (2.23). Not a reply while the run waits on its proposal:
+ *  the API refuses one then, since it would cancel the change the proposal waits on. */
+export function outcomesFor(c: WorkItem): Outcome[] {
   return [
-    {
-      id: "approved",
-      label: "Approve",
-      summary: write
-        ? "The agent makes exactly this change in SAP."
-        : "The agent goes on with the SOP from here.",
-      decision: "approved",
-      write,
-      action: verb ? `Approve and ${verb.toLowerCase()}` : "Approve",
-    },
-    {
-      id: "denied",
-      label: "Deny",
-      summary: "No change in SAP. The case goes to manual review.",
-      decision: "denied",
-      write: null,
-      action: "Deny",
-    },
-    REPLY_ONLY,
+    ...optionsOf(c).map(o => ({
+      id: `option:${o.id}`,
+      optionId: o.id,
+      label: o.label,
+      summary: o.effect ?? "",
+      decision: "chose" as const,
+      action: o.label,
+    })),
+    ...(c.open_proposal_id ? [] : [REPLY_ONLY]),
   ]
 }
 
@@ -129,15 +94,7 @@ const REPLY_ONLY: Outcome = {
   label: "Reply only",
   summary: "Send the agent your message without deciding.",
   decision: "replied",
-  write: null,
   action: "Send reply",
-}
-
-/** The submit button's words: "in production" when the write would land there (decision 22). */
-export function submitLabel(outcome: Outcome, production: boolean): string {
-  return production && outcome.decision === "approved"
-    ? `${outcome.action} in production`
-    : outcome.action
 }
 
 /** The case's amount in the field the pack declares, with its currency. */
@@ -198,16 +155,17 @@ export function decisionReasons(
   }
   const amount = caseAmount(c, pack)
   const auto = limitOf(controls, AUTO_LIMIT)
+  const unit = limitCurrency(controls)
   if (amount && auto != null) {
-    if (amount.currency && amount.currency !== LIMIT_CURRENCY)
+    if (amount.currency && amount.currency !== unit)
       out.push({
         kind: "limit",
-        text: `The amount is in ${amount.currency} and this deployment's limits are in ${LIMIT_CURRENCY}, so the agent may not write it on its own.`,
+        text: `The amount is in ${amount.currency} and this deployment's limits are in ${unit}, so the agent may not write it on its own.`,
       })
     else if (amount.value > auto)
       out.push({
         kind: "limit",
-        text: `${money(amount.value, amount.currency || LIMIT_CURRENCY)} is above this deployment's auto-write limit of ${money(auto, LIMIT_CURRENCY)}.`,
+        text: `${money(amount.value, amount.currency || unit)} is above this deployment's auto-write limit of ${money(auto, unit)}.`,
       })
   }
   return out
@@ -232,7 +190,7 @@ function sopProcessType(pack: UseCasePack | undefined, sopKey: string | undefine
   return file || null
 }
 
-/** Whether this write needs two approvers, by the rule `decisions.needs_second_approver` uses. */
+/** Whether this write needs two approvers, by the rule `run_hooks.approvals_required` uses. */
 export function needsTwoApprovers(
   c: WorkItem,
   pack: UseCasePack | undefined,
@@ -244,7 +202,7 @@ export function needsTwoApprovers(
   const amount = caseAmount(c, pack)
   if (!amount) return { needed: true, limit }
   return {
-    needed: amount.currency !== LIMIT_CURRENCY || amount.value > limit,
+    needed: amount.currency !== limitCurrency(controls) || amount.value > limit,
     limit,
   }
 }
@@ -260,9 +218,8 @@ export interface Approval {
 }
 
 /**
- * The approvals at the end of the case's decisions, newest first: the ones a second approval
- * would join. A run since the latest proposal, or any other decision, ends them, as
- * `decisions.approvals_of` reads the log.
+ * The approvals at the end of the case's log, newest first, one per person. Approvals now land
+ * on the proposal, which shows its own count; the case log carries these only from before.
  */
 export function pendingApprovals(c: WorkItem): Approval[] {
   const log = c.action_log ?? []
@@ -313,4 +270,23 @@ export function checksPhrase(controls: PackControls | undefined): string | null 
       return /^[A-Z]{2,}\b/.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1)
     })
     .join(", ")
+}
+
+/**
+ * The API's 409 for a turn on a case paused on its proposal by someone who may not decide it
+ * (`AWAITS_DECISION`): a new turn would cancel the proposed write. Shown before they try.
+ */
+export const AWAITS_DECISION =
+  "The agent waits on a decision on its proposed SAP change, and a new turn would cancel it: " +
+  "someone who may decide it approves or denies it on its card."
+
+/**
+ * Why the caller may not start a turn on `c` (ask or Process), or null. With no `access` the
+ * app does not guess, and the route decides.
+ */
+export function awaitsDecision(
+  c: Pick<WorkItem, "open_proposal_id"> | undefined,
+  pack: UseCasePack | undefined
+): string | null {
+  return c?.open_proposal_id && pack?.access && !pack.access.approve ? AWAITS_DECISION : null
 }

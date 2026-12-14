@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import sys
@@ -22,6 +23,8 @@ from business_operations import config as uc_config
 from business_operations import names
 from business_operations import runtime as uc_runtime
 from sap_layer import names as sap_names
+
+from sap_kit import names as kit_names
 
 
 def _load(name: str, path: Path):
@@ -60,6 +63,63 @@ def test_a_pack_allowlist_matches_full_names_only():
 
 def test_an_empty_allowlist_grants_nothing():
     assert not topology.permitted(CASE, [])
+
+
+# ── Enterprise documents: the knowledge layer's tools, by full name ──
+
+KB = "kb-policies___Retrieve"
+
+
+def test_a_knowledge_tool_is_held_by_its_full_name_in_every_run():
+    held = frozenset({KB})
+    for allowed in (None, [], [CASE]):
+        assert topology.permitted(KB, allowed, knowledge_tools=held)
+        assert topology.permitted(KB, allowed, read_only=True, knowledge_tools=held)
+    # Another base, another tenant's: no prefix admits them.
+    assert not topology.permitted("kb-contracts___Retrieve", None, knowledge_tools=held)
+    assert not topology.permitted(KB, None)
+
+
+def test_the_filter_reads_the_knowledge_tools_from_the_runtime(monkeypatch):
+    def permits(name, allowed):
+        (permit,) = topology.build_tool_filters(allowed)["allowed"]
+        tool = type("_T", (), {"mcp_tool": type("_S", (), {"name": name})()})()
+        return permit(tool)
+
+    monkeypatch.delenv("KNOWLEDGE_TOOLS", raising=False)
+    assert not permits(KB, [CASE])
+    monkeypatch.setenv("KNOWLEDGE_TOOLS", KB)
+    assert permits(KB, [CASE]) and permits(KB, None)
+    assert not permits("kb-contracts___Retrieve", None)
+    monkeypatch.setenv("KNOWLEDGE_TOOLS", "")
+    assert not permits(KB, None)
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "sap-s4___odata_create",
+        f"{names.CASE_TARGET}___update_case_state",
+        "other-use-case___Retrieve",
+        "kb-policies___Delete",
+        "kb-___Retrieve",
+        "Retrieve",
+    ],
+)
+def test_a_knowledge_tools_entry_that_is_no_retrieve_is_dropped(
+    stray, monkeypatch, caplog
+):
+    # Every run holds KNOWLEDGE_TOOLS whatever its pack lists, a rehearsal included, so a
+    # stray entry must not hand a run a write or another target's tool.
+    monkeypatch.setenv("KNOWLEDGE_TOOLS", f"{KB},{stray}")
+    assert topology.knowledge_tools() == frozenset({KB})
+    assert stray in caplog.text
+    (permit,) = topology.build_tool_filters([CASE], read_only=True)["allowed"]
+    tool = type("_T", (), {"mcp_tool": type("_S", (), {"name": stray})()})()
+    assert not permit(tool)
+    # Even handed one directly, the early allow admits only a Retrieve.
+    held = frozenset({stray})
+    assert not topology.permitted(stray, [], read_only=True, knowledge_tools=held)
 
 
 # ── Two SAP systems: the same tool names on two targets ──
@@ -114,38 +174,16 @@ def test_audit_headers_carry_the_run_id_the_run_checks_look_up():
     assert topology.audit_headers(None) == {}
 
 
-# ── The platform prompt's tool blocks ──
+# ── The platform prompt ──
+
+# Its [[tools: …]] blocks are tested with skill_router, in agent/tests/test_skill_router.py.
 
 
-def _filter_tool_blocks():
-    # skill_router imports boto3 and yaml at module level; the function needs neither.
-    source = (UC / "agent/utils/skill_router.py").read_text()
-    start = source.index("_TOOL_BLOCK_RE = re.compile(")
-    end = source.index("def platform_mechanics(")
-    scope: dict = {}
-    exec("import os, re\n" + source[start:end], scope)  # nosec B102 - our own source  # noqa: S102
-    return scope["filter_tool_blocks"]
-
-
-def test_tool_blocks_gate_on_full_names_and_unserved_tools(monkeypatch):
-    filter_tool_blocks = _filter_tool_blocks()
-    text = "a\n[[tools: search_sap_api_docs]]\ndocs\n[[/tools]]\nb\n"
-    api_docs = names.tool_name(names.KNOWLEDGE_TARGET, "search_sap_api_docs")
-    monkeypatch.delenv("UNSERVED_TOOLS", raising=False)
-    assert filter_tool_blocks(text, [api_docs]) == "a\ndocs\nb\n"
-    assert filter_tool_blocks(text, [CASE]) == "a\nb\n"
-    assert filter_tool_blocks(text, None) == "a\ndocs\nb\n"
-    # Turned off: not even a discovery run (no allowlist) is told to call it.
-    monkeypatch.setenv("UNSERVED_TOOLS", "search_sap_api_docs")
-    assert filter_tool_blocks(text, None) == "a\nb\n"
-    assert filter_tool_blocks(text, [api_docs]) == "a\nb\n"
-
-
-def test_the_platform_prompt_gates_every_api_docs_mention():
-    filter_tool_blocks = _filter_tool_blocks()
+def test_the_platform_prompt_names_no_one_packs_entities():
+    # Every pack reads the shared prompt; a pack's own names go in its base_prompt.txt.
     prompt = (UC / "packs/_platform_prompt.txt").read_text()
-    assert "search_sap_api_docs" in prompt
-    assert "search_sap_api_docs" not in filter_tool_blocks(prompt, [CASE])
+    for name in ("finance_ops", "A_SupplierInvoice", "PaymentBlockingReason"):
+        assert name not in prompt, name
 
 
 # ── Models, guardrail and config ──
@@ -214,9 +252,24 @@ def test_the_tier_set_is_one_set():
         props["verifier"]["properties"]["model_tier"]["enum"],
     ]
     assert all(set(e) == set(uc_runtime.TIER_ENV) for e in enums), enums
-    agent = (UC / "agent" / "basic_agent.py").read_text()
-    for tier, var in uc_runtime.TIER_ENV.items():
-        assert f'"{tier}": os.environ["{var}"]' in agent, tier
+    # The agent reads each variable the runtime sets (an AST read, not its formatting).
+    tree = ast.parse((UC / "agent" / "basic_agent.py").read_text())
+    read = {
+        node.slice.value if isinstance(node, ast.Subscript) else node.args[0].value
+        for node in ast.walk(tree)
+        if (
+            isinstance(node, ast.Subscript)
+            and ast.unparse(node.value) == "os.environ"
+            and isinstance(node.slice, ast.Constant)
+        )
+        or (
+            isinstance(node, ast.Call)
+            and ast.unparse(node.func) == "os.environ.get"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+        )
+    }
+    assert set(uc_runtime.TIER_ENV.values()) <= read
 
 
 def test_the_agent_guardrail_keeps_the_production_floor():
@@ -239,13 +292,23 @@ def test_max_tokens_has_a_floor():
 
 
 def test_knowledge_flags_name_the_unserved_tools():
+    # get_precedent serves lessons without Aurora.
     assert uc_runtime.unserved_tools(uc_config.load({})) == [
         "search_sap_api_docs",
-        "get_precedent",
         "check_vendor_risk",
+        "Retrieve",
     ]
+    assert "get_precedent" in uc_runtime.unserved_tools(
+        uc_config.load({"knowledge": {"lessons": False}})
+    )
     on = uc_config.load(
-        {"knowledge": {"api_docs_search": True, "agent_knowledge": {"enabled": True}}}
+        {
+            "knowledge": {
+                "api_docs_search": True,
+                "agent_knowledge": {"enabled": True},
+                "enterprise_documents": ["policies"],
+            }
+        }
     )
     assert uc_runtime.unserved_tools(on) == []
     off = uc_config.load({"knowledge": {"sop_search": False}})
@@ -269,8 +332,8 @@ def test_new_names_match_the_botocore_models():
         .metadata
     )
     assert (provider["max"], provider["pattern"]) == (
-        names.CREDENTIAL_PROVIDER_NAME_MAX,
-        names.CREDENTIAL_PROVIDER_NAME.pattern,
+        kit_names.CREDENTIAL_PROVIDER_NAME_MAX,
+        kit_names.CREDENTIAL_PROVIDER_NAME.pattern,
     )
     assert (api["max"], api["pattern"]) == (
         names.EVENT_API_NAME_MAX,
@@ -310,7 +373,6 @@ def test_the_grant_names_the_agents_gateway_client(invoker):
         "run_id": "run-1",
         "client_id": "agent-client",
         "secret_sha256": "h",
-        "approved": False,
         "expires_at": 1000 + invoker._GRANT_TTL_SECONDS,
         "packs": ["a", "b"],
     }
@@ -368,9 +430,8 @@ def test_the_runtime_admits_only_the_delegating_client():
     env = runtime["EnvironmentVariables"]
     assert env["RUNTIME_DELEGATING_CLIENTS"] == clients[0]
     assert env["GATEWAY_SCOPES"] == uc_runtime.GATEWAY_SCOPES
-    assert (
-        env["UNSERVED_TOOLS"] == "search_sap_api_docs,get_precedent,check_vendor_risk"
-    )
+    assert env["UNSERVED_TOOLS"] == "search_sap_api_docs,check_vendor_risk,Retrieve"
+    assert env["KNOWLEDGE_TOOLS"] == ""
     assert env["UNIFIED_TRACES_DESTINATION_ENABLED"] == "false"
     assert "OTEL_SEMCONV_STABILITY_OPT_IN" not in env  # content on outside production
     events = [r for r in resources if r["Type"] == "AWS::AppSync::Api"]
@@ -380,7 +441,7 @@ def test_the_runtime_admits_only_the_delegating_client():
     assert [p["AuthType"] for p in auth["DefaultSubscribeAuthModes"]] == [
         "AMAZON_COGNITO_USER_POOLS"
     ]
-    # Cognito proves a console sign-in, nothing more: every subscribe is held to the
+    # Cognito proves a sign-in to the app, nothing more: every subscribe is held to the
     # users group and the channel's pack by the direct Lambda handler.
     (namespace,) = [
         r for r in resources if r["Type"] == "AWS::AppSync::ChannelNamespace"
@@ -398,3 +459,97 @@ def test_the_runtime_admits_only_the_delegating_client():
         and "USERS_GROUP" in json.dumps(r["Properties"].get("Environment"))
     ]
     assert fn["Environment"]["Variables"]["USERS_GROUP"] == "business-operations-users"
+    # The kit's check, with this use case's pack hook, in the function that already stood:
+    # the same logical ids, so a deploy updates the function in place and the namespace's
+    # handler never changes (the threat model's BO-07).
+    assert fn["Handler"] == "run_subscribe.handler"
+    assert fn["Environment"]["Variables"]["RUN_HOOKS"] == "run_hooks"
+    assert fn["Environment"]["Variables"]["CONSOLE_CLIENT_ID"]
+    assert "GROUP_CLAIMS" not in fn["Environment"]["Variables"]
+    # The logical ids as they synthesized at e588165, before the swap. A construct moved
+    # under another scope would get new ids, and CloudFormation would replace the function
+    # and its data source instead of updating the function.
+    ids = template["Resources"]
+    (fn_id,) = [i for i, r in ids.items() if r.get("Properties") is fn]
+    (source_id,) = [
+        i for i, r in ids.items() if r["Type"] == "AWS::AppSync::DataSource"
+    ]
+    (logs_id,) = [
+        i
+        for i, r in ids.items()
+        if r["Type"] == "AWS::Logs::LogGroup" and "RunEventsAuth" in i
+    ]
+    assert (fn_id, source_id, logs_id) == (
+        "RunEventsAuth560A84BC",
+        "RunEventsRunEventsAuthSourceE6E97647",
+        "RunEventsAuthLogs3E7A059E",
+    )
+
+
+def test_the_invoker_may_publish_on_the_run_namespace_only():
+    from app_synth import synth_app
+
+    result, out = synth_app(
+        REPO
+        / "use-cases/business-operations/fixtures/contract/business-operations.yaml"
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    stack = "agentcore-workshop-dev-uc-business-operations"
+    main = json.loads((out / f"{stack}.template.json").read_text())["Resources"]
+    runtime = json.loads((out / f"{stack}-runtime.template.json").read_text())
+    own = "/agentcore-workshop/dev/use-cases/business-operations"
+    # The invoker finds the Events API's domain in SSM: its stack deploys after this one.
+    (invoker,) = [
+        r["Properties"]
+        for r in main.values()
+        if r["Type"] == "AWS::Lambda::Function"
+        and "RUN_EVENTS_DOMAIN_PARAMETER"
+        in json.dumps(r["Properties"].get("Environment"))
+    ]
+    env = invoker["Environment"]["Variables"]
+    assert env["RUN_EVENTS_DOMAIN_PARAMETER"] == f"{own}/run-events-http-domain"
+    assert "run-events-http-domain" in json.dumps(
+        [r for r in main.values() if r["Type"] == "AWS::IAM::Policy"]
+    )
+    (out_role,) = [
+        r["Properties"]
+        for r in main.values()
+        if r["Type"] == "AWS::SSM::Parameter"
+        and r["Properties"]["Name"] == f"{own}/invoker-role-arn"
+    ]
+    assert out_role["Value"] == {
+        "Fn::GetAtt": [invoker["Role"]["Fn::GetAtt"][0], "Arn"]
+    }
+    # The runtime stack attaches the grant to that role, on the namespace's ARN alone.
+    (role_parameter,) = [
+        i
+        for i, p in runtime["Parameters"].items()
+        if p.get("Default") == f"{own}/invoker-role-arn"
+    ]
+    (policy,) = [
+        r["Properties"]
+        for r in runtime["Resources"].values()
+        if r["Type"] == "AWS::IAM::Policy"
+        and role_parameter in json.dumps(r["Properties"]["Roles"])
+    ]
+    (events_id,) = [
+        i for i, r in runtime["Resources"].items() if r["Type"] == "AWS::AppSync::Api"
+    ]
+    assert policy["PolicyDocument"]["Statement"] == [
+        {
+            "Action": "appsync:EventPublish",
+            "Effect": "Allow",
+            "Resource": {
+                "Fn::Join": [
+                    "",
+                    [
+                        "arn:",
+                        {"Ref": "AWS::Partition"},
+                        ":appsync:us-east-1:111111111111:apis/",
+                        {"Fn::GetAtt": [events_id, "ApiId"]},
+                        "/channelNamespace/runs",
+                    ],
+                ]
+            },
+        }
+    ]

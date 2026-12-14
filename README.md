@@ -18,18 +18,18 @@ This repository is a use case of the
 [Agentic Business Platform Accelerator for SAP on AWS](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap), and it deploys only from a
 platform checkout. The platform provides sign-in, the Gateway that checks every tool call,
 agent memory, alarms, and the SAP layer that connects to your SAP system. This repository adds
-the business process agent, its procedures, the operator console where people work cases and
+the business process agent, its procedures, the Business Operations app where people work cases and
 approve changes, and the checks on every SAP write. In `platform.yaml` the use case is named
 `business-operations`, and the platform deploys it only while `use_cases:` lists it.
 
-[Quick start](#quick-start) · [The operator console](docs/console.md) · [Packs and SOPs](docs/packs.md) · [Other use cases](#other-use-cases)
+[Quick start](#quick-start) · [Business Operations app](docs/app.md) · [Packs and SOPs](docs/packs.md) · [Other use cases](#other-use-cases)
 
 ## Features
 
 It has the controls a finance team already expects of the people who clear these exceptions:
 
 - **Procedures written in plain language.** Each kind of exception has a written procedure.
-  Process owners edit it in the console, rehearse it against an example case, and publish it
+  Process owners edit it in the app, rehearse it against an example case, and publish it
   with no redeploy.
 - **Every decision cites its source.** The agent names the procedure step it relied on, such as
   "Price variance 3.3", and shows each SAP record it read as evidence on the case.
@@ -39,6 +39,10 @@ It has the controls a finance team already expects of the people who clear these
 - **It changes only the case's own document.** The agent writes only the case's own SAP
   document, and only with a grant for that run. Before each write, the pack's checks read SAP
   again.
+- **It can search company documents.** With the platform's knowledge layer, the agent searches
+  the policies and supplier contracts you connect, such as a SharePoint site, and records each
+  hit on the case. The procedure's limits still decide. Off by default
+  ([Configuration](docs/configuration.md#knowledge)).
 - **It learns from good cases.** Closed cases that people rate well become examples for later
   runs of the same kind.
 - **A full record for audit.** The case keeps every SAP read, every decision and approval, and
@@ -58,44 +62,42 @@ goods receipt, and checks for a duplicate. Everything matches and the amount is 
 limit, so the agent releases the invoice and notifies the accounts payable team. This usually
 takes one or two minutes.
 
-The same invoice at USD 150,000 waits in the console for an approver:
+The same invoice at USD 150,000 waits in the app for an approver:
 
-![The operator console: an invoice over the approval limit waits for a person, with what the agent read in SAP, the procedure clause and the limit behind the stop, the exact change it proposes, and a decision that requires a reason](docs/screenshots/console-approval.png)
+![The Business Operations app: an invoice over the approval limit waits for a person, with what the agent read in SAP, the procedure clause and the limit behind the stop, the exact change it proposes, and a decision that requires a reason](docs/screenshots/app-approval.png)
 
 ## Case flow
 
-![Case walkthrough: an exception in SAP becomes a case; the agent reads the procedure and SAP, proposes a write, and a person approves anything over the limit before it posts](docs/diagrams/case-walkthrough.png)
+![Case walkthrough on the platform: SAP sends an event or the use case finds the exception, a case is made per SAP document, the work queue starts the agent, the agent works through the Gateway and its run checks, a person approves a change over the limit in the Business Operations app, and the change posts in SAP](docs/diagrams/case-walkthrough.drawio.png)
 
-1. **An exception appears in SAP**, such as a blocked invoice or a price or quantity mismatch.
-2. **It becomes a case.** A poller reads SAP on a schedule (or SAP sends an event) and records
-   one case per document.
-3. **The business process agent works the case.** It loads the standard operating procedure
-   (SOP) for that kind of exception: the written steps the agent follows. These pages call it a
-   procedure. The agent reads the evidence it needs from SAP, and decides what should happen.
-4. **A person stays in control.** The agent may post an SAP change on its own only if the
-   change is for the case's own document and is under a limit you set. Above the limit the
-   agent stops, and the change waits for an approver, who sees the exact difference. New cases
-   wait for an operator until you set the trigger mode to `auto`, so a person decides when the
-   agent starts work.
-5. **Everything is recorded.** The case keeps every step, every decision, the SAP data the agent
-   read and the exact procedure version it followed.
+1. SAP sends an event, or the use case finds the exception on its schedule.
+2. It becomes a case, one per SAP document.
+3. The case waits in the work queue, then starts the agent.
+4. The agent reads its procedure and SAP, through the Gateway.
+5. The run checks allow a change only to the case's own document, and only under the limit.
+6. Over the limit, a person approves the exact change in the Business Operations app, and the run resumes.
+7. The change is posted in SAP.
 
-To change what the agent does, edit the procedure in the console. No redeploy is needed.
+New cases wait for an operator until you set the trigger mode to `auto`, so a person decides when
+the agent starts work. The case keeps every step, every decision, the SAP data the agent read and
+the exact procedure version it followed.
+
+To change what the agent does, edit the procedure in the app. No redeploy is needed.
 The [architecture](#architecture) shows both ways a case arrives: the poller (the default) and
 an optional event from SAP.
 
 ## Quick start
 
 You need an AWS account with Amazon Bedrock AgentCore, and a sandbox SAP S/4HANA system with a
-service user. The Accelerator's [prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/README.md#prerequisites) give the full list.
+service user. The Accelerator's [prerequisites](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/README.md#prerequisites) give the full list.
 
 Clone the platform, add this use case to it, and deploy both:
 
 ```bash
-git clone --branch v0.2.1 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
+git clone --branch v0.3.0 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git
 cd sample-agentcore-enterprise-platform-on-aws-for-sap
 python3.13 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.1
+./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.3.0
 cp use-cases/business-operations/quickstart.platform.yaml platform.yaml  # then replace each CHANGE value
 ./scripts/deploy.sh layer run sap secrets s4   # stores the SAP user and password
 ./scripts/deploy.sh doctor                     # checks everything; changes nothing
@@ -104,23 +106,23 @@ cp use-cases/business-operations/quickstart.platform.yaml platform.yaml  # then 
 ```
 
 After the `cd`, every command runs from the platform checkout's root. The
-[Quickstart](docs/quickstart.md) explains each step, then signs you in to the console and takes
+[Quickstart](docs/quickstart.md) explains each step, then signs you in to the app and takes
 a first case through the agent. The [walkthrough](walkthrough.md) explains each setting, from an
 empty configuration to a first case.
 
 ## Architecture
 
-![The whole architecture: the use case's poller reads SAP and makes one case per SAP document (SAP can also push events through the SAP layer's bus, which is optional), the agent runs on the platform, and every tool call passes the Gateway's checks on its way back to SAP](docs/diagrams/architecture.drawio.png)
+![SAP exception handling on the shared platform, with the rest of the platform faded. The function that finds new SAP exceptions reads SAP on a schedule, or on an event from the SAP layer's optional bus, and makes one case per SAP document. The work queue starts the agent on Runtime. Every tool call passes the Gateway's run checks and Policy, then the SAP access check, on its way to the AWS for SAP MCP Server and SAP. People work in the Business Operations app or an AI assistant](docs/diagrams/architecture.drawio.png)
 
-The numbers in the diagram follow one case: the poller finds the exception in SAP (1) and
-makes one case per SAP document (2). The agent queue starts one run per case (3). Each tool
-call the agent makes is authorized on its own (4), and SAP reads and writes go through the AWS
-for SAP MCP Server (5). A person starts a run by hand, or approves a change above the limit
-(6). [Architecture](docs/architecture.md) describes each stack and component.
+The numbers in the diagram follow one case: the poller finds the exception in SAP and makes
+one case per SAP document (1). The work queue starts one run per case (2). Each tool call the
+agent makes passes the Gateway's checks (3) and the SAP layer's (4), and SAP reads and writes go
+through the AWS for SAP MCP Server (5). A person starts a run by hand, or approves a change above
+the limit (6). [Architecture](docs/architecture.md) describes each stack and component.
 
 ## Cost
 
-The platform's [cost](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/what-it-is.md#cost) applies too. For this use case:
+The platform's [cost](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/what-it-is.md#cost) applies too. For this use case:
 
 - **Cost per case:** each agent run calls an Amazon Bedrock model. This is usually the largest
   cost. A run starts only when a person starts it, or when the trigger mode is `auto`. Each pack
@@ -135,7 +137,7 @@ The [cost page](docs/operating/cost.md) lists what drives the bill and the setti
 |---|---|
 | [Quickstart](docs/quickstart.md) | Deploy, verify and run a first case, step by step |
 | [Walkthrough](walkthrough.md) | Each setting, from an empty configuration to a first case |
-| [The operator console](docs/console.md) | Each screen, with screenshots: the cases, a case, an approval, the packs |
+| [Business Operations app](docs/app.md) | Each screen, with screenshots: the cases, a case, an approval, the packs |
 | [Process owner guide](docs/for-process-owners.md) | What the procedures decide, who may change what, and how to change a procedure safely |
 | [Roles](docs/roles.md) | Who does what, from the AI engineer to the approver, which group grants each role, and the pages each role reads |
 | [Glossary](docs/glossary.md), [FAQ](docs/faq.md) | The terms of this use case, and short answers |
@@ -153,14 +155,14 @@ The [cost page](docs/operating/cost.md) lists what drives the bill and the setti
 | [Skills](skills/README.md) | Instructions for AI coding assistants |
 
 Model Context Protocol (MCP) clients such as Kiro or Claude Code connect to the deployed Gateway
-through the [MCP servers for desktop clients](tools/README.md). The console's source and build:
-[The operator console](frontend/README.md).
+through the [MCP servers for desktop clients](tools/README.md). The app's source and build:
+[Business Operations app](frontend/README.md).
 
 ## Other use cases
 
-The platform's [sample use cases](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/README.md#sample-use-cases)
+The platform's [use case catalog](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/use-cases/README.md#catalog)
 table lists every sample tested against its release, with what each one does.
-[Install a sample use case](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/README.md#install-a-sample-use-case)
+[Installing a sample use case](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/use-cases/README.md#installing-a-sample-use-case)
 gives the command that installs each one.
 
 ## Development
@@ -168,7 +170,7 @@ gives the command that installs each one.
 Work on this repository inside a platform checkout, so its imports, symlinks and tests resolve:
 
 ```bash
-git clone --branch v0.2.1 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git platform
+git clone --branch v0.3.0 https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap.git platform
 cd platform
 git clone https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap.git use-cases/business-operations
 python scripts/check_repository_structure.py --fix   # links its skills into .claude/, .agents/ and .kiro/
@@ -178,16 +180,17 @@ python -m pytest -q -n auto use-cases/business-operations/tests
 The platform's `.gitignore` lists `use-cases/*`, so `use-cases/business-operations/` keeps its
 own Git history, and you commit and push from inside it. `.github/workflows/ci.yml` installs this
 repository into the platform at the `PLATFORM_REF` it names. It runs these tests, the synth
-parity check, the platform's docs and structure checks, the agent's tests, and the console's
+parity check, the platform's docs and structure checks, the agent's tests, and the app's
 tests and build.
 
 ## Security and license
 
 This is sample code, not for production use as is. Before you use it with real data, work
 through the [production checklist](docs/production-checklist.md) with your security and legal
-teams. The platform's production preset allows the models this use case's packs run on
-(Claude Sonnet and Claude Haiku). If you narrow `agents.allowed_models`, every tier a pack
-names must stay served, or its synth fails; the checklist's model items cover this.
+teams. The shipped pack runs on Claude Haiku (its `haiku` tier), which the platform's production
+preset leaves out of `agents.allowed_models`. Add it there, as
+[Runtime](docs/configuration.md#runtime) shows, or the synth fails; every tier a pack names must
+be served. The checklist's model items cover this.
 
 **SAP API Policy.** Use of SAP APIs is subject to the
 [SAP API Policy](https://help.sap.com/doc/sap-api-policy/latest/en-US/API_Policy_latest.pdf)

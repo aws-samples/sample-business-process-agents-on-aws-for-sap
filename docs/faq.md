@@ -2,7 +2,7 @@
 
 Short answers about SAP exception handling, each with the page that has the detail. Questions
 about the platform, the SAP layer, support and data handling are in the
-[platform FAQ](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/docs/start/faq.md).
+[platform FAQ](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/docs/start/faq.md).
 
 ## Cost
 
@@ -17,7 +17,7 @@ development deployment before you size production.
 **Does it work with SAP ECC?**
 The shipped pack reads services that SAP S/4HANA publishes. On SAP ECC, the services a pack
 needs are built with the classic approach (transaction SEGW).
-[SAP Gateway deployment and OData version](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/sap-setup.md#sap-gateway-deployment-and-odata-version)
+[SAP Gateway deployment and OData version](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/sap-setup.md#sap-gateway-deployment-and-odata-version)
 
 **Can the agent change SAP on its own?**
 Yes, but only when all three of these are true:
@@ -37,18 +37,13 @@ change to the run and the approver.
 
 **Can it work with two SAP systems at once?**
 Yes. Each pack names the system it works with. This has not run live yet, so test it on your first deploy.
-[Add a second SAP system](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.2.1/layers/sap/add-a-system.md)
+[Add a second SAP system](https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/blob/v0.3.0/layers/sap/add-a-system.md)
 
 ## Changes
 
-**Can we use ServiceNow or Jira instead of the sample tickets?**
-The sample ticketing only stands in for your IT service management tool. Replace it before
-production.
-[Production checklist](production-checklist.md)
-
 **Who can change what the agent does?**
 Pack authors change the wording of a standard operating procedure (SOP) and the value of a
-tolerance in the console of a development deployment. The change reaches quality and
+tolerance in the Business Operations app of a development deployment. The change reaches quality and
 production with the pack's next published version. Contacts, and a lowered write limit, are
 set per deployment. Only a pack administrator can change what a pack reads or writes in SAP.
 [Process owner guide](for-process-owners.md#change-permissions)

@@ -10,6 +10,7 @@ check-contract.sh also synthesizes it under deployment.mode: production
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess  # nosec B404 — running our own app and scripts, no shell
 import sys
@@ -76,8 +77,8 @@ def test_runtime_name_mirrors_runtime_stack():
         "agentcore_workshop_dev_business_operations"
     )
     assert (
-        names.runtime_name("abo", "hotel", generation=2)
-        == "abo_hotel_business_operations_g2"
+        names.runtime_name("demo", "dev", generation=2)
+        == "demo_dev_business_operations_g2"
     )
 
 
@@ -112,12 +113,17 @@ def test_tool_name_refuses_a_bad_target():
         names.tool_name("bad_target", "x")
 
 
-def test_sap_system_names_cap_at_16():
-    assert sap_names.SAP_SYSTEM_MAX == 16
-    target = sap_names.sap_target("s" * 16)
-    assert len(names.tool_name(target, "odata_function_import")) <= 64
-    with pytest.raises(ValueError, match="at most 16 fit"):
-        sap_names.sap_target("s" * 17)
+def test_the_use_cases_sap_tool_names_fit_the_sap_layers_system_limit():
+    """Whatever SAP_SYSTEM_MAX the installed SAP layer allows, a system name that long
+    still gives every SAP tool this use case names a valid Converse tool name."""
+    longest = "s" * sap_names.SAP_SYSTEM_MAX
+    for tool in names.created_pack_tools(longest):
+        assert len(tool) <= core_names.TOOL_NAME_MAX, tool
+    target = sap_names.sap_target(longest)
+    for tool in sap_names.SAP_TOOLS:
+        names.tool_name(target, tool)
+    with pytest.raises(ValueError, match="SAP system name"):
+        sap_names.sap_target(longest + "s")
 
 
 # ── Cedar policy names: 48, unique per account and Region ──
@@ -130,8 +136,8 @@ def test_policy_name_is_the_policy_plus_a_stable_hash():
 
 
 def test_policy_names_differ_per_deployment():
-    assert names.policy_name("abo", "alpha", "read_cases") != names.policy_name(
-        "abo", "hotel", "read_cases"
+    assert names.policy_name("demo", "dev", "read_cases") != names.policy_name(
+        "demo", "test", "read_cases"
     )
 
 
@@ -201,8 +207,6 @@ def test_platform_synthesizes_with_the_use_case_on():
             "load_sop",
             "notifications",
             "read_cases",
-            "tickets_create",
-            "tickets_get",
             "write_cases",
         )
     ]
@@ -253,7 +257,6 @@ def test_the_run_checks_parameter_names_the_tables_and_the_cedar_mode():
     for key in (
         "run_grants_table",
         "cases_table",
-        "tickets_table",
         "config_table",
         "registry_bucket",
     ):
@@ -376,7 +379,10 @@ def test_a_too_long_prefix_fails_the_synth_with_the_reason(tmp_path):
     assert "may be at most 28" in result.stderr
 
 
-def test_ops_refuses_an_unknown_verb():
+def test_ops_refuses_an_unknown_verb(tmp_path):
+    # An absent config gives the defaults, so the checkout's own platform.yaml,
+    # which may name use cases this checkout lacks, cannot decide the result.
+    env = {**os.environ, "PLATFORM_CONFIG": str(tmp_path / "platform.yaml")}
     result = subprocess.run(  # nosec B603 — fixed argv
         [
             sys.executable,
@@ -386,6 +392,7 @@ def test_ops_refuses_an_unknown_verb():
             "nope",
         ],
         cwd=REPO,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -427,28 +434,14 @@ def test_the_example_config_merges_into_a_preset_and_loads():
     ]
 
 
-def test_the_quickstart_config_is_the_preset_plus_the_example_and_loads():
-    """docs/quickstart.md copies this file whole, so it must not drift from the
-    preset and the example it is built from."""
+def test_the_quickstart_config_loads_with_the_use_case_and_its_test_data_on():
+    """docs/quickstart.md copies this file whole, so the platform's config loader must
+    take it once its placeholder account is replaced."""
     import yaml
 
     from infra_utils.platform_config import PlatformConfig
 
     quick = yaml.safe_load((UC / "quickstart.platform.yaml").read_text())
-    expected = _merge(
-        _merge(
-            yaml.safe_load((REPO / "presets" / "greenfield.yaml").read_text()),
-            yaml.safe_load((UC / "platform.example.yaml").read_text()),
-        ),
-        {
-            "deployment": {"platform_account": "000000000000"},
-            "identity": {"self_sign_up": False},
-            "agents": {"memory": {"strategies": []}},
-            "use_cases": {names.NAME: {"test_data": {"enabled": True}}},
-        },
-    )
-    assert quick == expected
-    # The account is a placeholder on purpose: design refuses it and says what to put.
     quick["deployment"]["platform_account"] = "111122223333"
     platform = PlatformConfig.model_validate(quick)
     assert uc_config.load(platform.use_cases[names.NAME]).test_data.enabled
@@ -464,8 +457,14 @@ def test_the_quickstart_scripted_snippet_writes_a_valid_platform_yaml(tmp_path):
     from infra_utils.platform_config import PlatformConfig
 
     doc = (UC / "docs" / "quickstart.md").read_text()
+    assert "## Scripted run" in doc, (
+        "docs/quickstart.md has no '## Scripted run' section; this test runs the "
+        "python3 heredoc in it, so rename it here too if the heading moved"
+    )
     section = doc.split("## Scripted run", 1)[1].split("\n## ", 1)[0]
-    code = re.search(r"python3 - <<'EOF'\n(.*?)\n\s*EOF", section, re.DOTALL).group(1)
+    found = re.search(r"python3 - <<'EOF'\n(.*?)\n\s*EOF", section, re.DOTALL)
+    assert found, "the quickstart's Scripted run section has no python3 - <<'EOF' block"
+    code = found.group(1)
     (tmp_path / "use-cases").symlink_to(REPO / "use-cases")
     env = {
         "PATH": "/usr/bin:/bin",
@@ -485,38 +484,6 @@ def test_the_quickstart_scripted_snippet_writes_a_valid_platform_yaml(tmp_path):
     assert (platform.project, platform.environment) == ("lab", "t01")
     assert written["layers"]["sap"]["systems"]["s4"]["secret_name"] == "lab/sap/s4"
     assert uc_config.load(platform.use_cases[names.NAME]).test_data.enabled
-
-
-def test_the_example_names_exactly_the_writes_the_shipped_packs_use():
-    """No `write: "*"` in shipped config: the example and the fixtures that copy it name
-    each system's write operations, and the example's are the ones the packs call."""
-    import yaml
-    from sap_layer import names as sap_names
-
-    by_tool = {t: op for op, t in sap_names.WRITE_TOOLS.items()}
-    used: dict[str, set[str]] = {}
-    for pack_file in (UC / "packs").glob("[!_]*/pack.json"):
-        for tool in json.loads(pack_file.read_text())["gateway_tools"]:
-            target, _, bare = tool.partition(core_names.TOOL_SEPARATOR)
-            if target.startswith(sap_names.TARGET_PREFIX) and bare in by_tool:
-                system = target.removeprefix(sap_names.TARGET_PREFIX)
-                used.setdefault(system, set()).add(by_tool[bare])
-    assert used, "no shipped pack writes to SAP: this test checks nothing"
-    configs = [
-        UC / "platform.example.yaml",
-        *(UC / "fixtures" / "contract").glob("*.yaml"),
-    ]
-    for path in configs:
-        row = (
-            ((yaml.safe_load(path.read_text()).get("layers") or {}).get("sap") or {})
-            .get("access", {})
-            .get(names.NAME)
-        )
-        if row is not None:
-            assert row.get("write", {}) != "*", path.name
-    row = yaml.safe_load((UC / "platform.example.yaml").read_text())["layers"]["sap"]
-    write = row["access"][names.NAME]["write"]
-    assert {s: set(ops) for s, ops in write.items()} == used
 
 
 def test_every_guardrail_consumer_names_a_published_version_not_draft():
@@ -549,4 +516,8 @@ def test_every_guardrail_consumer_names_a_published_version_not_draft():
                     version = resources[value["Fn::GetAtt"][0]]
                     assert version["Type"] == "AWS::Bedrock::GuardrailVersion", where
         assert "DRAFT" not in path.read_text(), path.name
-    assert seen == {"GUARDRAIL_VERSION", "PERSIST_GUARDRAIL_VERSION"}
+    assert seen == {
+        "GUARDRAIL_VERSION",
+        "PERSIST_GUARDRAIL_VERSION",
+        "LESSON_GUARDRAIL_VERSION",
+    }

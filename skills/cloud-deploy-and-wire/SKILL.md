@@ -72,8 +72,8 @@ Link `sap-setup.md` in the message, because it is written for the SAP team.
 
 ## 2. Check the machine and the account
 
-1. bash 4 or newer (macOS: `brew install bash`, then run `bash scripts/deploy.sh …`), Python
-   3.13, Node.js with `npm`, the AWS CLI, credentials for the target account.
+1. bash 4.4 or newer (macOS: `brew install bash`, then run `bash scripts/deploy.sh …`), Python
+   3.13 or newer, Node.js with `npm`, the AWS CLI, credentials for the target account.
 2. In the Amazon Bedrock console for that Region, enable model access for the Claude Sonnet
    and Haiku models the platform uses. Also enable **Titan Text Embeddings V2**, for the search
    over standard operating procedures (SOPs, or procedures). `doctor` checks one model only.
@@ -107,6 +107,13 @@ Show the human the finished file before step 4.
 Every key and its default are in `use-cases/business-operations/walkthrough.md` ("Enable",
 "SAP"), `use-cases/business-operations/docs/configuration.md` and `docs/PLATFORM_YAML.md`. An
 unknown key stops the synth (the step where CDK turns the code into templates), by design.
+
+Company documents are optional and off. Add them only if the human asks, and only on a platform
+checkout that has `layers/knowledge/`: `layers.knowledge` with its bases and an `access` row for
+`business-operations`, the layer's check in `gateway.interceptor_extensions`, `kb-` in the run
+checks' `target_prefixes`, and `use_cases.business-operations.knowledge.enterprise_documents`
+(`platform.example.yaml` has the blocks, commented). Every pack's runs read everything those bases
+hold, so ask which documents every pack's readers may see before you name a site.
 
 You may add `layers.sap.systems.<system>.senders` and `layers.sap.access.business-operations.ingest`
 so that SAP sends events (`dev-new-sap-process` step 6). If you do, never write the sender role's
@@ -143,7 +150,7 @@ again. The exact procedure is `docs/TROUBLESHOOTING.md`, "A Lambda log group alr
 
 1. **First user:** `ops add-user <email> --create --admin --author --case-worker --pack-admin
    --groups business-operations-ap-manager`. Cognito sends a temporary password by email.
-   - Keep the `--groups`. The console shows a pack, and loads its configuration, only to someone
+   - Keep the `--groups`. The Business Operations app shows a pack, and loads its configuration, only to someone
      in one of the pack's `entitlement.groups`. An admin in none of them sees "Failed to load
      configuration: 403".
    - `business-operations-ap-manager` is also the group that approves the shipped pack's writes.
@@ -161,7 +168,7 @@ again. The exact procedure is `docs/TROUBLESHOOTING.md`, "A Lambda log group alr
    - Until one is set, a case whose procedure cites it moves to `manual_review_required` before
      the agent runs. If the human has no address yet, leave it unset: `verify` reports it and
      still passes.
-   - In the console, an admin sets the deployment's contacts on Deployment settings, and a pack's
+   - In the app, an admin sets the deployment's contacts on Deployment settings, and a pack's
      authors set the pack's own on its Overview, which win for that pack's cases.
 3. **The shipped pack:** `ops bundle import packs/finance_ops` (a dry run).
    - On a new stack it answers `already active`, because the deploy imported it.
@@ -200,15 +207,16 @@ again. The exact procedure is `docs/TROUBLESHOOTING.md`, "A Lambda log group alr
    - **No sample data** (step 1): skip the seed. Ask the SAP team to post one supplier invoice
      with a payment block in the sandbox (MIRO), then run only the poll.
 
-   The case appears in the console as `detected`. `ops-run-case` continues from there.
+   The case appears in the app as `detected`. `ops-run-case` continues from there.
 4. **The evaluation cases** (optional; Amazon Bedrock bills them, and each case posts SAP
    documents): run `ops evals-setup` once. It installs the judges' SDK
-   (`evals/requirements-evals.txt`) into the repository's `.venv` and creates the custom judge.
+   (`evals/requirements-evals.txt`) into the repository's `.venv`; the custom judge comes with
+   the seeder's deploy.
    Then run `ops evals-run --pack finance_ops --yes`. A run without the SDK prints
    `JUDGES WILL BE SKIPPED` first and `JUDGES: SKIPPED` in its summary.
 
 ## Self-check
 
-Report `OK: <project>-<env> deployed in <Region>, verify passed, console <url>, finance_ops
+Report `OK: <project>-<env> deployed in <Region>, verify passed, app <url>, finance_ops
 active` with the minutes each step took, or `FAIL: <step>: <message>`. If `verify` fails, report
 FAIL, even if everything else passed.

@@ -198,6 +198,18 @@ def test_out_of_time_still_revokes_and_says_it_is_incomplete(api, monkeypatch):
     assert not any(r["session_stopped"] for r in record["runs"])
 
 
+def test_a_failed_grant_listing_is_not_a_complete_stop(api):
+    # An unreadable table is not an empty one: runs under way may still hold grants.
+    api.tables["grants"].scan.side_effect = RuntimeError("throttled")
+    status, body = _post(api, {"reason": "r"})
+    stop = body["stop"]
+    assert status == 200 and stop["trigger_mode_set"] is True
+    assert stop["grants_listed"] is False and stop["complete"] is False
+    assert stop["runs_total"] == 0
+    item = api.tables["cfg"].put_item.call_args.kwargs["Item"]
+    assert item["grants_listed"] is False and item["complete"] is False
+
+
 def test_no_grants_table_still_sets_manual(api, monkeypatch):
     monkeypatch.setattr(api, "RUN_GRANTS_TABLE", "")
     status, body = _post(api, {"reason": "r"})
@@ -369,6 +381,6 @@ def test_the_refusal_names_the_stop():
     body = emergency_stop.refusal_body(state)
     assert body["error"] == (
         "An emergency stop stands: SAP shows releases (op, t). Nothing starts until "
-        "an admin clears it."
+        "someone clears it."
     )
     assert "runs" not in body["emergency_stop"]

@@ -29,7 +29,7 @@ threat model for `SAP-`).
 | `promotion.role` | `development` under `deployment.mode: production` | Unset it. A role other than `production` there is a WARN, and is correct for QAS only |
 | bundle signing trust | the stack's role is `production` | **Not available yet.** Pack bundles have a `sha256` and no signature. So anyone who may invoke the pack composer can import a bundle edited by hand. Allow `lambda:InvokeFunction` on it only to the release pipeline, and require the change reference. A WARN in other roles |
 | `identity.self_sign_up` | on | `false`; add users with `ops add-user` |
-| `api.sample_ticketing` | on | Connect a real IT service management (ITSM) system, then `false` |
+| `notification.channel` | never: a WARN on `log`, which logs each notification and emails no one. Email is optional; people still see every case in the app | To email people, verify an SES sender and set `notification.ses_sender_email` |
 | `test_data.enabled` | on | `false`: the seeder writes SAP outside the Gateway, Cedar and the run checks |
 | `observability.log_retention_days` | under 90 (WARN under 365) | 365, or what your retention policy names |
 | `contacts` | a contact that a pack's standard operating procedures (SOPs, or procedures) cite is unset in the stack, so the cases that cite it are held (WARN: one points at `example.com`) | Set each on the pack's Overview or in Deployment settings, or with `ops contacts set <key>=<email> [--pack <pack_id>]` |
@@ -62,6 +62,10 @@ Report these as open items the deployer answers, each with who owns it:
   refused every call (BO-61), so an outage stops every use case. A timeout or a function error
   is not verified. Test it on a development stack, and have an alarm on the interceptor's errors
   and throttles.
+- With `knowledge.enterprise_documents` set: each base's `site_urls` or `inclusionPrefixes`
+  name only what every pack's readers may see (`acl: false`, BO-83);
+  `security.egress_unscanned_responses` lists no `kb-` tool; `kb-` is in the run checks'
+  `target_prefixes`.
 - `layers.sap.systems.<s>.writes` no wider than the packs need, and the SAP service user's
   roles (an SAP administrator's review).
 - `ops trigger-mode`: `auto` means every new exception is a paid run with no person.

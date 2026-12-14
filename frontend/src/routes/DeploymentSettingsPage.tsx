@@ -5,13 +5,13 @@ import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useAuth } from "react-oidc-context"
 import { toast } from "sonner"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
-import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sap-kit/app/ui/card"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@sap-kit/app/ui/field"
+import { Input } from "@sap-kit/app/ui/input"
+import { Button } from "@sap-kit/app/ui/button"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
 import { TriggerModeSwitch } from "@/components/TriggerModeSwitch"
 import {
   ClearStop,
@@ -117,9 +117,7 @@ function TriggerModeCard() {
                     ? "Only an administrator changes the trigger mode."
                     : stopStands(lastStop)
                       ? "An emergency stop stands. Clear the stop first, then set the trigger mode to auto."
-                      : query.data?.["autonomous-capable"] === false
-                        ? "This deployment's sign-in profile has no unattended caller."
-                        : null
+                      : null
                 }
               />
             </div>
@@ -129,6 +127,8 @@ function TriggerModeCard() {
                 {stopperName(lastStop.stopped_by)}, <When at={lastStop.stopped_at} />.{" "}
                 {asClause(lastStop.reason)}.{" "}
                 {lastStop.runs_total === 1 ? "1 run" : `${lastStop.runs_total} runs`} stopped.
+                {lastStop.grants_listed === false &&
+                  " The run grants could not be listed, so runs under way may not have been stopped."}
                 {lastStop.stands
                   ? " Nothing new starts until an administrator clears it."
                   : lastStop.cleared_by && (

@@ -8,7 +8,7 @@
  * *show* on an account — the rail's footer would otherwise derive it separately, which is
  * how an app comes to call the same person two things. `operatorFirstName` is what to
  * *call them*, which is a narrower question with a stricter answer. `operatorIdentities` is
- * what to *match* against a ticket's `assigned_to`, and it is narrower again on purpose.
+ * what to *match* against a group's owner, and it is narrower again on purpose.
  */
 
 /** Loosely typed because `react-oidc-context` types the profile as an index signature. */
@@ -18,27 +18,8 @@ function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null
 }
 
-/**
- * Display name, in the order a human would pick one.
- *
- * Returns null rather than "Unknown" so each caller decides what absence means: a greeting
- * drops the name, the rail's footer prints its own placeholder.
- *
- * `name` still wins: an IdP that sends it is stating the full name authoritatively, and
- * composing one from the parts would second-guess it.
- */
-export function operatorName(profile: Profile): string | null {
-  const given = str(profile?.given_name)
-  const family = str(profile?.family_name)
-  return (
-    str(profile?.name) ??
-    (given && family ? `${given} ${family}` : null) ??
-    given ??
-    str(profile?.preferred_username) ??
-    str(profile?.email) ??
-    str(profile?.sub)
-  )
-}
+/** What to *show* on an account: the app kit's `displayName`, which the account menu uses. */
+export { displayName as operatorName } from "@sap-kit/app/shell/identity"
 
 /**
  * First name, for the one surface that addresses the operator directly.
@@ -57,9 +38,9 @@ export function operatorFirstName(profile: Profile): string | null {
 }
 
 /**
- * The identities a ticket's `assigned_to` may legitimately match, lowercased.
+ * The identities a group's owner may legitimately match, lowercased.
  *
- * `sub` is excluded even though `operatorName` falls back to it: `assigned_to` holds an
+ * `sub` is excluded even though `operatorName` falls back to it: an owner is an
  * email or a username, so an opaque IdP id can only ever produce a false "yours" — and
  * telling an operator a case is theirs when it is not is the exact failure this queue
  * exists to prevent.

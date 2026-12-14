@@ -54,7 +54,7 @@ How the [pack parts](../packs.md#pack-parts) fall into the two tiers, and the
 Where the owner's role does not include the group, the owner decides the change and a pack admin
 makes it.
 
-## Access answers for the console
+## Access answers for the app
 
 `GET /registry` returns each pack's `access`: what the signed-in caller may do in the pack, in
 this stack. It answers per part (`edit.intake`, `edit.procedures_text`, `edit.rule_values`,
@@ -62,7 +62,7 @@ this stack. It answers per part (`edit.intake`, `edit.procedures_text`, `edit.ru
 `edit.example_cases`). It also says whether the caller may lower the pack's limits, set the
 trigger mode, approve, start runs and rehearse. Each answer calls the function that decides that write
 (`api/layer/python/pack_access.py`). A test checks the `edit` answers against
-`PATCH /packs/{pack_id}`. The console uses `access` to mark and disable controls. Each route still
+`PATCH /packs/{pack_id}`. The Business Operations app uses `access` to mark and disable controls. Each route still
 makes its own decision.
 
 ## Development only
@@ -82,8 +82,8 @@ It uses the same rules that those routes decide with. `GET /packs/{pack_id}/cont
 
 `POST /packs` creates a pack in development only, and a created pack starts **incomplete**. It is
 published, and authors can edit and rehearse it. But no `process_type` routes to it, and the poller
-ignores it until a pack admin completes it. A created pack gets only read tools, case state and
-ticket escalation, never an SAP write or `send_notification` (`names.created_pack_tools`). The
+ignores it until a pack admin completes it. A created pack gets only read tools and case state,
+which is how it escalates, never an SAP write or `send_notification` (`names.created_pack_tools`). The
 reason: the create form is a browser form. If it accepted a tool list, anyone who may create a
 pack could give that pack an SAP write grant. A pack admin adds the real SAP values when the pack is
 completed.
@@ -100,7 +100,7 @@ request's fields. No route sends it a bundle.
 A write may name the version that it was made against (`expected_version`).
 `GET /packs/{pack_id}/base_prompt` returns `version`, and
 `GET /packs/{pack_id}/sops/{process_type}` returns `pack_version`. If someone else has saved the
-pack since then, the write answers 409 and writes nothing. The console and the authoring MCP
+pack since then, the write answers 409 and writes nothing. The app and the authoring MCP
 (Model Context Protocol) server send `expected_version`.
 
 ## SOP writes

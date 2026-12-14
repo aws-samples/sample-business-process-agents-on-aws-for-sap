@@ -7,7 +7,7 @@ module's stack, `<prefix>-uc-business-operations-sap`, holds only what is this u
 case's own on them:
 
 - its **claim** (`layers/sap/claims/business-operations`): the apps it calls SAP
-  with, `writer` and `reader`, and under obo the console app a person's token comes
+  with, `writer` and `reader`, and under obo the app client a person's token comes
   from; every system and write its `layers.sap.access` row allows; governed by its
   run checks (`business_operations_check`), which keep the run grant, the amount gate
   and the approved write for these apps and pass every other caller untouched;
@@ -49,7 +49,7 @@ def callers(
 def agent_callers(
     ctx: UseCaseContext, console_app: str | None, scope: cdk.Stack
 ) -> list[str]:
-    """The subset of `callers` that runs the agent: its `writer` client, and the console
+    """The subset of `callers` that runs the agent: its `writer` client, and the app
     app when a person's token reaches SAP. The `reader` is an operator's and is not."""
     out = [
         ctx.ssm_value(
@@ -67,7 +67,7 @@ def build(
     console_app: str | None,
     principals: dict[str | None, list[str]] | None,
 ) -> cdk.Stack:
-    """`console_app` is the console's app id when a person's token reaches SAP (obo)."""
+    """`console_app` is the app client's id when a person's token reaches SAP (obo)."""
     stack = cdk.Stack(app, f"{ctx.prefix}-uc-{names.NAME}-sap", env=ctx.cdk_env)
     if sap.reads:
         sap.claim(

@@ -24,20 +24,18 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
-      "@business-operations/run-client": ["../packages/run-client/src/index.ts"],
       // The package's tests run on this project's vitest, and node resolution from a
       // sibling directory with no `node_modules` of its own never reaches this install.
       "vitest": ["./node_modules/vitest"]
     }
   },
-  // The sibling package is listed as well as aliased: the alias alone reaches only the
-  // modules `src` imports, which leaves its tests unchecked — and they were checked here,
-  // as frontend files, before they moved out. `test` is listed for the same reason: the
+  // The run client's example is listed: nothing in `src` imports it, so tsc would leave it
+  // and its test unchecked. `test` is listed for the same reason: the
   // drift guards read repo files instead of importing them, so nothing else pulls them in.
   //
   // No `exclude`. It used to hold `src/test`, which quietly meant the ten files in there
   // were the only ones in the project tsc never looked at — three `@ts-expect-error`
   // directives that suppressed nothing had accumulated behind it.
-  "include": ["src", "test", "../packages/run-client/src"],
+  "include": ["src", "test", "../packages/run-client/examples"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

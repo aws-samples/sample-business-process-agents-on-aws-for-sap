@@ -57,9 +57,8 @@ export function queueOrder(d: Digest, identities: ReadonlySet<string>): QueueEnt
     g.rows.map(row => ({
       kind: "waiting" as const,
       row,
-      // `ownerKnown` is digest()'s own honesty flag: false covers both "no ticket recorded
-      // the recipient" and "no ticket data at all". Neither is someone to chase, and
-      // neither can be you.
+      // `ownerKnown` is digest()'s own honesty flag: false means the label is not a person,
+      // so it is no one to chase and cannot be you.
       owner: g.ownerKnown ? g.label : null,
       mine: g.ownerKnown && identities.has(g.label.toLowerCase()),
     }))

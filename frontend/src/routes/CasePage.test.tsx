@@ -36,6 +36,7 @@ const ACCESS = {
     controls: false,
     agent_configuration: false,
     evaluations: false,
+    example_cases: false,
   },
   lower_limits: false,
   set_trigger_mode: false,
@@ -56,7 +57,7 @@ import { processReason } from "@/services/controlsService"
 
 function makeCase(status: CaseStatus, extra: Partial<WorkItem> = {}): WorkItem {
   return {
-    case_id: "ap-1",
+    case_id: "ap-aaaaaaaaaaaaaaaaaaaaaaaaaa",
     document_number: "5100001976",
     key: { SupplierInvoice: "5100001976", FiscalYear: "2026" },
     pack_id: "finance_ops",
@@ -69,12 +70,12 @@ function makeCase(status: CaseStatus, extra: Partial<WorkItem> = {}): WorkItem {
   }
 }
 
-function renderCase(c: WorkItem) {
+function renderCase(c: WorkItem, path = "/cases/ap-aaaaaaaaaaaaaaaaaaaaaaaaaa?view=needs-you") {
   vi.mocked(fetchCase).mockResolvedValue(c)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/cases/ap-1?view=needs-you"]}>
+      <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/cases/:caseId" element={<CasePage />} />
         </Routes>
@@ -89,6 +90,12 @@ afterEach(() => {
 })
 
 describe("CasePage", () => {
+  it("sends no request for an address that does not name a case", async () => {
+    renderCase(makeCase(CaseStatus.Complete), "/cases/..%2Fproposals%2Fabc")
+    expect(await screen.findByText("The address does not name a case.")).toBeTruthy()
+    expect(fetchCase).not.toHaveBeenCalled()
+  })
+
   it("names the case by its document number, with its status", async () => {
     // An approval is sent too: every park stamps `inquiry_sent_at`.
     renderCase(
@@ -111,7 +118,12 @@ describe("CasePage", () => {
   it("offers Process on a case the agent has not started, and starts the run on this page", async () => {
     renderCase(makeCase(CaseStatus.Detected))
     fireEvent.click(await screen.findByRole("button", { name: "Process" }))
-    await waitFor(() => expect(chat.processCase).toHaveBeenCalledWith("ap-1", "invoice_matching"))
+    await waitFor(() =>
+      expect(chat.processCase).toHaveBeenCalledWith(
+        "ap-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "invoice_matching"
+      )
+    )
   })
 
   it("shows the run on the page while the agent works, with Stop", async () => {
@@ -121,7 +133,7 @@ describe("CasePage", () => {
     await waitFor(() => expect(chat.stop).toHaveBeenCalled())
   })
 
-  it("asks for an answer when the agent sent a question and there is no ticket", async () => {
+  it("asks for an answer when the agent sent a question", async () => {
     renderCase(makeCase(CaseStatus.AwaitingHumanInput, { inquiry_sent_at: "2026-11-19T10:00:00Z" }))
     expect(await screen.findByText("The agent asks")).toBeTruthy()
   })
@@ -181,6 +193,21 @@ describe("CasePage", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Activity" }))
     await screen.findByRole("region", { name: "Latest run" })
     expect(screen.getAllByText("Released the invoice at the PO price.")).toHaveLength(1)
+  })
+
+  it("disables Run again for a non-approver while the case waits on its proposal", async () => {
+    // The API answers 409 AWAITS_DECISION: the turn would cancel the proposed SAP write.
+    const access = { ...ACCESS, approve: false, process: true }
+    registryPacks.byId = { finance_ops: { ...AP_PACK, access } }
+    try {
+      renderCase(makeCase(CaseStatus.Error, { open_proposal_id: "proposal-1" }))
+      const again = await screen.findByRole("button", { name: "Run again" })
+      expect(again.getAttribute("aria-disabled")).toBe("true")
+      fireEvent.click(again)
+      expect(chat.processCase).not.toHaveBeenCalled()
+    } finally {
+      registryPacks.byId = { finance_ops: AP_PACK }
+    }
   })
 
   it("disables Process and Run again for a person outside the case workers, naming the group", async () => {

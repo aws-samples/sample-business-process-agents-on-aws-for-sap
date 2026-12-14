@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, it, expect, vi, afterEach } from "vitest"
-import { RunFollower, type Message } from "@business-operations/run-client"
+import { RunFollower } from "@sap-kit/app/run/runFollower.ts"
+import type { Message } from "@sap-kit/app/run/types.ts"
 import { listen, replay } from "./runChannel"
 import { escalate, rehearsal } from "./runs"
 import { CASES } from "./fixtures"

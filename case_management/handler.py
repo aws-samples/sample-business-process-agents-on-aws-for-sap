@@ -29,7 +29,8 @@ _table = boto3.resource("dynamodb").Table(os.environ["CASES_TABLE"])
 # The only fields the model may write, as the tool description promises. An
 # allowlist, so a field added to the case later is closed until named here:
 # `ttl` would let the model have DynamoDB delete the record of a SAP write,
-# `ratings` would promote its own case as precedent. `updated_at`, `action_log`
+# `ratings` would promote its own case as precedent, and `run_initiators` would
+# clear a run's people to rate it. `updated_at`, `action_log`
 # and `inquiry_sent_at` are written below, never taken from the caller.
 WRITABLE = frozenset({"status", "title", "description", "priority", "disposition"})
 #: Written beside `status: awaiting_human_input` only, checked by `decision_options.py`.

@@ -4,8 +4,8 @@
 """Case identity: the one place a `case_id` is built or read in the agent image.
 
 A case is keyed in DynamoDB by ``case_id``, its sole partition key, and identified
-the same way everywhere else: SQS message bodies and `MessageGroupId`, ticket
-correlation, agent prompts, URLs, trace records, and AgentCore session ids::
+the same way everywhere else: SQS message bodies and `MessageGroupId`, proposals,
+agent prompts, URLs, trace records, and AgentCore session ids::
 
     {short}-{base32(sha256(pack_id, natural key))[:26]}    e.g. ap-k7m2q9x4rt6bw8ncf3jhd5gzpv
 
@@ -21,7 +21,7 @@ buys the two properties every consumer depends on:
     string, in an SQS ``MessageGroupId``, in an AgentCore Memory
     ``actor_id``/``session_id``, inside a JSON string literal, and as an AppSync
     Events channel segment. That last consumer is the narrowest and it is the
-    service's grammar, not ours: ``[A-Za-z0-9-]{1,50}`` (``utils/run_channel.py``). A
+    service's grammar, not ours: ``[A-Za-z0-9-]{1,50}`` (the kit's ``run_events.py``). A
     minted id is at most 35 characters of ``[a-z0-9-]``, so it clears all five by
     construction rather than by a validation the caller might skip.
 
@@ -82,6 +82,12 @@ RUNTIME_SESSION_MIN_LENGTH = 33
 RUNTIME_SESSION_PREFIX = "erp-case-"
 
 _SESSION_PAD = "0"
+
+#: `crypto.randomUUID()`, the only key a case-less run's channel may carry. It is the kit's
+#: own rule for a session channel (`SESSION` in `sap_kit/runs/run_subscribe.py`), and the
+#: one thing that keeps a caller's session key from naming a pack's case channel.
+RUN_SESSION_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_RUN_SESSION_RE = re.compile(RUN_SESSION_PATTERN)
 
 
 class CaseKeyError(ValueError):
@@ -218,3 +224,26 @@ def to_runtime_session_id(case_id: str) -> str:
     if len(base) < RUNTIME_SESSION_MIN_LENGTH:
         base += SEPARATOR + _SESSION_PAD * (RUNTIME_SESSION_MIN_LENGTH - len(base) - 1)
     return base
+
+
+def run_channel(case_id: str, session_id: str = "") -> str:
+    """The channel a run publishes on, or "" with neither key.
+
+    A case's channel also names its pack, by the short id every one of the pack's case ids
+    starts with: the subscribe check (`run_hooks.may_follow`) admits `/runs/<short_id>/*` to
+    the pack's users only. A session's channel names no pack and is held by its unguessable
+    id. The browser follows both, so the API answers `POST /runs` with this channel too.
+
+    "" for a case id that is not one, and for a session key that is not a UUID: a key such
+    as `ap/ap-<case id>` would otherwise build that case's channel, and the agent and the
+    invoker publish on whatever this returns.
+    """
+    if case_id:
+        case = try_normalize_case_id(case_id)
+        return f"/runs/{case.split(SEPARATOR, 1)[0]}/{case}" if case else ""
+    return f"/runs/{session_id}" if is_run_session_id(session_id) else ""
+
+
+def is_run_session_id(value) -> bool:
+    """Whether ``value`` is a session key a case-less run may publish under: a UUID."""
+    return isinstance(value, str) and bool(_RUN_SESSION_RE.fullmatch(value))

@@ -1,17 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The agent's paths to a person: `send_notification` and the sample ticket tools.
+"""The agent's path to a person: `send_notification`.
 
-Two Gateway targets, each a Lambda the shared Gateway role may invoke and nothing
-more of ours:
-
-- `business-operations-notification` (`send_notification`), over one channel per
-  deployment (`notification.channel`): SES, or the sample ticketing table. Outbound
-  only; this use case receives no email. Every message is screened by this use
-  case's own guardrail first (`PII_ENTITIES`), in every Cedar mode.
-- `business-operations-tickets` (`demo_create_ticket`, `demo_get_ticket`), only
-  while `api.sample_ticketing` is on. Like the tickets API beside it, it is a
-  SAMPLE: a stand-in for a real ITSM, to replace before production.
+One Gateway target, a Lambda the shared Gateway role may invoke and nothing more of
+ours: `business-operations-notification`, over one channel per deployment
+(`notification.channel`): SES, or the function's log where no sender is set up.
+Outbound only; this use case receives no email, and a person answers a case in the
+app. Every message is screened by this use case's own guardrail first
+(`PII_ENTITIES`), in every Cedar mode.
 
 A dead channel is the one failure the agent cannot report (it is told not to
 announce an outage over the outage), so the tool emits `NotificationFailure` and
@@ -67,7 +63,7 @@ NOTIFICATION_TOOLS = [
         "Name": "send_notification",
         "Description": (
             "Send a notification to a person through this deployment's channel (an "
-            "email, or a ticket in the sample ticketing system). Use for "
+            "email, or the platform's log where no mail is set up). Use for "
             "confirmations, summaries and hand-offs. The recipient is an email address."
         ),
         "InputSchema": {
@@ -95,114 +91,6 @@ NOTIFICATION_TOOLS = [
             "Required": ["recipient", "subject", "body"],
         },
     }
-]
-
-_FIELD = {
-    "Type": "object",
-    "Properties": {
-        "name": {"Type": "string", "Description": "SAP field name"},
-        "current": {
-            "Type": "string",
-            "Description": (
-                "The value in SAP today. Only include it if you read this value in "
-                "this run; omit it rather than guessing."
-            ),
-        },
-        "proposed": {"Type": "string", "Description": "The value you intend to write"},
-    },
-    "Required": ["name", "proposed"],
-}
-TICKET_TOOLS = [
-    {
-        "Name": "demo_create_ticket",
-        "Description": (
-            "Create a ticket in the sample ticketing system (a stand-in for "
-            "ServiceNow or similar). Use when a case needs a human's approval or "
-            "answer, or work assigned to a team. Returns the ticket with its ID."
-        ),
-        "InputSchema": {
-            "Type": "object",
-            "Properties": {
-                "title": {
-                    "Type": "string",
-                    "Description": "Short summary of the ticket",
-                },
-                "description": {
-                    "Type": "string",
-                    "Description": "Detailed description of the issue or request",
-                },
-                "priority": {
-                    "Type": "string",
-                    "Description": "high, medium (the default) or low",
-                },
-                "assigned_to": {
-                    "Type": "string",
-                    "Description": "Person or team to assign the ticket to",
-                },
-                "case_id": {
-                    "Type": "string",
-                    "Description": "The case this ticket is about, exactly as given",
-                },
-                "category": {
-                    "Type": "string",
-                    "Description": "e.g. approval_request, exception, inquiry",
-                },
-                "response_type": {
-                    "Type": "string",
-                    "Description": (
-                        "'approval' (the default) for an approve or deny decision, "
-                        "'free_text' when you need a written answer"
-                    ),
-                },
-                "proposed_write": {
-                    "Type": "object",
-                    "Description": (
-                        "The SAP write you are asking permission to make. Supply it "
-                        "whenever the ticket asks for approval of a write; omit it when "
-                        "you are only asking a question. The console renders it as a "
-                        "before/after diff and checks your 'current' values against "
-                        "what this run read."
-                    ),
-                    "Properties": {
-                        "op": {
-                            "Type": "string",
-                            "Description": "update, create or function_import",
-                        },
-                        "service": {
-                            "Type": "string",
-                            "Description": "OData service name, e.g. API_SUPPLIERINVOICE_PROCESS_SRV",
-                        },
-                        "entity": {
-                            "Type": "string",
-                            "Description": "Entity set, or the function name for function_import",
-                        },
-                        "key": {
-                            "Type": "string",
-                            "Description": "Key values of the record, slash-joined, e.g. 5105600000/2026",
-                        },
-                        "fields": {
-                            "Type": "array",
-                            "Description": "One entry per field the write changes; a function_import lists its parameters.",
-                            "Items": _FIELD,
-                        },
-                    },
-                    "Required": ["op", "fields"],
-                },
-            },
-            "Required": ["title", "description"],
-        },
-    },
-    {
-        "Name": "demo_get_ticket",
-        "Description": "Get one ticket from the sample ticketing system by its ID.",
-        "InputSchema": {
-            "Type": "object",
-            "Properties": {
-                "ticket_id": {"Type": "string", "Description": "e.g. TKT-A1B2C3D4"}
-            },
-            "Required": ["ticket_id"],
-        },
-    },
 ]
 
 
@@ -269,8 +157,6 @@ def create(
     if channel == "ses":
         env["NOTIFICATION_SENDER"] = cfg.ses_sender_email or ""
         env["NOTIFICATION_RECIPIENT_DOMAINS"] = ",".join(cfg.recipient_domains)
-    else:
-        env["TICKETS_TABLE"] = data.tickets.table_name
     notify = function("NotificationFunction", "notification", env)
     persistence.grant(persist, notify)
     notify.add_to_role_policy(
@@ -288,16 +174,13 @@ def create(
                 conditions={"StringEquals": {"ses:FromAddress": cfg.ses_sender_email}},
             )
         )
-    elif channel == "tickets":
-        data.tickets.grant(notify, "dynamodb:PutItem")
-        data.grant_key(notify)
     if channel == "ses" and not cfg.ses_sender_email:
         cdk.Annotations.of(stack).add_warning_v2(
             f"{NAME}:no-ses-sender",
             "notification.ses_sender_email is unset: every send_notification fails "
             "and raises the notification-channel alarm until it is set and verified. "
-            "Without a sender the channel defaults to tickets only while "
-            "api.sample_ticketing is on and channel is not set to ses.",
+            "Without a sender the channel defaults to log unless channel is set "
+            "to ses.",
         )
 
     alarm = cloudwatch.Alarm(
@@ -327,20 +210,4 @@ def create(
             "NotificationTarget", names.NOTIFICATION_TARGET, notify, NOTIFICATION_TOOLS
         )
     }
-    if config.api.sample_ticketing:
-        tickets = function(
-            "TicketToolFunction",
-            "tickets_tool",
-            {
-                "TICKETS_TABLE": data.tickets.table_name,
-                "CASES_TABLE": data.cases.table_name,
-            },
-        )
-        persistence.grant(persist, tickets)
-        data.tickets.grant(tickets, "dynamodb:PutItem", "dynamodb:GetItem")
-        data.cases.grant(tickets, "dynamodb:UpdateItem")
-        data.grant_key(tickets)
-        targets[names.TICKETS_TARGET] = target(
-            "TicketsTarget", names.TICKETS_TARGET, tickets, TICKET_TOOLS
-        )
     return targets

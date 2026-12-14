@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""business-operations: synthesized-template guards carried over from the earlier system's CDK tests.
+"""business-operations: guards on the synthesized templates.
 
 The guardrail's content, the run-event channel, the run route's secrets, the SAP
 token grant and the agent-knowledge cluster, asserted on what app.py synthesizes.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -94,7 +95,7 @@ def test_aws_credentials_are_blocked_and_vendor_identifiers_masked():
 # ── The run-event channel ──
 
 
-def test_browsers_subscribe_with_the_console_client_and_only_iam_publishes(out):
+def test_browsers_subscribe_with_the_app_client_and_only_iam_publishes(out):
     resources = _resources(out, RUNTIME)
     (api,) = [r for r in resources.values() if r["Type"] == "AWS::AppSync::Api"]
     config = api["Properties"]["EventConfig"]
@@ -191,11 +192,15 @@ def test_the_runtime_touches_only_its_own_memory_actors(out):
 
 
 def test_the_agent_prefixes_its_memory_actor_id(monkeypatch):
-    # auth.py imports PyJWT, which this job lacks: run the one function on its own.
+    # identity.py imports PyJWT, which this job lacks: run the one function on its own.
     import ast
     import re
 
-    source = (REPO / "use-cases/business-operations/agent/utils/auth.py").read_text()
+    link = REPO / "use-cases/business-operations/agent/utils/identity.py"
+    # The agent verifies its callers with the kit's module, linked into its image.
+    assert link.is_symlink()
+    assert link.resolve() == (REPO / "sap_kit/agent/identity.py").resolve()
+    source = link.read_text()
     (fn,) = [
         n
         for n in ast.parse(source).body
@@ -268,8 +273,8 @@ def test_log_groups_aws_creates_for_us_get_the_platforms_retention(out):
 
 
 def test_every_asset_leaves_untracked_bytecode_out_of_its_hash():
-    # A __pycache__ one lane has and another lacks would otherwise republish the
-    # asset, and replace a layer, on every deploy from the other lane.
+    # A __pycache__ one checkout has and another lacks would otherwise republish the
+    # asset, and replace a layer, on every deploy from the other checkout.
     import ast
 
     uc = REPO / "use-cases" / "business-operations"
@@ -389,3 +394,22 @@ def test_every_runtime_may_use_the_memory_key_through_agentcore_only():
             "kms:DescribeKey",
             "kms:GenerateDataKey*",
         ], who
+
+
+def test_the_run_checks_read_the_emergency_stop(out):
+    resources = _resources(out, MAIN)
+    stop = "/use-cases/business-operations/autonomy/emergency-stop"
+    (settings,) = [
+        r
+        for r in resources.values()
+        if r["Type"] == "AWS::SSM::Parameter"
+        and str(r["Properties"].get("Name", "")).endswith("/run-checks")
+    ]
+    value = json.dumps(settings["Properties"]["Value"]).replace('\\"', '"')
+    assert re.search(r'"stop_parameter":"[^"]*' + re.escape(stop) + '"', value), value
+    reads = [
+        s
+        for s in _statements(resources, "InterceptorRolePolicy")
+        if _actions(s) == ["ssm:GetParameter"] and stop in json.dumps(s["Resource"])
+    ]
+    assert reads, "the interceptor's role cannot read the stop"

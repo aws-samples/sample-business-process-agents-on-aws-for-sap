@@ -62,9 +62,9 @@ export interface WorkItem {
    */
   exception_type?: string
   /**
-   * Present when the seeder posted the documents this case is about (the console's test data page
-   * or `ops.py seed`): its record of the post, copied by the case's producer or by the seeder,
-   * never from a request. Absent on every other case.
+   * Present when the seeder posted the documents this case is about (the app's test data page or
+   * `ops.py seed`): its record of the post, copied by the case's producer or by the seeder, never
+   * from a request. Absent on every other case.
    */
   test_data?: TestDataMark
   /**
@@ -77,6 +77,13 @@ export interface WorkItem {
   description?: null | string
   priority?: Priority
   status: CaseStatus
+  /**
+   * The proposal a run paused on (the platform kit's approvals): the app reads it with GET
+   * /proposals/{proposal_id} and decides it there. Server-owned: the invoker writes it when a run
+   * pauses on people's approval and removes it when a run starts. A stale id shows a decided
+   * proposal; it never approves one.
+   */
+  open_proposal_id?: string
   /**
    * Why the case is in its current status, when the status alone does not say. Server-owned and
    * written only by the paths that move a case without the agent asking them to: the invoker when a
@@ -118,17 +125,6 @@ export interface WorkItem {
    */
   attributes?: { [key: string]: boolean | null | number | string }
   /**
-   * Related demo ticket ID while the case awaits a supervised response.
-   */
-  ticket_id?: null | string
-  /**
-   * The response_type of the ticket in ticket_id, stamped with it by demo_create_ticket
-   * (tickets_tool/handler.py), so a list tells a case waiting on an approval from one waiting on an
-   * answer without reading its ticket. inquiry_sent_at cannot: it is stamped on every move to
-   * awaiting_human_input.
-   */
-  ticket_response_type?: null | string
-  /**
    * ISO timestamp of the outbound inquiry that put the case into awaiting_human_input.
    * Server-owned: stamped by the case management tool on entry to that status and cleared on
    * leaving it, never taken from model-authored updates — it is what lets the handover claim
@@ -147,10 +143,17 @@ export interface WorkItem {
    */
   ttl?: null | number
   /**
-   * Human ratings of the resolution, keyed by the rater's `sub`. One per rater; rating again
-   * replaces your own. Written only by `PUT /cases/{case_id}/rating`.
+   * Human ratings of the resolution, keyed by the rater's `sub`: each rater's current rating.
+   * Rating again overrides your own, and the event it replaces stays in the rating history (`GET
+   * /cases/{case_id}/ratings`). Written only by `PUT /cases/{case_id}/rating`.
    */
   ratings?: { [key: string]: CaseRating }
+  /**
+   * Every run's `initiator` on this case, a DynamoDB string set added to with each trace, so it
+   * outlives the trace cap. A person in it may not rate the case. Written only by the agent's trace
+   * save.
+   */
+  run_initiators?: string[]
   /**
    * Historical agent thought-process traces, one per invocation.
    */
@@ -171,11 +174,18 @@ export interface WorkItem {
    */
   live_run?: LiveRun
   /**
-   * The outcomes a person may choose between while the case waits on a decision, each with the
-   * exact write it would make. Written only by update_case_state, in the update that sets
-   * awaiting_human_input; any other status write, and the invoker as a run starts, removes it. A
-   * decision route takes one option's id and approves that option's write and nothing else
-   * (api/layer/python/decision_options.py).
+   * The last SAP write a run started on this case, recorded by the agent before the call
+   * (agent/utils/case_persistence.py `record_sap_write`). A redelivered queue message for a case
+   * that carries it is parked for a person rather than run again, since its run may have written to
+   * SAP before it died. The invoker removes it as a queued run starts.
+   */
+  sap_write_started?: SapWriteStarted
+  /**
+   * The outcomes a person may choose between while the case waits on a decision. Written only by
+   * update_case_state, in the update that sets awaiting_human_input; any other status write, and
+   * the invoker as a run starts, removes it. An option makes no write: the person's choice comes
+   * back as a reply, and the agent then makes that outcome's write, which waits for approval when
+   * it needs one (api/layer/python/decision_options.py).
    */
   decision_options?: DecisionOptions
 }
@@ -187,6 +197,12 @@ export interface WorkItem {
  */
 export enum Origin {
   SapPush = "sap-push",
+}
+
+export interface SapWriteStarted {
+  run_id: string
+  tool: string
+  at: string
 }
 
 export enum Priority {
@@ -225,17 +241,20 @@ export interface ActionLogEntry {
    */
   actor_display?: string
   /**
-   * Which route recorded the decision.
+   * Which route recorded the decision. `ticket` is an older release's ticket route; nothing records
+   * it now.
    */
   source?: Source
   /**
    * sha256 of the write the approver saw: the chosen option's write, or else the latest
-   * proposed_write in the case's traces. Absent when there was none.
+   * proposed_write in the case's traces. Absent when there was none. Recorded by an older release's
+   * decision route; nothing writes it now.
    */
   approved_write?: string
   /**
    * On an approval: the run whose grant carried it, set by the invoker as it writes that grant. An
-   * approval authorizes one run, so a second run on it is unapproved.
+   * approval authorizes one run, so a second run on it is unapproved. Recorded by an older
+   * release's decision route; nothing writes it now.
    */
   consumed_by_run?: string
   /**
@@ -249,12 +268,14 @@ export interface ActionLogEntry {
   /**
    * That option's write, copied by the decision route as the person saw it; approved_write is its
    * sha256. The invoker builds the run's grant from it. Absent for an option that makes no write.
+   * Recorded by an older release's decision route; nothing writes it now.
    */
   option_write?: ProposedWrite
 }
 
 /**
- * Which route recorded the decision.
+ * Which route recorded the decision. `ticket` is an older release's ticket route; nothing records
+ * it now.
  */
 export enum Source {
   Console = "console",
@@ -313,8 +334,8 @@ export interface AgentTrace {
   exception_type?: string
   /**
    * `ask` on a conversation turn (`POST /runs` without `intent: process`), which withheld every
-   * tool that changes SAP, a case, a ticket or sends mail. Absent on a run that could write:
-   * Process, a resume after a decision or a reply, a queued run.
+   * tool that changes SAP or a case or sends mail. Absent on a run that could write: Process, a
+   * resume after a decision or a reply, a queued run.
    */
   intent?: Intent
   /**
@@ -342,6 +363,12 @@ export interface AgentTrace {
    */
   estimated_cost_usd?: number
   /**
+   * True when a model this invocation called has no listed price (agent/utils/agent_metrics.py
+   * `_PRICING`). `estimated_cost_usd` is then an upper bound at the highest listed rates, not the
+   * cost. Absent otherwise.
+   */
+  cost_unpriced?: boolean
+  /**
    * One entry per write-verifier call this invocation made. Its cost is inside
    * `estimated_cost_usd`; its tokens are not in the token fields above, which are the agent's.
    */
@@ -351,8 +378,8 @@ export interface AgentTrace {
 
 /**
  * `ask` on a conversation turn (`POST /runs` without `intent: process`), which withheld every tool
- * that changes SAP, a case, a ticket or sends mail. Absent on a run that could write: Process, a
- * resume after a decision or a reply, a queued run.
+ * that changes SAP or a case or sends mail. Absent on a run that could write: Process, a resume
+ * after a decision or a reply, a queued run.
  */
 export enum Intent {
   Ask = "ask",
@@ -448,7 +475,9 @@ export interface Evidence {
   op?: WriteOp
   source?: EvidenceSource
   /**
-   * Field values read or written. The timeline renders these, never model prose.
+   * Field values read or written. The timeline renders these, never model prose. On
+   * document_lookup: the `query` and one `document` per hit's location (its URI or URL), never the
+   * document's text.
    */
   fields?: EvidenceField[]
   authz?: EvidenceAuthz
@@ -473,9 +502,9 @@ export interface Evidence {
    */
   truncated?: boolean
   /**
-   * notification only — the write the agent is asking permission to make. The one model-supplied
-   * key in an otherwise deterministic model, so its `current` values are verified client-side
-   * against the run's reads rather than trusted.
+   * notification only, on an older release's trace: the write the agent asked permission for in a
+   * ticket. Nothing records it now. It was model-supplied, so its `current` values are verified
+   * client-side against the run's reads rather than trusted.
    */
   proposed_write?: ProposedWrite
   [property: string]: any
@@ -559,6 +588,7 @@ export enum EvidenceKind {
   SapRead = "sap_read",
   SapWrite = "sap_write",
   SopLookup = "sop_lookup",
+  DocumentLookup = "document_lookup",
   CaseUpdate = "case_update",
   Notification = "notification",
   Computation = "computation",
@@ -686,10 +716,40 @@ export interface CaseRating {
    */
   comment?: string
   /**
-   * Set when the rater may author the case's pack. Only such a rater's comment on a negative rating
-   * becomes a lesson (exemplar builder).
+   * Set beside a comment when the rater may author the case's pack. Only such a rater's comment on
+   * a negative rating is proposed as a lesson, for a second author to approve.
    */
   author?: boolean
+  /**
+   * The lesson this rating proposed (GET /lessons), when it proposed one. A newer rating from the
+   * same rater withdraws it.
+   */
+  proposal_id?: string
+  /**
+   * The rating event behind this entry, in the rating history. Absent on an entry from before
+   * rating history that `ratings-migrate` has not converted.
+   */
+  rating_id?: string
+  roles?: RaterRoles
+}
+
+/**
+ * The rater's roles in the case's pack when they rated, from their token. A rating counts toward
+ * the case's score only with one of them.
+ */
+export interface RaterRoles {
+  /**
+   * The author floor and the pack's author groups.
+   */
+  author?: boolean
+  /**
+   * The pack's approver groups.
+   */
+  approver?: boolean
+  /**
+   * The case workers group and the pack's process groups.
+   */
+  case_worker?: boolean
 }
 
 /**
@@ -702,7 +762,7 @@ export interface TestDataMark {
   post_id: string
   posted_at: string
   /**
-   * The console caller's name from their token, or what `ops.py seed` said about itself.
+   * The app caller's name from their token, or what `ops.py seed` said about itself.
    */
   posted_by?: string
   /**
@@ -742,7 +802,8 @@ export interface DecisionOption {
    */
   effect: string
   /**
-   * The exact write this option makes. Absent for an outcome that makes none.
+   * An older release's option write. Nothing writes it now, and a reply choosing an option that
+   * carries one is refused (410).
    */
   write?: ProposedWrite
 }

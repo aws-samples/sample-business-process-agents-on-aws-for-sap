@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import botocore.session
 import pytest
+import yaml
 from app_synth import synth_app
 
 REPO = Path(__file__).resolve().parents[3]
@@ -57,6 +58,7 @@ def test_defaults_sop_search_on_api_docs_and_aurora_off():
         False,
         False,
     )
+    assert k.enterprise_documents == []
 
 
 def test_knowledge_block_refuses_typos_and_inverted_capacity():
@@ -131,9 +133,8 @@ def test_search_requires_a_pack_and_refuses_what_is_off(search, monkeypatch):
 
 def test_a_sop_hit_carries_its_contacts_and_constants_filled(search, monkeypatch):
     """As `load_sop` serves the same text: a raw `{{CONTACT_*}}` is what the model
-    copies into a ticket's assignee. The checkout's packs stand in for the registry."""
+    copies into a ticket's assignee. The fixture packs stand in for the registry."""
     monkeypatch.delenv("REGISTRY_BUCKET", raising=False)
-    monkeypatch.delenv("PACKS_DIR", raising=False)
     monkeypatch.delenv("CONFIG_TABLE", raising=False)
     monkeypatch.setattr(
         search.config_overrides,
@@ -289,7 +290,7 @@ def test_queries_self_check(queries):
 
 
 def test_load_statements_orders_vendors_first_and_stubs_edge_ends(queries):
-    statements = queries.load_statements(
+    statements, lessons = queries.load_statements(
         {
             "vendors": [{"supplier_number": "100", "name": "Acme"}],
             "vendor_edges": [
@@ -302,6 +303,7 @@ def test_load_statements_orders_vendors_first_and_stubs_edge_ends(queries):
             ],
             "lessons": [
                 {
+                    "pack_id": "finance_ops",
                     "process_type": "duplicate_invoice",
                     "lesson": "x",
                     "authored_by": "me",
@@ -310,15 +312,23 @@ def test_load_statements_orders_vendors_first_and_stubs_edge_ends(queries):
         }
     )
     sqls = [s for s, _ in statements]
+    # A lesson is no statement: it goes to the review queue.
     assert sqls == [
         queries.VENDOR_UPSERT_SQL,
         queries.VENDOR_UPSERT_SQL,
         queries.EDGE_UPSERT_SQL,
-        queries.LESSON_INSERT_SQL,
     ]
     assert statements[0][1] == {"supplier_number": "100", "name": "Acme", "country": ""}
     assert statements[1][1]["supplier_number"] == "200"
-    assert statements[3][1]["scope_vendor"] == ""
+    assert lessons == [
+        {
+            "authored_by": "me",
+            "lesson": "x",
+            "pack_id": "finance_ops",
+            "process_type": "duplicate_invoice",
+            "scope_vendor": "",
+        }
+    ]
     # Every value is a bound parameter, never SQL text.
     assert all(":" + k in s for s, p in statements for k in p)
 
@@ -374,7 +384,13 @@ def test_knowledge_load_refuses_a_bad_file_before_touching_aws(tmp_path):
         capture_output=True,
         text=True,
         check=False,
-        env={**os.environ, "AWS_REGION": "us-east-1"},
+        # Run bare, ops.py needs the deployment deploy.sh would export.
+        env={
+            **os.environ,
+            "AWS_REGION": "us-east-1",
+            "PROJECT_NAME": "p",
+            "ENVIRONMENT": "e",
+        },
     )
     assert result.returncode == 1
     assert "must be a string" in result.stderr
@@ -455,7 +471,7 @@ def test_the_sop_follow_up_polls_every_five_minutes_with_scoped_grants(tmp_path)
 
 
 def test_all_off_leaves_one_parameter(tmp_path):
-    off = {"sop_search": False, "api_docs_search": False}
+    off = {"sop_search": False, "api_docs_search": False, "lessons": False}
     assert _types(_synth(tmp_path, off)) == ["AWS::SSM::Parameter"]
 
 
@@ -523,3 +539,189 @@ def test_a_statement_waits_out_a_paused_cluster(queries, monkeypatch):
     assert client.calls == 3
     with pytest.raises(_Resuming):
         queries.execute(_PausedCluster(refusals=9), attempts=3, sql="SELECT 1")
+
+
+# ── Enterprise documents: the knowledge layer's bases, off by default ──
+
+KB_TOOL = "kb-policies___Retrieve"
+CLAIM = "/agentcore-workshop/dev/layers/knowledge/claims/business-operations"
+FIXTURES = REPO / "use-cases/business-operations/fixtures/contract"
+RUN_CHECKS = "use-cases/business-operations/business_operations_check"
+
+
+def _enterprise_cfg(
+    fixture: str = "business-operations.yaml", layer: bool = True
+) -> dict:
+    """`fixture` with `enterprise_documents: [policies]`, on the knowledge layer's own
+    parity fixture (one base, its check) and an access row, unless `layer` is False.
+    The run checks' entry gains the `kb-` prefix the synth then requires."""
+    cfg = yaml.safe_load((FIXTURES / fixture).read_text())
+    uc = cfg["use_cases"]["business-operations"] or {}
+    uc["knowledge"] = {"enterprise_documents": ["policies"]}
+    cfg["use_cases"]["business-operations"] = uc
+    for e in cfg["gateway"]["interceptor_extensions"]:
+        if e["path"] == RUN_CHECKS:
+            e["target_prefixes"] = [*e["target_prefixes"], "kb-"]
+    if layer:
+        kl = yaml.safe_load(
+            (
+                REPO / "layers/knowledge/fixtures/contract/knowledge-layer.yaml"
+            ).read_text()
+        )
+        cfg["gateway"]["interceptor_extensions"] += kl["gateway"][
+            "interceptor_extensions"
+        ]
+        cfg["layers"]["knowledge"] = kl["layers"]["knowledge"] | {
+            "access": {"business-operations": ["policies"]}
+        }
+    return cfg
+
+
+def _enterprise(fixture: str = "business-operations.yaml", layer: bool = True) -> str:
+    return yaml.safe_dump(_enterprise_cfg(fixture, layer))
+
+
+def _stack(out: Path, stack: str = STACK) -> dict:
+    return json.loads((out / f"{stack}.template.json").read_text())["Resources"]
+
+
+def _policies(resources: dict) -> dict:
+    return {
+        k: r
+        for k, r in resources.items()
+        if r["Type"] == "AWS::BedrockAgentCore::Policy"
+    }
+
+
+def _parameter(resources: dict, name: str) -> dict | None:
+    found = [
+        r["Properties"]
+        for r in resources.values()
+        if r["Type"] == "AWS::SSM::Parameter" and r["Properties"].get("Name") == name
+    ]
+    return found[0] if found else None
+
+
+def test_enterprise_documents_claim_and_permit_the_named_bases(tmp_path):
+    result, out = synth_app(_enterprise())
+    assert result.returncode == 0, result.stderr[-2000:]
+    resources = _stack(out)
+    claim = _parameter(resources, CLAIM)
+    assert claim is not None
+    assert '"bases":["policies"]' in json.dumps(claim["Value"]).replace("\\", "")
+    # The agent's own client only: the `reader` is an operator's and runs no agent.
+    (caller,) = [p["Ref"] for p in claim["Value"]["Fn::Join"][1] if isinstance(p, dict)]
+    assert "businessoperationswriterclientid" in caller
+    policies = _policies(resources)
+    (kb_id,) = [k for k, r in policies.items() if KB_TOOL in json.dumps(r)]
+    text = json.dumps(policies[kb_id]["Properties"]["Definition"])
+    assert "uc-business-operations/read" in text
+    assert "kb-" not in text.replace(KB_TOOL, "")
+    # CreatePolicy runs one at a time: after the stack's own permits (search_sap_sops,
+    # and get_precedent for lessons).
+    own = {k for k in policies if k != kb_id}
+    assert len(own) == 2 and own & set(policies[kb_id]["DependsOn"])
+    features = json.loads(
+        _parameter(
+            resources,
+            f"/agentcore-workshop/dev/use-cases/{names.NAME}/knowledge-features",
+        )["Value"]
+    )
+    assert features["enterprise_documents"] == ["policies"]
+    runtime = _stack(out, STACK.replace("-knowledge", "-runtime"))
+    (env,) = [
+        r["Properties"]["EnvironmentVariables"]
+        for r in runtime.values()
+        if r["Type"] == "AWS::BedrockAgentCore::Runtime"
+    ]
+    assert env["KNOWLEDGE_TOOLS"] == KB_TOOL
+    assert "Retrieve" not in env["UNSERVED_TOOLS"].split(",")
+
+
+def test_enterprise_documents_off_claims_and_permits_nothing(tmp_path):
+    resources = _synth(tmp_path, None)["Resources"]
+    assert _parameter(resources, CLAIM) is None
+    assert not [r for r in _policies(resources).values() if "kb-" in json.dumps(r)]
+    features = json.loads(
+        _parameter(
+            resources,
+            f"/agentcore-workshop/dev/use-cases/{names.NAME}/knowledge-features",
+        )["Value"]
+    )
+    assert features["enterprise_documents"] == []
+
+
+def test_enterprise_documents_without_the_layer_fail_the_synth_readably():
+    result, _ = synth_app(_enterprise(layer=False))
+    assert result.returncode != 0
+    assert "enterprise_documents" in result.stderr
+    assert "layers.knowledge" in result.stderr or "knowledge layer" in result.stderr
+
+
+def test_enterprise_documents_under_direct_mode_key_the_permit_on_azp():
+    result, out = synth_app(_enterprise("business-operations-direct.yaml"))
+    assert result.returncode == 0, result.stderr[-2000:]
+    (kb,) = [r for r in _policies(_stack(out)).values() if KB_TOOL in json.dumps(r)]
+    text = json.dumps(kb["Properties"]["Definition"])
+    assert 'getTag(\\"scope\\")' not in text
+    assert "REPLACE_WITH_WRITER_APP_ID" in text
+
+
+def _refused(cfg: dict) -> str:
+    result, _ = synth_app(yaml.safe_dump(cfg))
+    assert result.returncode != 0
+    return result.stderr
+
+
+def test_enterprise_documents_need_the_run_checks_on_the_kb_targets():
+    # Without kb- the run checks never see Retrieve, so an app user's token, one of
+    # the claim's callers under direct mode, would read documents outside any run.
+    cfg = _enterprise_cfg()
+    for e in cfg["gateway"]["interceptor_extensions"]:
+        if e["path"] == RUN_CHECKS:
+            e["target_prefixes"].remove("kb-")
+    stderr = _refused(cfg)
+    assert "needs its interceptor check" in stderr
+    assert "target_prefixes: [business-operations-, sap-, kb-]" in stderr
+
+
+def test_enterprise_documents_off_need_no_kb_prefix():
+    from business_operations import gateway_run_checks
+
+    cfg = uc_config.load({})
+    assert "kb-" not in gateway_run_checks.prefixes(cfg)
+    on = uc_config.load({"knowledge": {"enterprise_documents": ["policies"]}})
+    assert gateway_run_checks.prefixes(on)[-1] == "kb-"
+    entry = SimpleNamespace(
+        path=RUN_CHECKS,
+        target_prefixes=["business-operations-", "sap-"],
+        request_headers=True,
+    )
+    platform = SimpleNamespace(gateway=SimpleNamespace(interceptor_extensions=[entry]))
+    gateway_run_checks.require_extension(platform, cfg)
+    with pytest.raises(ValueError, match="kb-"):
+        gateway_run_checks.require_extension(platform, on)
+
+
+def test_enterprise_documents_outside_the_access_row_fail_the_synth():
+    cfg = _enterprise_cfg()
+    kl = cfg["layers"]["knowledge"]
+    kl["bases"]["contracts"] = kl["bases"]["policies"]
+    kl["access"] = {"business-operations": ["contracts"]}
+    stderr = _refused(cfg)
+    assert "outside layers.knowledge.access.business-operations" in stderr
+    assert "policies" in stderr
+
+
+def test_enterprise_documents_naming_an_unknown_base_fail_the_synth():
+    cfg = _enterprise_cfg()
+    cfg["use_cases"]["business-operations"]["knowledge"]["enterprise_documents"] = [
+        "ghost"
+    ]
+    assert "ghost" in _refused(cfg)
+
+
+def test_enterprise_documents_without_an_access_row_fail_the_synth():
+    cfg = _enterprise_cfg()
+    cfg["layers"]["knowledge"]["access"] = {}
+    assert "layers.knowledge.access.business-operations is not set" in _refused(cfg)

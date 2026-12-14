@@ -22,7 +22,6 @@ import {
   type WorkItem,
 } from "@/types/cases"
 import { Source } from "@/types/generated-cases"
-import { ResponseType, TicketPriority, TicketStatus, type Ticket } from "@/types/generated-tickets"
 
 const PACK_ID = "finance_ops"
 const SERVICE = "API_SUPPLIERINVOICE_PROCESS_SRV"
@@ -151,11 +150,10 @@ interface Spec {
   reason?: string
   segments?: TraceSegment[]
   log?: WorkItem["action_log"]
-  ticket?: string
   /** The outcomes the SOP allows, as the agent recorded them when it parked the case (2.23). */
   options?: boolean
-  /** The ticket asks a question (free text) rather than for an approval. */
-  question?: boolean
+  /** The case waits on a proposed SAP write (`GET /proposals/{id}`). */
+  proposal?: boolean
   /** Minutes since the case was parked on a person, when not `updated`. */
   inquiry?: number
   cost?: number
@@ -279,6 +277,7 @@ const SPECS: Spec[] = [
     doc: "5100001976",
     status: CaseStatus.AwaitingHumanInput,
     options: true,
+    proposal: true,
     exception: "price_variance",
     amount: 52500,
     supplier: "17300001",
@@ -286,7 +285,6 @@ const SPECS: Spec[] = [
     block: "R",
     opened: 120,
     updated: 110,
-    ticket: "TKT-1001",
     cost: 0.21,
     segments: [
       invoiceRead("5100001976", 52500, "4500000123"),
@@ -300,7 +298,7 @@ const SPECS: Spec[] = [
       proposal(
         "5100001976",
         CONTACTS.procurement,
-        "The agent MUST raise an approval ticket to Procurement with PO#, invoice#, and the price difference.",
+        "The agent MUST ask Procurement on the case, with PO#, invoice#, and the price difference, to choose between the options approve_as_billed and short_pay.",
         "3.3"
       ),
     ],
@@ -308,6 +306,7 @@ const SPECS: Spec[] = [
   {
     doc: "5100002011",
     status: CaseStatus.AwaitingHumanInput,
+    proposal: true,
     exception: "price_variance",
     amount: 151000,
     supplier: "17300001",
@@ -315,16 +314,10 @@ const SPECS: Spec[] = [
     block: "R",
     opened: 420,
     updated: 60,
-    ticket: "TKT-1002",
     cost: 0.33,
-    segments: [
-      invoiceRead("5100002011", 151000, "4500000131"),
-      proposal(
-        "5100002011",
-        CONTACTS.finance_approvals,
-        "Above the dual approval limit, two approvers are required."
-      ),
-    ],
+    // As the kit's approvals leave it: the run paused on its write, so the case carries the
+    // proposal's id and no question or options of its own.
+    segments: [invoiceRead("5100002011", 151000, "4500000131")],
     // The first of two approvals, recorded after the run that proposed the write.
     log: [
       {
@@ -346,8 +339,6 @@ const SPECS: Spec[] = [
     block: "R",
     opened: 1500,
     updated: 1440,
-    ticket: "TKT-1003",
-    question: true,
     inquiry: 1440,
     cost: 0.14,
     segments: [
@@ -419,27 +410,28 @@ const SPECS: Spec[] = [
   },
 ]
 
+/** The id of the proposal a fixture case waits on, in the approval store's format. */
+export const proposalIdFor = (doc: string) =>
+  `proposal-00000000-0000-4000-8000-${doc.padStart(12, "0")}`
+
+/** The release a price variance proposes, as the platform kit's proposal carries it. */
+export const releaseWrite = (doc: string, year = "2026") => ({
+  op: "function_import" as const,
+  service: SERVICE,
+  entity: "Release",
+  key: { SupplierInvoice: doc, FiscalYear: year },
+  fields: [{ name: "PaymentBlockingReason", current: "R", proposed: "" }],
+})
+
 /**
- * The price variance SOP's three outcomes, as `update_case_state` records them (2.23): release
- * as billed, which writes; short pay and deny, which write nothing from this decision.
+ * The price variance SOP's outcomes that write nothing, as `update_case_state` records them
+ * (2.23): short pay and deny. Releasing as billed is the proposal the run paused on.
  */
 export function priceVarianceOptions(doc: string, amount: number) {
   const supported = Math.round((amount / 1.05) * 100) / 100
   const money = (n: number) =>
     n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   const options = [
-    {
-      id: "release",
-      label: "Approve as billed",
-      effect: `Release the invoice at ${money(amount)} USD.`,
-      write: {
-        op: WriteOp.FunctionImport,
-        service: SERVICE,
-        entity: "Release",
-        key: `${doc}/2026`,
-        fields: [{ name: "PaymentBlockingReason", current: "R", proposed: "" }],
-      },
-    },
     {
       id: "short_pay",
       label: "Short pay",
@@ -483,12 +475,6 @@ function toCase(s: Spec): WorkItem {
     disposition: s.disposition ?? null,
     created_at: ago(s.opened),
     updated_at: ago(s.updated),
-    ticket_id: s.ticket ?? null,
-    ticket_response_type: s.ticket
-      ? s.question
-        ? ResponseType.FreeText
-        : ResponseType.Approval
-      : null,
     // Stamped on every park, an approval's as much as a question's.
     inquiry_sent_at:
       s.status === CaseStatus.AwaitingHumanInput ? ago(s.inquiry ?? s.updated) : null,
@@ -525,6 +511,7 @@ function toCase(s: Spec): WorkItem {
     cost_summary: { total_cost_usd: s.cost ?? 0, invocation_count: s.segments ? 1 : 0 },
     // The seeder's mark on a case it posted the documents for.
     ...(s.options ? { decision_options: priceVarianceOptions(s.doc, s.amount) } : {}),
+    ...(s.proposal ? { open_proposal_id: proposalIdFor(s.doc) } : {}),
     ...(s.testData
       ? {
           test_data: {
@@ -539,23 +526,3 @@ function toCase(s: Spec): WorkItem {
 }
 
 export const CASES: WorkItem[] = SPECS.map(toCase)
-
-// --- tickets -----------------------------------------------------------------------------
-
-export const TICKETS: Ticket[] = CASES.filter(c => c.ticket_id).map(c => {
-  const question = c.ticket_response_type === ResponseType.FreeText
-  return {
-    ticket_id: c.ticket_id!,
-    title: `Approval needed: invoice ${c.document_number}`,
-    description: "The invoice price is above the purchase order price by more than the tolerance.",
-    status: question ? TicketStatus.Open : TicketStatus.Assigned,
-    priority: TicketPriority.Medium,
-    created_by: "agent",
-    assigned_to: question ? CONTACTS.procurement : CONTACTS.finance_approvals,
-    case_id: c.case_id,
-    category: "approval",
-    response_type: question ? ResponseType.FreeText : ResponseType.Approval,
-    created_at: c.updated_at,
-    updated_at: c.updated_at,
-  }
-})

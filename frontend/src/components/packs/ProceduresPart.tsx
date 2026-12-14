@@ -14,7 +14,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table"
+} from "@sap-kit/app/ui/table"
 import {
   Card,
   CardAction,
@@ -22,13 +22,13 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+} from "@sap-kit/app/ui/card"
+import { Badge } from "@sap-kit/app/ui/badge"
+import { Button } from "@sap-kit/app/ui/button"
+import { Input } from "@sap-kit/app/ui/input"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sap-kit/app/ui/tooltip"
 import { ReasonButton } from "@/components/ReasonButton"
 import { PartHeader } from "@/components/packs/PartHeader"
 import { useApi } from "@/hooks/useApi"

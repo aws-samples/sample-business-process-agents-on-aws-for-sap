@@ -5,9 +5,9 @@ import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { useApi } from "@/hooks/useApi"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Button } from "@sap-kit/app/ui/button"
+import { Input } from "@sap-kit/app/ui/input"
+import { Field, FieldLabel } from "@sap-kit/app/ui/field"
 import { ReasonButton } from "@/components/ReasonButton"
 import {
   AlertDialog,
@@ -17,7 +17,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
+} from "@sap-kit/app/ui/alert-dialog"
 import type { TriggerMode } from "@/services/triggerModeService"
 
 /**

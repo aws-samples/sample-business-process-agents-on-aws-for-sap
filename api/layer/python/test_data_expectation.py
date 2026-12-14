@@ -26,7 +26,8 @@ import config_overrides
 import oracle
 import seed_steps
 
-#: The pack checkers there are, by pack id.
+#: The pack checkers there are, by pack id. A checker is a module with `explain` and
+#: `expected_outcome`, as `oracle.py` is for the pack it names.
 CHECKERS = {oracle.PACK_ID: oracle}
 
 AUTO = oracle.AUTO_RELEASE
@@ -39,6 +40,7 @@ LABELS = {
 }
 AUTO_LIMIT = "AUTO_WRITE_LIMIT_USD"
 DUAL_LIMIT = "DUAL_APPROVAL_LIMIT_USD"
+#: A pack's `limit_currency` when it declares none (`registry.DEFAULT_LIMIT_CURRENCY`).
 LIMIT_CURRENCY = "USD"
 _LIMIT_LABELS = {AUTO_LIMIT: "Auto-write limit", DUAL_LIMIT: "Two approvers above"}
 
@@ -111,8 +113,10 @@ def expect(pack_id: str, entry: dict, values: dict, overrides: dict) -> dict | N
     ) or {}
     amount = _number(_rendered(attributes.get("amount"), values))
     currency = _rendered(attributes.get("currency"), values)
+    limit_currency = str(document.get("limit_currency") or LIMIT_CURRENCY)
+
     # In doubt the run checks hold the write, so the expectation does too.
-    comparable = amount is not None and currency == LIMIT_CURRENCY
+    comparable = amount is not None and currency == limit_currency
 
     def over(symbol: str) -> bool:
         limit = _number(constants.get(symbol))

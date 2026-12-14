@@ -60,10 +60,6 @@ STATEMENTS = (
     _permit("read_cases", names.CASE_TARGET, "get_case_state", "read"),
     _permit("write_cases", names.CASE_TARGET, "update_case_state", "write"),
     _permit("load_sop", names.SOPS_TARGET, "load_sop", "read"),
-    # Escalation to a human: the tool a case reaches for when it cannot decide.
-    # Filing a ticket is a write, so it needs write like a case update.
-    _permit("tickets_create", names.TICKETS_TARGET, "demo_create_ticket", "write"),
-    _permit("tickets_get", names.TICKETS_TARGET, "demo_get_ticket", "read"),
     # Mail reaches a person outside the run, at any priority, so it needs write.
     _permit("notifications", names.NOTIFICATION_TARGET, "send_notification", "write"),
 )

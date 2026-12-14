@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""business-operations REST API: who gets in, the ticket approval gate, the case list.
+"""business-operations REST API: who gets in, the reply route's approval gate, the case list.
 
 The handlers run in-process against fake DynamoDB and SQS clients; the stack is
 synthesized in-process from the contract fixtures.
@@ -15,15 +15,10 @@ import sys
 from pathlib import Path
 from unittest import mock
 
-import aws_cdk as cdk
 import bo_sap_helper
 import boto3
 import pytest
-from aws_cdk.assertions import Template
 from botocore.exceptions import ClientError
-
-from infra_utils.platform_config import load_platform_config
-from infra_utils.use_case_context import UseCaseContext
 
 REPO = Path(__file__).resolve().parents[3]
 UC = REPO / "use-cases" / "business-operations"
@@ -124,27 +119,17 @@ def test_every_pack_gate_is_declare_to_allow(gate_env):
     assert only_approve.may_see("ap") and not only_approve.may_approve("ap")
 
 
-def test_one_approval_gate_serves_both_decision_routes(gate_env):
-    import decisions
-
-    clerk = gate_env.CallerEntitlement(
-        frozenset({USERS}), {"ap": {"approve_groups": ["business-operations-ap-mgr"]}}
-    )
-    # Every decision resumes a run the run checks let write under the limit, so a reader
-    # records none of them.
-    for decision in ("approved", "denied", "replied"):
-        assert decisions.authorize(clerk, "ap", decision) == decisions.NOT_AN_APPROVER
-    assert decisions.authorize(clerk, "other", "replied") == decisions.NOT_ENTITLED
-    for route in ("api/cases/index.py", "api/tickets/index.py"):
-        source = (UC / route).read_text()
-        assert "authorize(" in source and "may_approve(" not in source, route
-
-
 # ── handlers against fake AWS ──
 
 
 class _Conditional(Exception):
     pass
+
+
+class _Canceled(Exception):
+    def __init__(self, reasons):
+        super().__init__("TransactionCanceledException")
+        self.response = {"CancellationReasons": reasons}
 
 
 class FakeTable:
@@ -153,22 +138,27 @@ class FakeTable:
         self.pages = list(pages or [])
         self.queries: list[dict] = []
         self.updates: list[dict] = []
+        self.transactions: list[list[dict]] = []
         self.refuse_updates = False
-        self.meta = type(
-            "M",
-            (),
-            {
-                "client": type(
-                    "C",
-                    (),
-                    {
-                        "exceptions": type(
-                            "E", (), {"ConditionalCheckFailedException": _Conditional}
-                        )
-                    },
-                )
-            },
-        )
+        self.cancel_transactions: list[dict] | None = None
+        table = self
+
+        class Client:
+            exceptions = type(
+                "E",
+                (),
+                {
+                    "ConditionalCheckFailedException": _Conditional,
+                    "TransactionCanceledException": _Canceled,
+                },
+            )
+
+            def transact_write_items(self, TransactItems):
+                table.transactions.append(TransactItems)
+                if table.cancel_transactions is not None:
+                    raise _Canceled(table.cancel_transactions)
+
+        self.meta = type("M", (), {"client": Client()})
 
     def get_item(self, Key, **_):
         item = self.items.get(next(iter(Key.values())))
@@ -190,7 +180,7 @@ class FakeTable:
         return {"Attributes": {**self.items.get(next(iter(kw["Key"].values())), {})}}
 
     def put_item(self, **kw):
-        self.items[kw["Item"]["ticket_id"]] = kw["Item"]
+        self.items[kw["Item"]["case_id"]] = kw["Item"]
 
 
 class FakeSqs:
@@ -214,7 +204,7 @@ def _load(name: str, monkeypatch, tables: dict, sqs: FakeSqs, env: dict):
         {
             "Table": lambda self, n: tables[n],
             "batch_get_item": lambda self, RequestItems: {"Responses": {}},
-            "meta": FakeTable().meta,
+            "meta": next(iter(tables.values())).meta,
         },
     )()
     monkeypatch.setattr(boto3, "resource", lambda *a, **k: resource)
@@ -242,86 +232,9 @@ def _proposal_trace(ts: str, field: str) -> dict:
     }
 
 
-def _tickets(monkeypatch, entitlement_map, ticket_status="open"):
-    cases = FakeTable({CASE: {"case_id": CASE, "pack_id": "ap", "agent_traces": []}})
-    tickets = FakeTable(
-        {
-            "TKT-1": {
-                "ticket_id": "TKT-1",
-                "case_id": CASE,
-                "status": ticket_status,
-                "response_type": "approval",
-            }
-        }
-    )
-    sqs = FakeSqs()
-    mod = _load(
-        "tickets",
-        monkeypatch,
-        {"tickets": tickets, "cases": cases},
-        sqs,
-        {
-            "TICKETS_TABLE_NAME": "tickets",
-            "CASES_TABLE_NAME": "cases",
-            "ENTITLEMENT_MAP": json.dumps(entitlement_map),
-        },
-    )
-    return mod, cases, tickets, sqs
-
-
-def _action(mod, action, groups=(USERS,)):
-    event = _event(
-        "POST",
-        "/tickets/{id}/action",
-        groups=groups,
-        pathParameters={"id": "TKT-1"},
-        body=json.dumps({"action": action}),
-    )
-    event["path"] = "/tickets/TKT-1/action"
-    return mod.handler(event, None)
-
-
-# The earlier system skipped may_approve when no pack declared `groups`; this map declares
-# only approve_groups, which is exactly that case.
+# A pack that declares only approve_groups, and no `groups`: may_approve must still
+# be checked for it.
 _APPROVERS_ONLY = {"ap": {"approve_groups": ["business-operations-ap-approvers"]}}
-
-
-def test_ticket_approval_checks_the_approver_when_no_pack_declares_groups(
-    monkeypatch,
-):
-    mod, cases, tickets, sqs = _tickets(monkeypatch, _APPROVERS_ONLY)
-    assert _action(mod, "approved")["statusCode"] == 403
-    assert not sqs.sent and not cases.updates and not tickets.updates
-
-
-def test_ticket_approval_by_an_approver_is_recorded_before_it_is_queued(monkeypatch):
-    mod, cases, _tickets_t, sqs = _tickets(monkeypatch, _APPROVERS_ONLY)
-    response = _action(
-        mod, "approved", groups=(USERS, "business-operations-ap-approvers")
-    )
-    assert response["statusCode"] == 200, response["body"]
-    entry = cases.updates[0]["ExpressionAttributeValues"][":entry"][0]
-    assert entry["actor"] == "sub-1" and entry["source"] == "ticket"
-    assert entry["action"] == "human_approved"
-    assert len(sqs.sent) == 1
-
-
-def test_ticket_put_of_an_approval_takes_the_same_gate(monkeypatch):
-    mod, _cases, tickets, _sqs = _tickets(monkeypatch, _APPROVERS_ONLY)
-    event = _event(
-        "PUT",
-        "/tickets/{id}",
-        pathParameters={"id": "TKT-1"},
-        body=json.dumps({"status": "approved"}),
-    )
-    assert mod.handler(event, None)["statusCode"] == 403
-    assert not tickets.updates
-
-
-def test_a_denial_takes_the_approvers_too(monkeypatch):
-    mod, _cases, _tickets_t, sqs = _tickets(monkeypatch, _APPROVERS_ONLY)
-    assert _action(mod, "denied")["statusCode"] == 403
-    assert not sqs.sent
 
 
 def _cases(monkeypatch, entitlement_map, items=None, pages=None):
@@ -349,36 +262,53 @@ def _reply(mod, decision="approved", groups=(USERS,)):
     return mod.handler(event, None)
 
 
-def test_console_approval_records_the_write_it_saw(monkeypatch):
+def test_one_approval_gate_serves_the_reply_route(monkeypatch, gate_env):
+    mod, _table, _sqs = _cases(monkeypatch, _APPROVERS_ONLY)
+    clerk = gate_env.CallerEntitlement(
+        frozenset({USERS}), {"ap": {"approve_groups": ["business-operations-ap-mgr"]}}
+    )
+    # Every reply resumes a run the run checks let write under the limit, so a reader
+    # records none of them.
+    for decision in ("approved", "denied", "replied", "chose"):
+        assert mod.authorize(clerk, "ap", decision) == mod.NOT_AN_APPROVER
+    assert mod.authorize(clerk, "other", "replied") == mod.NOT_ENTITLED
+    source = (UC / "api/cases/index.py").read_text()
+    assert "authorize(" in source and source.count("may_approve(") == 1
+
+
+def test_a_reply_checks_the_approver_when_no_pack_declares_groups(monkeypatch):
+    mod, table, sqs = _cases(
+        monkeypatch,
+        _APPROVERS_ONLY,
+        items={CASE: {"case_id": CASE, "pack_id": "ap", "agent_traces": []}},
+    )
+    assert _reply(mod, "replied")["statusCode"] == 403
+    assert not sqs.sent and not table.updates
+    response = _reply(
+        mod, "replied", groups=(USERS, "business-operations-ap-approvers")
+    )
+    assert response["statusCode"] == 200, response["body"]
+    entry = table.updates[0]["ExpressionAttributeValues"][":entry"][0]
+    assert entry["actor"] == "sub-1" and entry["source"] == "console"
+    assert len(sqs.sent) == 1
+
+
+@pytest.mark.parametrize("decision", ["approved", "denied"])
+def test_an_app_approval_or_denial_answers_410_and_records_nothing(
+    monkeypatch, decision
+):
+    # A write is decided on its proposal (`api/proposals/`), never on the case's log, so
+    # no approval recorded here can lift the run checks' gate.
     traces = [_proposal_trace("t1", "Old"), _proposal_trace("t2", "Amount")]
     mod, table, sqs = _cases(
         monkeypatch,
         {"ap": {}},
-        items={
-            CASE: {
-                "case_id": CASE,
-                "pack_id": "ap",
-                "agent_traces": traces,
-                "cost_summary": {"invocation_count": 25},
-            }
-        },
+        items={CASE: {"case_id": CASE, "pack_id": "ap", "agent_traces": traces}},
     )
-    response = _reply(mod)
-    assert response["statusCode"] == 200, response["body"]
-    update = table.updates[0]
-    entry = update["ExpressionAttributeValues"][":entry"][0]
-    import decisions
-
-    assert entry["approved_write"] == decisions.write_digest(
-        {"fields": [{"name": "Amount", "proposed": "1"}]}
-    )
-    # The run count, not the trace list's length, which stops growing at the cap.
-    assert "cost_summary.invocation_count = :n" in update["ConditionExpression"]
-    assert update["ExpressionAttributeValues"][":n"] == 25
-    assert (
-        json.loads(sqs.sent[0]["MessageBody"])["payload"]["approved_write"]
-        == (entry["approved_write"])
-    )
+    response = _reply(mod, decision)
+    assert response["statusCode"] == 410
+    assert "/proposals/{proposal_id}/approve" in json.loads(response["body"])["error"]
+    assert not table.updates and not sqs.sent
 
 
 def test_a_decision_on_a_case_that_never_ran_requires_it_still_never_ran(monkeypatch):
@@ -416,14 +346,17 @@ def test_a_rating_records_the_rater(monkeypatch):
     event["body"] = json.dumps({"rating": "positive", "sub": "sub-2", "name": "x"})
     response = mod.handler(event, None)
     assert response["statusCode"] == 200
-    # The map first, then this rater's own key in it, so a second rater adds a vote
-    # and the same rater rating again replaces theirs.
-    create, vote = table.updates
-    assert create["UpdateExpression"] == "SET ratings = if_not_exists(ratings, :empty)"
-    assert vote["UpdateExpression"] == "SET ratings.#rater = :entry"
-    assert vote["ExpressionAttributeNames"] == {"#rater": "sub-1"}
-    entry = vote["ExpressionAttributeValues"][":entry"]
+    # One transaction: the event, then the case's view, which a first rating creates.
+    (put, view) = table.transactions[0]
+    assert put["Put"]["Item"]["source"] == {
+        "type": "HUMAN",
+        "id": "sub-1",
+        "name": "op@example.com",
+    }
+    assert view["Update"]["UpdateExpression"] == "SET #r = :map"
+    entry = view["Update"]["ExpressionAttributeValues"][":map"]["sub-1"]
     assert entry["rating"] == "positive" and entry["name"] == "op@example.com"
+    assert entry["rating_id"] == put["Put"]["Item"]["rating_id"]
     assert json.loads(response["body"])["rater"]["sub"] == "sub-1"
 
 
@@ -460,8 +393,8 @@ def test_a_rating_marks_a_pack_author_so_only_their_comment_becomes_a_lesson(
     )
     event["path"] = f"/cases/{CASE}/rating"
     assert mod.handler(event, None)["statusCode"] == 200
-    entry = table.updates[-1]["ExpressionAttributeValues"][":entry"]
-    assert entry.get("author", False) is author
+    view = table.transactions[0][-1]["Update"]["ExpressionAttributeValues"][":map"]
+    assert view["sub-1"].get("author", False) is author
 
 
 def test_a_rating_on_a_missing_case_creates_nothing(monkeypatch):
@@ -469,11 +402,11 @@ def test_a_rating_on_a_missing_case_creates_nothing(monkeypatch):
         monkeypatch, {"ap": {}}, items={CASE: {"case_id": CASE, "pack_id": "ap"}}
     )
 
-    def deleted_meanwhile(**kw):
-        table.updates.append(kw)
-        raise _Conditional
-
-    table.update_item = deleted_meanwhile
+    # Deleted between the read and the write: the case's condition fails with no item.
+    table.cancel_transactions = [
+        {"Code": "None"},
+        {"Code": "ConditionalCheckFailed"},
+    ]
     event = _event(
         "PUT",
         "/cases/{case_id}/rating",
@@ -482,9 +415,8 @@ def test_a_rating_on_a_missing_case_creates_nothing(monkeypatch):
     )
     event["path"] = f"/cases/{CASE}/rating"
     assert mod.handler(event, None)["statusCode"] == 404
-    assert all(
-        u["ConditionExpression"] == "attribute_exists(case_id)" for u in table.updates
-    )
+    view = table.transactions[0][-1]["Update"]
+    assert view["ConditionExpression"].startswith("attribute_exists(case_id)")
 
 
 def test_every_handler_goes_through_the_shared_route():
@@ -507,24 +439,7 @@ def test_every_handler_goes_through_the_shared_route():
 
 
 def _stack(fixture: str, settings: dict | None = None) -> dict:
-    spec = importlib.util.spec_from_file_location("bo_stack_api", UC / "stack.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    platform = load_platform_config(FIXTURES / fixture)
-    production = platform.deployment.mode == "production"
-    ctx = UseCaseContext(
-        project="p", environment="dev", platform=platform, production=production
-    )
-
-    ctx, config = bo_sap_helper.load(ctx, settings)
-    stack = mod.BusinessOperationsStack(
-        cdk.App(),
-        "p-dev-uc-business-operations",
-        ctx=ctx,
-        config=config,
-        env=cdk.Environment(account="111111111111", region="us-east-1"),
-    )
-    return Template.from_stack(stack).to_json()
+    return bo_sap_helper.template(settings, fixture)
 
 
 def _of(template: dict, kind: str) -> list[dict]:
@@ -545,11 +460,11 @@ def test_waf_follows_production_and_fronts_every_api():
         "business-operations-production.yaml", {"api": {"erp_events_endpoint": True}}
     )
     assert len(_of(prod, "AWS::WAFv2::WebACL")) == 1
-    # The console API (with /tickets on it) and /erp-events.
+    # The app's API and /erp-events.
     assert len(_of(prod, "AWS::WAFv2::WebACLAssociation")) == 2
 
 
-def test_console_client_lists_only_the_brokered_idp():
+def test_app_client_lists_only_the_brokered_idp():
     prod = _stack("business-operations-production.yaml")
     console = next(
         c["Properties"]
@@ -560,7 +475,7 @@ def test_console_client_lists_only_the_brokered_idp():
     assert console["ExplicitAuthFlows"] == ["ALLOW_REFRESH_TOKEN_AUTH"]
 
 
-def test_every_console_route_has_the_cognito_authorizer_and_ingest_has_none():
+def test_every_app_route_has_the_cognito_authorizer_and_ingest_has_none():
     t = _stack("business-operations.yaml", {"api": {"erp_events_endpoint": True}})
     methods = [m["Properties"] for m in _of(t, "AWS::ApiGateway::Method")]
     open_methods = [
@@ -583,22 +498,12 @@ def _paths(template: dict) -> set[str]:
     }
 
 
-def test_sample_ticketing_is_on_the_console_api_and_can_be_turned_off():
-    on = _stack("business-operations.yaml", {})
-    # One RestApi: /tickets is mounted on the console API, behind its authorizer.
-    assert len(_of(on, "AWS::ApiGateway::RestApi")) == 1
-    assert "tickets" in _paths(on) and "SampleTicketing" in on["Outputs"]
-    assert "TicketsApiUrl" not in on["Outputs"]
-    off = _stack("business-operations.yaml", {"api": {"sample_ticketing": False}})
-    assert len(_of(off, "AWS::ApiGateway::RestApi")) == 1
-    assert "tickets" not in _paths(off)
-    assert "SampleTicketing" not in off.get("Outputs", {})
-    assert not [
-        f
-        for f in _of(off, "AWS::Lambda::Function")
-        if "TICKETS_TABLE_NAME"
-        in f["Properties"].get("Environment", {}).get("Variables", {})
-    ]
+def test_the_app_api_mounts_no_ticket_routes():
+    t = _stack("business-operations.yaml", {})
+    assert len(_of(t, "AWS::ApiGateway::RestApi")) == 1
+    assert "tickets" not in _paths(t)
+    assert not [o for o in t.get("Outputs", {}) if "Ticket" in o]
+    assert "TICKETS_TABLE" not in json.dumps(t)
 
 
 def test_add_user_grants_the_base_group_and_only_known_extras():
@@ -707,21 +612,28 @@ def test_every_request_side_array_in_the_contract_is_capped():
     schemas = spec["components"]["schemas"]
     uncapped = []
 
-    def walk(node, where, seen):
+    def walk(node, where, seen, defs=schemas):
         if isinstance(node, dict):
             ref = node.get("$ref", "")
             if ref:
-                name = ref.rsplit("/", 1)[-1]
+                file, _, pointer = ref.partition("#")
+                if (
+                    file
+                ):  # a schema file of its own, such as types/pack-spec.schema.json
+                    doc = json.loads((UC / file).read_text())
+                    walk(doc, f"{where}/{file}", seen, doc.get("definitions", {}))
+                    return
+                name = pointer.rsplit("/", 1)[-1]
                 if name not in seen:
-                    walk(schemas[name], f"{where}/{name}", seen | {name})
+                    walk(defs[name], f"{where}/{name}", seen | {name}, defs)
                 return
             if node.get("type") == "array" and "maxItems" not in node:
                 uncapped.append(where)
             for key, value in node.items():
-                walk(value, f"{where}/{key}", seen)
+                walk(value, f"{where}/{key}", seen, defs)
         elif isinstance(node, list):
             for value in node:
-                walk(value, where, seen)
+                walk(value, where, seen, defs)
 
     for path, ops in spec["paths"].items():
         for method, op in ops.items():
@@ -770,131 +682,6 @@ def test_api_keys_have_no_old_name(old, new):
 
 
 # ── a second approver above the pack's dual-approval limit ──
-
-_DUAL_TRACE = [_proposal_trace("t2", "Amount")]
-
-
-def _dual_case(prior_actor=None):
-    import decisions
-
-    digest = decisions.write_digest({"fields": [{"name": "Amount", "proposed": "1"}]})
-    log = (
-        [{"action": "human_approved", "actor": prior_actor, "approved_write": digest}]
-        if prior_actor
-        else []
-    )
-    return {
-        "case_id": CASE,
-        "pack_id": "ap",
-        "agent_traces": _DUAL_TRACE,
-        "cost_summary": {"invocation_count": 3},
-        "attributes": {"amount": "1000", "currency": "USD"},
-        "action_log": log,
-    }
-
-
-@pytest.mark.parametrize(
-    ("prior", "status", "queued"),
-    [(None, 202, False), ("sub-2", 200, True)],
-)
-def test_an_approval_over_the_dual_limit_waits_for_a_different_approver(
-    monkeypatch, prior, status, queued
-):
-    mod, table, sqs = _cases(monkeypatch, {"ap": {}}, items={CASE: _dual_case(prior)})
-    import decisions
-
-    monkeypatch.setattr(decisions, "dual_limit", lambda pack: 500)
-    response = _reply(mod)
-    assert response["statusCode"] == status, response["body"]
-    assert bool(sqs.sent) is queued
-    # Recorded either way: the first approval is what the second one completes.
-    update = table.updates[0]
-    assert update["ExpressionAttributeValues"][":entry"][0]["actor"] == "sub-1"
-    # Against the log as read, so a racing approval cannot slip in beside it.
-    assert "size(action_log) = :len" in update["ConditionExpression"]
-    if not queued:
-        assert json.loads(response["body"])["awaiting_second_approver"] is True
-
-
-def test_a_second_approval_by_the_same_person_is_refused_and_records_nothing(
-    monkeypatch,
-):
-    mod, table, sqs = _cases(monkeypatch, {"ap": {}}, items={CASE: _dual_case("sub-1")})
-    import decisions
-
-    monkeypatch.setattr(decisions, "dual_limit", lambda pack: 500)
-    response = _reply(mod)
-    assert response["statusCode"] == 409
-    body = json.loads(response["body"])
-    assert "different approver" in body["error"]
-    assert body["awaiting_second_approver"] is True
-    assert not table.updates and not sqs.sent
-
-
-def test_the_same_person_may_approve_again_after_a_denial_between(monkeypatch):
-    item = _dual_case("sub-1")
-    item["action_log"].append(
-        {"action": "human_denied", "timestamp": "t", "actor": "sub-3"}
-    )
-    mod, table, _sqs = _cases(monkeypatch, {"ap": {}}, items={CASE: item})
-    import decisions
-
-    monkeypatch.setattr(decisions, "dual_limit", lambda pack: 500)
-    assert _reply(mod)["statusCode"] == 202
-    assert table.updates
-
-
-def test_a_repeat_ticket_approval_is_refused_and_records_nothing(monkeypatch):
-    mod, cases, tickets, sqs = _tickets(monkeypatch, {"ap": {}})
-    cases.items[CASE] = _dual_case("sub-1")
-    import decisions
-
-    monkeypatch.setattr(decisions, "dual_limit", lambda pack: 500)
-    response = _action(mod, "approved")
-    assert response["statusCode"] == 409
-    assert "different approver" in json.loads(response["body"])["error"]
-    assert not cases.updates and not tickets.updates and not sqs.sent
-
-
-def test_a_pushed_case_under_the_dual_limit_still_waits_for_a_second_approver(
-    monkeypatch,
-):
-    item = {
-        **_dual_case(),
-        "origin": "sap-push",
-        "attributes": {"amount": "1", "currency": "USD"},
-    }
-    mod, _table, sqs = _cases(monkeypatch, {"ap": {}}, items={CASE: item})
-    import decisions
-
-    monkeypatch.setattr(decisions, "dual_limit", lambda pack: 500)
-    response = _reply(mod)
-    assert response["statusCode"] == 202 and not sqs.sent
-    assert json.loads(response["body"])["awaiting_second_approver"] is True
-
-
-def test_a_write_under_the_dual_limit_takes_one_approval(monkeypatch):
-    mod, _table, sqs = _cases(monkeypatch, {"ap": {}}, items={CASE: _dual_case()})
-    import decisions
-
-    monkeypatch.setattr(decisions, "dual_limit", lambda pack: 5000)
-    assert _reply(mod)["statusCode"] == 200 and len(sqs.sent) == 1
-
-
-def test_a_ticket_approval_over_the_dual_limit_keeps_the_ticket_open(monkeypatch):
-    mod, cases, tickets, sqs = _tickets(monkeypatch, _APPROVERS_ONLY)
-    cases.items[CASE] = _dual_case()
-    import decisions
-
-    monkeypatch.setattr(decisions, "dual_limit", lambda pack: 500)
-    response = _action(
-        mod, "approved", groups=(USERS, "business-operations-ap-approvers")
-    )
-    assert response["statusCode"] == 202, response["body"]
-    assert not sqs.sent and len(cases.updates) == 1
-    update = tickets.updates[0]
-    assert "#s" not in update["UpdateExpression"]  # the status stays open
-    assert "1 of 2" in update["ExpressionAttributeValues"][":comment"][0]["text"]
 
 
 def test_a_dual_limit_below_the_auto_limit_is_refused():

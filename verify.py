@@ -44,8 +44,8 @@ pack, gives each process type to one pack, and every SOP a published pack maps i
 the SOP bucket (the seed and a bundle import both write SOPs before the registry, so
 a miss means that invariant broke) and cites only constants its pack declares.
 
-The console API: `/cases` refuses a call without a token, as does `/tickets` when
-sample ticketing is on; the case rating route refuses the reader's token. The seeder,
+The app's API: `/cases` and `/proposals/{id}` refuse a call without a token; the case
+rating route refuses the reader's token. The seeder,
 when test data is on, has no API Gateway grant: `ops.py seed` invokes it over IAM.
 Every product alarm exists and publishes to the platform's alarm topic on ALARM and OK.
 The run-event channel's subscribe goes through its checking handler, the Gateway role's
@@ -224,7 +224,10 @@ def main() -> int:
     if "belongs to no run" not in text:
         sys.exit(f"FAIL: the run checks let {read} through with no run: {text[:300]}")
 
-    other = next((n for n in names if not n.startswith((f"{NAME}-", "sap-"))), None)
+    # kb- is governed too, and the knowledge layer refuses an unclaimed client there.
+    other = next(
+        (n for n in names if not n.startswith((f"{NAME}-", "sap-", "kb-"))), None
+    )
     if other:
         result = mcp(
             gateway_url,
@@ -393,8 +396,8 @@ def sop_check(gateway_url, token, header, names, ssm, project, env) -> str:
 
 def knowledge_check(gateway_url, token, header, names, ssm, project, env) -> str:
     """Each knowledge tool the deployment turned on answers through the Gateway: the API
-    docs search returns a hit (so ingestion ran), and both agent-knowledge tools reach
-    Aurora, waiting out a paused cluster."""
+    docs search returns a hit (so ingestion ran), both agent-knowledge tools reach
+    Aurora, waiting out a paused cluster, and with lessons alone get_precedent answers."""
     features = json.loads(
         ssm.get_parameter(Name=f"/{project}/{env}/use-cases/{NAME}/knowledge-features")[
             "Parameter"
@@ -409,20 +412,23 @@ def knowledge_check(gateway_url, token, header, names, ssm, project, env) -> str
                 "[",
             )
         )
+    target = f"{NAME}-agent-knowledge"
     if features.get("agent_knowledge"):
-        target = f"{NAME}-agent-knowledge"
-        calls += [
+        calls.append(
             (
                 f"{target}___check_vendor_risk",
                 {"supplier_number": "verify-probe"},
                 '{"checked": "verify-probe"',
-            ),
+            )
+        )
+    if features.get("agent_knowledge") or features.get("lessons"):
+        calls.append(
             (
                 f"{target}___get_precedent",
                 {"process_type": "verify-probe", "amount": 0},
                 '{"precedents": ',
-            ),
-        ]
+            )
+        )
     for tool, arguments, starts in calls:
         if tool not in names:
             sys.exit(f"FAIL: tools/list for the reader client lacks {tool}")
@@ -682,13 +688,11 @@ def api_check(token, ssm, project, env) -> str:
         "; /cases refused a call without a token and the rating route "
         "refused the reader's token"
     )
-    status = requests.get(f"{api}/tickets", timeout=30).status_code
-    # 401: mounted behind the authorizer. 403: not mounted (sample ticketing off),
-    # API Gateway's answer to a path it does not have.
-    if status not in (401, 403):
-        sys.exit(f"FAIL: /tickets without a token answered HTTP {status}")
-    if status == 401:
-        checked += "; /tickets refused a call without a token"
+    probe = "proposal-00000000-0000-4000-8000-000000000000"
+    status = requests.get(f"{api}/proposals/{probe}", timeout=30).status_code
+    if status != 401:
+        sys.exit(f"FAIL: /proposals/{{id}} without a token answered HTTP {status}")
+    checked += "; /proposals/{id} refused a call without a token"
     try:
         seeder = ssm.get_parameter(Name=f"{own}/test-data-function")["Parameter"][
             "Value"
@@ -947,6 +951,26 @@ def isolation_check(ssm, project, env, region) -> str:
     )
     if (handlers.get("onSubscribe") or {}).get("behavior") != "DIRECT":
         sys.exit("FAIL: the run-event channel admits a subscribe it never checks")
+    # The kit's check with this use case's pack hook. A handler that is DIRECT but runs
+    # anything else checks nothing the subscribe rules above rely on.
+    try:
+        source = handlers["onSubscribe"]["integration"]["dataSourceName"]
+        target = appsync.get_data_source(apiId=api["apiId"], name=source)["dataSource"]
+        function = boto3.client(
+            "lambda", region_name=region
+        ).get_function_configuration(
+            FunctionName=target["lambdaConfig"]["lambdaFunctionArn"]
+        )
+    except Exception as error:  # noqa: BLE001 - said as a FAIL, never a traceback
+        sys.exit(f"FAIL: could not read the run channel's subscribe check: {error}")
+    variables = (function.get("Environment") or {}).get("Variables") or {}
+    if (function.get("Handler"), variables.get("RUN_HOOKS")) != (
+        "run_subscribe.handler",
+        "run_hooks",
+    ):
+        sys.exit(
+            "FAIL: the run channel's subscribe check is not the kit's with the pack hook"
+        )
     iam = boto3.client("iam")
     trust = iam.get_role(RoleName=f"{project}-{env}-gateway-role")["Role"]
     if "aws:SourceArn" not in json.dumps(trust["AssumeRolePolicyDocument"]):
@@ -978,7 +1002,7 @@ def isolation_check(ssm, project, env, region) -> str:
     ):
         sys.exit("FAIL: the agent runtime may retrieve Memory records outside its own")
     return (
-        "; every run-channel subscribe is checked"
+        "; every run-channel subscribe runs the kit's check and the pack hook"
         "; the Gateway role trusts only this Gateway"
         "; the agent's Memory events and retrievals are held to its own actors"
     )
@@ -1092,7 +1116,7 @@ def packs_check(ssm, project, env, region) -> str:
     if contested:
         sys.exit(f"FAIL: process types claimed by more than one pack: {contested}")
     sops = param("sops-bucket")
-    # An incomplete pack (created in the console, awaiting a SAP survey) routes nothing, so
+    # An incomplete pack (created in the app, awaiting a SAP survey) routes nothing, so
     # its SOPs may not exist yet.
     keys = {
         key

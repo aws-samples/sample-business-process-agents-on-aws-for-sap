@@ -73,7 +73,7 @@ topic.
 in `detected` and queue nothing. It does not stop:
 
 - a run already queued or under way;
-- a run that a person starts from the console;
+- a run that a person starts from the Business Operations app;
 - a reply to the agent's question;
 - `rerun` or `evals-run`.
 

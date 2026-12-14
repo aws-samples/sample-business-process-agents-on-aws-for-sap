@@ -13,11 +13,12 @@ import {
   Database,
   Play,
   Square,
-  Ticket,
 } from "lucide-react"
-import { isLiveRunStale } from "@business-operations/run-client"
-import { Button, buttonVariants } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
+import { isLiveRunStale } from "@/lib/run/traces"
+import { isCaseId } from "@/lib/caseKey"
+import { awaitsDecision } from "@/lib/decision"
+import { Button, buttonVariants } from "@sap-kit/app/ui/button"
+import { Badge } from "@sap-kit/app/ui/badge"
 import {
   Card,
   CardContent,
@@ -25,29 +26,28 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
-} from "@/components/ui/card"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Kbd } from "@/components/ui/kbd"
-import { JsonBlock } from "@/components/ui/json-block"
+} from "@sap-kit/app/ui/card"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sap-kit/app/ui/tabs"
+import { Skeleton } from "@sap-kit/app/ui/skeleton"
+import { Spinner } from "@sap-kit/app/ui/spinner"
+import { Alert, AlertDescription, AlertTitle } from "@sap-kit/app/ui/alert"
+import { Kbd } from "@sap-kit/app/ui/kbd"
+import { JsonBlock } from "@sap-kit/app/ui/json-block"
 import { DetailLayout } from "@/components/layout/DetailLayout"
 import { CaseMarker } from "@/components/SandboxMarker"
 import { CaseTimeline, HumanDecisions } from "@/components/case/CaseTimeline"
-import { CaseRating } from "@/components/case/CaseRating"
-import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer"
+import { CaseRating, caseParticipants } from "@/components/case/CaseRating"
+import { MarkdownRenderer } from "@sap-kit/app/chat/MarkdownRenderer"
 import { DecisionDone, DecisionPanel, type Decided } from "@/components/case/DecisionPanel"
 import { caseListState, useCaseList } from "@/hooks/useCaseQuery"
 import { useTranscript } from "@/hooks/transcript"
 import { toolTick } from "@/lib/toolLabel"
 import type { Message } from "@/components/chat/types"
 import { useRegistry } from "@/hooks/useRegistry"
-import { useDemoFeatures } from "@/hooks/useDemoEnabled"
 import { useApi } from "@/hooks/useApi"
 import { useAssistant } from "@/hooks/useAgentChat"
 import { fetchCase } from "@/services/casesService"
-import { caseFields, caseReason, mayProcess } from "@/lib/registry"
+import { caseFields, caseReason, mayAuthor, mayProcess } from "@/lib/registry"
 import { usePackControls } from "@/hooks/usePack"
 import { processReason } from "@/services/controlsService"
 import { ReasonButton } from "@/components/ReasonButton"
@@ -67,7 +67,7 @@ import { entityWords, evidenceRows, money } from "@/lib/evidence"
 import { humanise, type UseCasePack } from "@/lib/registry"
 import { describeTransport } from "@/lib/transports"
 import { When } from "@/components/When"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@sap-kit/app/ui/tooltip"
 
 const TONE_BADGE: Record<string, string> = {
   attention: "bg-attention-wash text-attention-ink",
@@ -94,13 +94,13 @@ export default function CasePage() {
   // The list this case was opened from, as the Cases page queried it: same state, same cache.
   const listState = caseListState(params)
   const list = useCaseList(listState)
-  const { ticketing } = useDemoFeatures()
 
   const view: CaseView = listState.view
   const query = useQuery({
     queryKey: ["case", caseId],
     queryFn: async () => fetchCase(caseId, await getToken()),
-    enabled: auth.isAuthenticated && !!caseId,
+    // The id is the address bar's: only a well-formed one is sent to the API.
+    enabled: auth.isAuthenticated && isCaseId(caseId),
     refetchInterval: q =>
       q.state.data?.status === CaseStatus.Processing || chat.isLoading ? 4_000 : false,
   })
@@ -165,6 +165,15 @@ export default function CasePage() {
     scroller.current?.scrollTo({ top: 0 })
   }, [caseId])
 
+  if (!isCaseId(caseId))
+    return (
+      <div className="p-6">
+        <Alert variant="destructive">
+          <AlertTitle>Couldn&apos;t open this case</AlertTitle>
+          <AlertDescription>The address does not name a case.</AlertDescription>
+        </Alert>
+      </div>
+    )
   if (query.isError)
     return (
       <div className="p-6">
@@ -278,15 +287,6 @@ export default function CasePage() {
               />
               {state.label}
             </Badge>
-            {ticketing && c.ticket_id && (
-              <Link
-                to={`/tickets?status=all&case_id=${encodeURIComponent(c.case_id)}`}
-                className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "ml-auto")}
-              >
-                <Ticket />
-                Tickets
-              </Link>
-            )}
           </h1>
           <dl className="flex flex-wrap gap-x-8 gap-y-2">
             {facts.map(([k, v]) => (
@@ -382,7 +382,7 @@ export default function CasePage() {
               c={c}
               onChanged={refresh}
               onDecided={decided}
-              after="this case stays open here, and you move on with Next case"
+              after="the agent picks this case up again with your decision, and Next case takes you to the next one"
               done={
                 decidedHere && (
                   <DecisionDone decided={decidedHere}>
@@ -437,7 +437,7 @@ function CaseSide({
   const controls = usePackControls(c.pack_id)
   const live = c.live_run && !isLiveRunStale(c.live_run) ? c.live_run : null
   const working = c.status === CaseStatus.Processing || !!live || chat.isRunning(c.case_id)
-  const token = auth.user?.id_token ?? ""
+  const getToken = useApi()
   // The API's refusal to start, in its words: a standing emergency stop, say.
   const [refused, setRefused] = useState<string | null>(null)
 
@@ -465,8 +465,10 @@ function CaseSide({
           <CaseRating
             caseId={c.case_id}
             ratings={c.ratings}
+            participants={caseParticipants(c)}
+            author={mayAuthor(pack)}
             mySub={auth.user?.profile?.sub}
-            token={token}
+            getToken={getToken}
             onSaved={() => void onChanged()}
           />
         </CardContent>
@@ -474,7 +476,8 @@ function CaseSide({
     )
 
   const failed = c.status === CaseStatus.Error || c.status === CaseStatus.ManualReviewRequired
-  const notCaseWorker = pack && !mayProcess(pack) ? processReason(controls.data) : null
+  const notCaseWorker =
+    pack && !mayProcess(pack) ? processReason(controls.data) : awaitsDecision(c, pack)
   return (
     <Card>
       <CardHeader>

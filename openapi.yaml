@@ -2,7 +2,7 @@
 # route the stack mounts disagree.
 openapi: 3.0.3
 info:
-  title: Business Operations — case, run and ticket API
+  title: Business Operations — case and run API
   version: 2.0.0
   license:
     name: Apache-2.0
@@ -14,7 +14,7 @@ info:
 
     **Who gets in.** Every route except `POST /erp-events` takes the **id token** of the
 
-    use case''s console client on the platform''s user pool (`use-cases/business-operations/
+    use case''s app client on the platform''s user pool (`use-cases/business-operations/
 
     console-client-id`). A token from any other client on that pool is refused (403 `Token was
 
@@ -42,7 +42,7 @@ info:
     '
 servers:
 - url: '{apiUrl}'
-  description: 'The console API, stage `prod`: SSM `use-cases/business-operations/api-url`. No trailing
+  description: 'The app''s API, stage `prod`: SSM `use-cases/business-operations/api-url`. No trailing
     slash.'
   variables:
     apiUrl:
@@ -54,9 +54,14 @@ tags:
   description: Starting and stopping agent runs. The half of the protocol that is REST.
 - name: cases
   description: The work items an operator sees, and the traces of what the agent did to them.
-- name: tickets
-  description: 'SAMPLE ticketing: a stand-in for a real ITSM, on the console API. Replace it before
-    production (`api.sample_ticketing: false` removes these routes).'
+- name: approvals
+  description: 'A SAP write the agent paused for people (the platform kit''s proposal): read it,
+    approve one of its options, or deny it. The last approval, or a denial, resumes the paused
+    run.'
+- name: lessons
+  description: 'The lesson review queue: a pack author''s thumbs-down comment, screened, and
+    read by runs only after a second author of the pack approves it. With
+    `knowledge.lessons` on (the default).'
 - name: config
   description: Deployment settings an operator may change without a redeploy.
 - name: inbound
@@ -75,9 +80,12 @@ paths:
 
         A run is keyed by a case, or by a caller-supplied session when there is no case.
 
-        The channel it publishes to is `/runs/{case_id}` or `/runs/{session_id}`
+        The channel it publishes to is `/runs/{short_id}/{case_id}` (the case id''s first segment is its pack''s short id) or `/runs/{session_id}`
 
         accordingly, so a client knows what to subscribe to before it has a run id.
+
+
+        `subject` is the app kit''s name for what the run is about: `{kind: case, id}` stands for `case_id`.
 
 
         Only mounted when the agent invoker exists (`RunControlEnabled` in the stack
@@ -89,7 +97,7 @@ paths:
 
         default) reads what any run may read and is given no tool that changes SAP, a
 
-        case or a ticket or sends mail; its run grant carries `ask`, so the Gateway run checks
+        case or sends mail; its run grant carries `ask`, so the Gateway run checks
 
         refuse those tools too. Only `process`, Process on a case, may write.
 
@@ -111,10 +119,27 @@ paths:
                   type: string
                   description: The case to run on. Absent, this is a case-less conversation and `session_id`
                     is required.
+                subject:
+                  type: object
+                  description: The app kit's form of `case_id`. Any other kind is a 400, and so is a
+                    `case_id` that names another case. Never who asks; the run's caller is the token's.
+                  required:
+                  - kind
+                  - id
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                      - case
+                    id:
+                      type: string
+                    label:
+                      type: string
                 session_id:
                   type: string
-                  description: Required when `case_id` is absent. Rejected if it is shorter than the runtime's
-                    minimum or starts with the prefix the runtime reserves for its own case sessions.
+                  description: Required when `case_id` is absent. The lowercase UUID the app minted
+                    (`crypto.randomUUID()`); anything else is a 400, since the run's channel is
+                    `/runs/{session_id}`.
                 process_type:
                   type: string
                   description: Which skill to route to. Empty means let the router decide.
@@ -154,7 +179,7 @@ paths:
 
                     Every side-effecting tool is withheld from the run: no SAP write, no
 
-                    case-state update, no ticket, no notification. Its run grant carries
+                    case-state update, no notification. Its run grant carries
 
                     `rehearsal`, so the Gateway run checks refuse those tools too.
 
@@ -171,6 +196,7 @@ paths:
                 required:
                 - run_id
                 - session_id
+                - channel
                 properties:
                   run_id:
                     type: string
@@ -181,6 +207,10 @@ paths:
                     type: string
                     description: The runtime session the run is on — the one supplied, or the one derived
                       from the case.
+                  channel:
+                    type: string
+                    description: The run's channel on the run-events API, `/runs/{short_id}/{case_id}` or
+                      `/runs/{session_id}`.
                   rehearsal:
                     type: boolean
                     description: Present and `true` only on a rehearsal.
@@ -231,7 +261,7 @@ paths:
 
             While an emergency stop stands, every start (Process, a question, the briefing, a
 
-            rehearsal) is refused `An emergency stop stands: … Nothing starts until an admin
+            rehearsal) is refused `An emergency stop stands: … Nothing starts until someone
 
             clears it.` with `emergency_stop` (`EmergencyStopRefusal`) and claims nothing.
 
@@ -294,12 +324,27 @@ paths:
           application/json:
             schema:
               type: object
-              description: One of the two is required.
+              description: One of the three is required.
               properties:
                 case_id:
                   type: string
                 session_id:
                   type: string
+                subject:
+                  type: object
+                  description: The app kit's form of `case_id`.
+                  required:
+                  - kind
+                  - id
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                      - case
+                    id:
+                      type: string
+                    label:
+                      type: string
       responses:
         '503':
           $ref: '#/components/responses/RegistryUnavailable'
@@ -510,7 +555,7 @@ paths:
       description: 'How many cases each view holds under the same filters as `GET /cases`, `{views: {view:
         n}, counts: {pack_id: {status: n}}}`; a status with none is omitted from `counts`. Without `q`
         or `exception_type`, one count query per pack and status on the `pack-status-updated-index`,
-        so a poll that only needs numbers (the console heartbeat) never reads a case; with one, the
+        so a poll that only needs numbers (the app''s heartbeat) never reads a case; with one, the
         same index entries read and matched. Floored like `GET /cases`.'
       parameters:
       - name: q
@@ -728,10 +773,17 @@ paths:
       - cases
       operationId: rateCase
       summary: Rate the agent's work on a case
-      description: One rating per rater, keyed by the caller's `sub` from the token; rating
-        again replaces your own. Anyone who may see the case may rate it. The exemplar builder
-        ranks completed cases by net rating (raters up minus raters down) and never uses one
-        scored below zero as an exemplar or a precedent.
+      description: Appends a rating event and keeps it as the caller's current rating, keyed
+        by the caller's `sub` from the token. Rating again overrides your own; the overridden
+        event stays in the history (`GET /cases/{case_id}/ratings`), marked `valid` false.
+        Anyone who may see the case may rate it, except a person who started, approved or
+        answered a run on it. The event records the rater's roles in the pack; the exemplar
+        builder counts only a rating whose rater was an author, approver or case worker, ranks
+        completed cases by that net rating, and never uses one scored below zero as an exemplar
+        or a precedent. A pack author's comment on a negative rating is also proposed as a
+        lesson, screened for prompt attacks first (`lesson` in the response); a newer
+        rating from the same rater retires the lesson their previous one proposed, or flags
+        it `source_withdrawn` once approved.
       requestBody:
         required: true
         content:
@@ -761,12 +813,16 @@ paths:
                 required:
                 - saved
                 - rating
+                - rating_id
                 - rater
                 properties:
                   saved:
                     type: boolean
                     enum:
                     - true
+                  rating_id:
+                    type: string
+                    description: The new event's id, `<created_at>#<uuid>`.
                   rating:
                     type: string
                     enum:
@@ -798,7 +854,16 @@ paths:
                         type: string
                       author:
                         type: boolean
-                        description: Present when the rater may author the case's pack, so a comment on a negative rating becomes a lesson.
+                        description: Present beside a comment when the rater may author the case's pack, so a comment on a negative rating is proposed as a lesson.
+                      rating_id:
+                        type: string
+                      roles:
+                        $ref: '#/components/schemas/RaterRoles'
+                      proposal_id:
+                        type: string
+                        description: The lesson this rating proposed, when it proposed one.
+                  lesson:
+                    $ref: '#/components/schemas/LessonOutcome'
         '400':
           description: A missing or unrecognised `rating`.
           content:
@@ -818,6 +883,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '409':
+          description: '`You took part in a run on this case, so someone else must rate it`: the
+            caller is in the case''s `run_initiators`, or the actor of a `human_*` entry in its
+            `action_log`. Or the caller''s rating changed while this one was saved; nothing was
+            written, and the request may be sent again.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /cases/{case_id}/ratings:
+    parameters:
+    - $ref: '#/components/parameters/CaseId'
+    get:
+      tags:
+      - cases
+      operationId: listCaseRatings
+      summary: Every rating of a case, overridden ones included
+      description: The case's rating events, newest first. Nothing deletes an event; an
+        overridden one has `valid` false and `invalidated_at`. Anyone who may see the case may
+        read them.
+      responses:
+        '503':
+          $ref: '#/components/responses/RegistryUnavailable'
+        '200':
+          description: The events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RatingEvent'
+        '403':
+          description: '`Not entitled to this pack`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`Case not found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /cases/{case_id}/reply:
     parameters:
     - $ref: '#/components/parameters/CaseId'
@@ -826,11 +939,12 @@ paths:
       - cases
       operationId: replyToCase
       summary: Reply to a case, resuming the agent
-      description: Records the decision on the case's `action_log` (actor `sub`, display name, source,
-        and for an approval the sha256 of the latest proposed write as `approved_write`), then enqueues it
-        for the agent. The record is one conditional update, so a case that settled, or gained a trace,
-        since it was read answers 409 and nothing is queued. The sender comes from the caller's token and
-        the case from the path, never the body.
+      description: Records the reply on the case's `action_log` (actor `sub`, display name, source),
+        then enqueues it for the agent. The record is one conditional update, so a case that settled, or
+        gained a trace, since it was read answers 409 and nothing is queued. The sender comes from the
+        caller's token and the case from the path, never the body. A write is approved or denied on its
+        proposal (POST /proposals/{proposal_id}/approve or /deny), never here; an approval or a denial
+        answers 410.
       requestBody:
         required: true
         content:
@@ -853,17 +967,15 @@ paths:
                   - denied
                   - replied
                   default: replied
-                  description: 'Every decision is gated on the pack''s `approve_groups`, since each resumes
-                    a run the run checks let write under the pack''s limit, matching POST /tickets/{ticket_id}/action.
-                    On a case that offers `decision_options`, only `replied` is taken; choose with `option`.'
+                  description: 'Only `replied` is taken; `approved` and `denied` answer 410, since a write
+                    is decided on its proposal. A reply is gated on the pack''s `approve_groups`, since it
+                    resumes a run the run checks let write under the pack''s limit.'
                 option:
                   type: string
                   pattern: ^[a-z][a-z0-9_]{0,39}$
-                  description: 'The id of one of the case''s `decision_options`, in place of `decision`. An
-                    option with a write records `human_approved` with that write as `approved_write`
-                    (and on the entry as `option_write`); one without records `human_chose` and approves
-                    no write. Recorded only while the case is parked on a person and still offers the set
-                    read.'
+                  description: 'The id of one of the case''s `decision_options`, in place of `decision`. It
+                    records `human_chose` and approves no write, only while the case is parked on a person
+                    and still offers the set read. An option an older release stored with a write answers 410.'
       responses:
         '200':
           description: Enqueued for the agent.
@@ -883,15 +995,14 @@ paths:
                     type: string
         '400':
           description: 'A missing `message`, an unrecognised `decision`, or a malformed `case_id`. With
-            `field: option`: an `option` that is not an option id or comes with `decision`, or an approve
-            or deny on a case that offers options.'
+            `field: option`: an `option` that is not an option id or comes with `decision`.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '401':
           description: '`Authenticated operator is required` — the token carried no claim naming the caller,
-            so the reply cannot be attributed. Matches POST /tickets/{ticket_id}/action.'
+            so the reply cannot be attributed.'
           content:
             application/json:
               schema:
@@ -899,7 +1010,7 @@ paths:
         '403':
           description: '`Not entitled to this pack` — the caller may not read this case''s pack at all.
             A decision by a caller who *may* read it but is not in the pack''s `approve_groups` is refused
-            as `Not entitled to decide on this case`, matching POST /tickets/{ticket_id}/action: the two
+            as `Not entitled to decide on this case`: the two
             bodies are distinguishable because the operator sees them, and only one of them means "find
             an approver".'
           content:
@@ -908,12 +1019,19 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: '`Case is already complete` (or `sap_updated`) — a settled case takes no further
-            decision. Mirrors POST /tickets/{ticket_id}/action, which has rejected exactly this for the
-            ticket-backed path all along. Also `This case offers no options; approve, deny or reply`,
-            `That option is not one the case offers now` with `options`, the ids it offers, and `You
-            already approved this change. A different approver must approve it too.` with
-            `awaiting_second_approver: true` for a repeat approval by the same person, which records
-            nothing. While an emergency stop stands, `An emergency stop stands: … Nothing starts until an admin clears it.` with `emergency_stop`, before anything is recorded.'
+            decision. Also `This case offers no options; reply instead`,
+            `That option is not one the case offers now` with `options`, the ids it offers. A reply
+            without an `option` to a case whose run paused on a proposal answers `The agent waits on
+            a decision on its proposed SAP change: …` with `proposal_id`, since its turn would cancel
+            that change; the proposal is approved or denied on its card. While an emergency stop stands, `An emergency stop stands: … Nothing starts until someone clears it.` with `emergency_stop`, before anything is recorded.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '410':
+          description: '`A write is approved or denied on its proposal: POST /proposals/{proposal_id}/approve
+            or /deny` — an `approved` or `denied` decision, or an option an older release stored with a write. Nothing is recorded or
+            queued.'
           content:
             application/json:
               schema:
@@ -1021,6 +1139,295 @@ paths:
         '503':
           description: '`Service temporarily unavailable` when the registry cannot be validated, or `Agent
             queue not configured` when this deployment has no agent queue.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /proposals/{proposal_id}:
+    parameters:
+    - $ref: '#/components/parameters/WriteProposalId'
+    get:
+      tags:
+      - approvals
+      operationId: getProposal
+      summary: A paused SAP write, its options, status and approvals so far
+      description: Needs `business-operations-users`. The proposal as the agent stored it, with
+        `status` (`open`, `approved`, `denied`, `superseded`, `expired`), the approvals
+        recorded and how many it needs.
+      responses:
+        '200':
+          description: The proposal.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Not a proposal id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such proposal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The store, or the approvals' required count, cannot be read now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /proposals/{proposal_id}/approve:
+    parameters:
+    - $ref: '#/components/parameters/WriteProposalId'
+    post:
+      tags:
+      - approvals
+      operationId: approveProposal
+      summary: Approve one option of a paused SAP write
+      description: Needs `business-operations-users`. Refused while the emergency stop stands,
+        for a write outside the use case's allowlist, for a stale `digest`, by an approver who
+        approved already, by the person whose run proposed it in a production deployment, and by the use case's own rules (the case and its pack's approve groups).
+        An approval short of the count answers 202 with `status` `open`; the last one answers
+        202 `approved` with the resumed run's `run_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - option_id
+              - digest
+              properties:
+                option_id:
+                  type: string
+                  maxLength: 40
+                digest:
+                  type: string
+                  maxLength: 64
+      responses:
+        '202':
+          description: Recorded; `status` says whether it decided the proposal.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: The body is not a JSON object, or not a proposal id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Refused; `error` says why.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The approval cannot be checked now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /proposals/{proposal_id}/deny:
+    parameters:
+    - $ref: '#/components/parameters/WriteProposalId'
+    post:
+      tags:
+      - approvals
+      operationId: denyProposal
+      summary: Deny a paused SAP write
+      description: Needs `business-operations-users`. One denial decides; the paused run
+        resumes to say the write was refused.
+      responses:
+        '200':
+          description: Denied.
+          content:
+            application/json:
+              schema:
+                type: object
+        '409':
+          description: The proposal is decided already.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /lessons:
+    get:
+      tags:
+      - lessons
+      operationId: listLessons
+      summary: The lesson review queue of the packs the caller authors
+      description: Every queue item of each pack the caller may author, newest first, or of the
+        one pack `pack_id` names. Needs the author floor (`business-operations-authors`) and,
+        per pack, its `author_groups`. Mounted only with `knowledge.lessons` on (the default).
+        Not paged.
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/LessonStatus'
+        description: One state only. Absent, every state.
+      - name: pack_id
+        in: query
+        required: false
+        schema:
+          type: string
+        description: One pack only; it must be one the caller authors.
+      responses:
+        '503':
+          $ref: '#/components/responses/RegistryUnavailable'
+        '200':
+          description: The items.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - packs
+                - items
+                properties:
+                  packs:
+                    type: array
+                    description: The packs read, which the caller authors.
+                    items:
+                      type: string
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LessonProposal'
+        '400':
+          description: '`status must be one of proposed, approved, retired`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '`Authenticated operator is required`: the token has no `sub`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '`Only a pack author reviews lessons`: the caller is outside the author
+            floor, or authors no pack. `Only an author of this lesson''s pack reviews it`:
+            `pack_id` names a pack the caller does not author.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /lessons/{proposal_id}/{action}:
+    parameters:
+    - $ref: '#/components/parameters/ProposalId'
+    - name: action
+      in: path
+      required: true
+      schema:
+        type: string
+        enum:
+        - approve
+        - reject
+        - retire
+      description: One API Gateway resource serves the three; any other value is a 404
+        `Not found`.
+    post:
+      tags:
+      - lessons
+      operationId: reviewLesson
+      summary: Approve, reject or retire a lesson
+      description: 'Every action needs the author floor and an author of the lesson''s own pack
+        (`may_author`).
+
+
+        **`approve`** (no body). A second author: `proposed` to `approved`, `expires_at` 90
+        days out, then the lesson''s record written to the lessons Memory, which
+        `get_precedent` reads. Refused (409) for the proposer, for anyone who took part in a
+        run on the source case (when it was proposed, or now), for the author of a migrated
+        lesson by display name, and for an item that is not `proposed` or has expired.
+        DynamoDB refuses all but the current participant check itself, in one conditional
+        update, so of two approvers racing only one wins. An `approved` item with no record
+        yet (the Memory write failed: 202, `written` false) is finished by approving it again,
+        by any author of the pack; who approved stays as it was.
+
+
+        **`reject`** (`{"reason"}`). Any author of the pack, the proposer included, alone:
+        `proposed` to `retired`, `retired_reason` `rejected`, the reason as `retired_note`.
+
+
+        **`retire`** (`{"reason"}`). Any author of the pack, alone: deletes the lesson''s Memory
+        record first, then `approved` to `retired`, `retired_reason` `retired`, so a failure
+        between the two leaves nothing for a run to read. A run already under way keeps
+        what it read.'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LessonReason'
+      responses:
+        '200':
+          description: Done. For `approve`, `written` is true and runs read the lesson from
+            now on.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LessonReviewed'
+        '202':
+          description: '`approve` only: approved, but the Memory record could not be written,
+            so runs do not read it yet (`written` false). Approve again, or an operator runs
+            `ops.py lessons reconcile`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LessonReviewed'
+        '400':
+          description: '`Invalid proposal_id`; for `reject` and `retire`, ``reason` is
+            required` or ``reason` must be 500 characters or fewer`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '`Authenticated operator is required`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '`Only a pack author reviews lessons`, or `Only an author of this
+            lesson''s pack reviews it`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`Lesson not found`, or `Not found` for an unknown action.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Refused, and nothing changed. `approve`: `You proposed this lesson, so
+            another author must approve it`; `You took part in a run on the case this lesson
+            came from, so another author must approve it`; `This lesson came from your own
+            comment, so another author must approve it` (a migrated lesson); `This lesson is
+            <status>, so it cannot be approved`; `This proposal expired unreviewed, so it
+            cannot be approved`; `This lesson changed while you approved it; reload it and
+            try again`; `This lesson was retired while it was approved`. `reject`: `Only a
+            proposed lesson can be rejected`. `retire`: `Only an approved lesson can be
+            retired`, or `This lesson changed while you retired it; reload it`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '`retire`: `The lesson''s Memory record could not be deleted; nothing
+            changed, try again`. Any action: the registry''s 503 (`RegistryUnavailable`).'
           content:
             application/json:
               schema:
@@ -1144,7 +1551,7 @@ paths:
         the case's pack both read `auto`; an unset pack mode is `manual`.
       responses:
         '200':
-          description: The current mode, and whether this deployment can run autonomously.
+          description: The deployment's mode, and each pack's mode.
           content:
             application/json:
               schema:
@@ -1166,9 +1573,6 @@ paths:
                       changed before this field existed. Attribution only — any authenticated caller may
                       flip the mode.'
                     example: auto set by ap.manager@example.com at 2026-09-11T23:41:07+00:00
-                  autonomous-capable:
-                    type: boolean
-                    nullable: true
                   packs:
                     type: object
                     nullable: true
@@ -1191,7 +1595,7 @@ paths:
                           type: string
                           enum: [auto, manual]
                           description: '`auto` only when this pack and the deployment''s trigger mode both
-                            read `auto` and `autonomous-capable` is true.'
+                            read `auto`.'
     put:
       tags:
       - config
@@ -1475,108 +1879,8 @@ paths:
                     taken is a 409, because overwriting would replace the existing pack's
                     `source`, `fields` and `gateway_tools` with markers and the read set.
                 create:
-                  type: object
-                  description: >-
-                    Present to mint a new pack. A create already writes the document and the prompt. A key this object does not declare is refused rather than
-                    ignored, so a submitter who tried to set `gateway_tools` is told it is
-                    not theirs to set.
-                  required:
-                    [
-                      display_name,
-                      description,
-                      short_id,
-                      kind,
-                      definition,
-                      process_types,
-                    ]
-                  additionalProperties: false
-                  properties:
-                    display_name:
-                      type: string
-                      maxLength: 2000
-                      example: Field Service Parts
-                    description:
-                      type: string
-                      maxLength: 2000
-                      example: Parts shortages that block a scheduled service call.
-                    short_id:
-                      type: string
-                      pattern: "^[a-z][a-z0-9]{1,7}$"
-                      example: fsp
-                      description: >-
-                        The prefix of every case id this pack mints. No two packs may claim
-                        the same one — a collision is a 400 naming the pack that holds it.
-                    kind:
-                      type: string
-                      enum: [filter, absence, aging]
-                      description: >-
-                        What makes a record an exception. The three the poller can execute;
-                        `event`, `comparison` and `derived` are authored from a checkout.
-                    definition:
-                      type: string
-                      maxLength: 2000
-                      description: >-
-                        What makes a record an exception, in the analyst's own words. It
-                        becomes the composed prompt's own framing and the text of the
-                        `source.filter` marker the survey resolves.
-                      example: A confirmed service order whose parts are not in stock.
-                    process_types:
-                      type: array
-                      minItems: 1
-                      maxItems: 50
-                      items: { type: string, pattern: "^[a-z][a-z0-9_]*$" }
-                      description: >-
-                        The situations this pack handles. Each gets a
-                        `process_type_to_sop` entry, so upload an SOP per name with
-                        `POST /sops`. Required, because `process_type_to_sop` is privileged
-                        — a pack created without one could never be given one over HTTP.
-                      example: [parts_shortage]
-                    attributes:
-                      type: array
-                      maxItems: 100
-                      description: >-
-                        What each case carries, and how it renders. **Worth filling in
-                        now:** `fields` and `field_map` are privileged, so an attribute
-                        omitted here is a checkout change later. Each SAP path is written as
-                        a marker for the survey to resolve.
-                      items:
-                        type: object
-                        required: [name, label, type]
-                        additionalProperties: false
-                        properties:
-                          name:
-                            type: string
-                            pattern: "^[a-z][a-z0-9_]*$"
-                            description: >-
-                              May not shadow a `WorkItem` property — it is written into the
-                              case's open `attributes` map, so the platform's own column of
-                              that name is what a reader would lose.
-                          label: { type: string, maxLength: 2000 }
-                          type:
-                            type: string
-                            enum: [string, date, amount, decimal]
-                          currency_field:
-                            type: string
-                            description: >-
-                              Required for `amount` and read for nothing else. Must name
-                              another attribute this spec declares.
-                          panel:
-                            type: boolean
-                            description: >-
-                              false hides the field from the case detail panel while
-                              leaving it available to the agent.
-                    constants:
-                      type: object
-                      additionalProperties: { type: number }
-                      description: >-
-                        The pack's thresholds, checked against the same ranges every
-                        write path enforces.
-                      example: { MIN_STOCK_PCT: 20 }
-                    older_than_days:
-                      type: integer
-                      minimum: 1
-                      description: >-
-                        Required for `kind: aging` and refused for any other kind.
+                  # The spec's one statement, which `pack_compose.check_spec` enforces.
+                  $ref: "./types/pack-spec.schema.json"
       responses:
         "503":
           $ref: "#/components/responses/RegistryUnavailable"
@@ -1665,7 +1969,7 @@ paths:
       operationId: getPackStatus
       summary: Each visible pack's live version, routing and last refused write
       description: >-
-        What the console's Packs card shows, for every pack the caller may see (the
+        What the app's Packs card shows, for every pack the caller may see (the
         visibility `GET /registry` applies). Read from the records the pack composer keeps
         in the registry bucket, never written. `ops.py pack status` shows the same and
         more: the checkout's differences and SOP search, which
@@ -1686,7 +1990,7 @@ paths:
                     items:
                       type: object
                       required:
-                        [pack_id, version, origin, marked, routes, unroutable, last_refusal]
+                        [pack_id, version, origin, incomplete, routes, unroutable, last_refusal]
                       properties:
                         pack_id: { type: string, example: finance_ops }
                         version:
@@ -1709,7 +2013,7 @@ paths:
                                 Who the composer's invoker named: the author of an edit
                                 or a create, the IAM caller of an import.
                             change_ref: { type: string, nullable: true }
-                        marked:
+                        incomplete:
                           type: boolean
                           description: Its source is still a survey marker, so nothing routes to it.
                         routes:
@@ -1748,7 +2052,7 @@ paths:
         For whoever may see the pack. `pack` is the document as the registry stores it.
         `parts` names the pack part (`intake`, `procedures`, `controls`,
         `agent_configuration`, `evaluations`) of each top-level key the document carries,
-        from `pack_tiers.PARTS`, which `access.edit` is also derived from, so the console
+        from `pack_tiers.PARTS`, which `access.edit` is also derived from, so the app
         groups keys from the API. `constants` is Procedures; `constant_parts` names the
         constants another part holds (the two write limits, Controls).
       responses:
@@ -2047,7 +2351,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [key, content]
+                required: [key, content, size, last_modified, version_id, pack_version, uploaded_by, uploaded_at, process_type, kind, can_author]
                 properties:
                   key: { type: string }
                   content: { type: string }
@@ -2056,6 +2360,7 @@ paths:
                   version_id: { type: string, nullable: true }
                   pack_version: { type: integer, nullable: true }
                   uploaded_by: { type: string, nullable: true }
+                  uploaded_at: { type: string, nullable: true }
                   process_type: { type: string }
                   kind: { type: string, enum: [triage, exception, shared, alias] }
                   alias_of: { type: string }
@@ -2231,7 +2536,15 @@ paths:
                 properties:
                   pack_id: { type: string }
                   version: { type: integer, nullable: true }
-                  rules: { type: object, additionalProperties: { $ref: "#/components/schemas/EffectiveValue" } }
+                  rules:
+                    type: object
+                    additionalProperties:
+                      allOf:
+                        - $ref: "#/components/schemas/EffectiveValue"
+                        - type: object
+                          required: [guarded_by]
+                          properties:
+                            guarded_by: { type: array, items: { type: string } }
                   bounds:
                     type: object
                     additionalProperties: { type: array, items: { type: number }, minItems: 2, maxItems: 2 }
@@ -2276,8 +2589,11 @@ paths:
                       allOf:
                         - $ref: "#/components/schemas/EffectiveValue"
                         - type: object
+                          required: [value, ceiling, guarded_by]
                           properties:
+                            value: { type: number }
                             ceiling: { type: number }
+                            guarded_by: { type: array, items: { type: string } }
                   bounds:
                     type: object
                     additionalProperties: { type: array, items: { type: number }, minItems: 2, maxItems: 2 }
@@ -2286,6 +2602,7 @@ paths:
                   verifier: { type: object, nullable: true }
                   write_amount_field: { type: string, nullable: true }
                   write_limit_waiver: { nullable: true }
+                  limit_currency: { type: string, description: "The currency every limit is in: the pack's `limit_currency`, `USD` when it declares none." }
                   may_lower: { type: boolean, description: "`access.lower_limits`." }
         "403":
           description: "`Not entitled to this pack`."
@@ -2372,7 +2689,11 @@ paths:
                       allOf:
                         - $ref: "#/components/schemas/EffectiveValue"
                         - type: object
+                          required: [cited_by, deployment_value]
                           properties:
+                            value: { type: string, nullable: true }
+                            source: { type: string, nullable: true, enum: [pack, deployment] }
+                            cited_by: { type: array, nullable: true, items: { type: string } }
                             deployment_value: { type: string, nullable: true, description: "The deployment's address, which clearing the pack's own value falls back to." }
                   may_edit: { type: boolean, description: "`PUT` takes this caller: the author floor and the pack's authors." }
         "403":
@@ -2669,9 +2990,16 @@ paths:
                 allOf:
                   - $ref: "#/components/schemas/PackVersion"
                   - type: object
+                    required: [pack_id, previous, retired, pack, base_prompt, sops, evals]
                     properties:
                       pack_id: { type: string }
-                      previous: { type: object, nullable: true }
+                      previous:
+                        type: object
+                        nullable: true
+                        required: [version, sha256]
+                        properties:
+                          version: { type: integer }
+                          sha256: { type: string }
                       retired: { type: boolean }
                       pack: { type: object }
                       base_prompt: { type: string }
@@ -2720,10 +3048,18 @@ paths:
                   version: { type: integer, nullable: true }
                   example_cases:
                     type: array
-                    items: { $ref: "#/components/schemas/ExampleCase" }
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/ExampleCase"
+                        - type: object
+                          required: [test_id, group]
+                          properties:
+                            test_id: { type: string }
+                            group: { type: string, enum: [behaviour, boundaries, security] }
                   last_run:
                     type: object
                     nullable: true
+                    required: [run_id, recorded_at, recorded_by, total, passed, failed, results]
                     properties:
                       run_id: { type: string, example: 2026-11-13T10:02:11Z }
                       recorded_at: { type: string }
@@ -3044,355 +3380,6 @@ paths:
         "503":
           $ref: "#/components/responses/RegistryUnavailable"
 
-  /tickets:
-    get:
-      tags:
-      - tickets
-      operationId: listTickets
-      summary: List approval tickets
-      description: 'Without `limit` or `next_token`, a bare array of every matching ticket, newest `updated_at`
-        first. With either, one page as `{items, next_token}`: follow `next_token` until it is null. A
-        page holds up to `limit` tickets and may hold fewer (or none) with more to come, since `assigned_to`
-        and the entitlement floor filter after the read; it is ordered within itself only. A `status`
-        filter is served from the status index rather than a table scan. The whole `/tickets` group is the
-        SAMPLE ticketing API (`api.sample_ticketing`).'
-      parameters:
-      - name: status
-        in: query
-        required: false
-        schema:
-          type: string
-      - name: assigned_to
-        in: query
-        required: false
-        schema:
-          type: string
-      - name: limit
-        in: query
-        required: false
-        description: Page size; asks for the paged response. Default 100.
-        schema:
-          type: integer
-          minimum: 1
-          maximum: 500
-          default: 100
-      - name: next_token
-        in: query
-        required: false
-        description: Opaque cursor from the previous page; asks for the paged response. Only valid with
-          the same `status` it was issued under.
-        schema:
-          type: string
-      responses:
-        '503':
-          $ref: '#/components/responses/RegistryUnavailable'
-        '200':
-          description: Every matching ticket, or one page of them.
-          content:
-            application/json:
-              schema:
-                oneOf:
-                - type: array
-                  items:
-                    $ref: '#/components/schemas/Ticket'
-                - type: object
-                  required:
-                  - items
-                  - next_token
-                  properties:
-                    items:
-                      type: array
-                      items:
-                        $ref: '#/components/schemas/Ticket'
-                    next_token:
-                      type: string
-                      nullable: true
-        '400':
-          description: '`limit must be an integer 1-500` or `Invalid next_token`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: '`Not entitled to decide on this case` — the caller is entitled to no pack, so
-            every ticket would be filtered out. Refused rather than returned as an empty list, for the
-            reason GET /cases gives.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '405':
-          description: '`Method not allowed`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '500':
-          description: '`Internal server error` — stable text, details in logs only.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    post:
-      tags:
-      - tickets
-      operationId: createTicket
-      summary: Open a ticket
-      description: An unrecognised `priority` silently becomes `medium`, and a `status` in the body is
-        ignored — a new ticket is always open. Read the returned ticket rather than assuming the request
-        was taken literally.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                case_id:
-                  type: string
-                title:
-                  type: string
-                description:
-                  type: string
-                priority:
-                  type: string
-                  enum:
-                  - low
-                  - medium
-                  - high
-                  - urgent
-                assigned_to:
-                  type: string
-              additionalProperties: true
-      responses:
-        '201':
-          description: The ticket as stored, including its generated `TKT-…` id.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Ticket'
-        '500':
-          description: '`Internal server error` — stable text, details in logs only.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-  /tickets/{id}:
-    parameters:
-    - name: id
-      in: path
-      required: true
-      schema:
-        type: string
-        pattern: ^TKT-[0-9A-F]{8}$
-    get:
-      tags:
-      - tickets
-      operationId: getTicket
-      summary: Get one ticket
-      responses:
-        '503':
-          $ref: '#/components/responses/RegistryUnavailable'
-        '200':
-          description: The ticket.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Ticket'
-        '403':
-          description: '`Not entitled to decide on this case` — the linked case belongs to a pack this
-            caller may not see. The pack is read from the cases table, never from the ticket.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: '`Ticket not found`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    put:
-      tags:
-      - tickets
-      operationId: updateTicket
-      summary: Update a ticket
-      description: A body carrying only `comment` currently fails with a 500 rather than updating the
-        comment — the handler builds an empty attribute-name map and boto3 rejects it. Send `comment`
-        alongside a field that is updated, or through `POST /tickets/{id}/action`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                status:
-                  type: string
-                priority:
-                  type: string
-                  enum:
-                  - low
-                  - medium
-                  - high
-                  - urgent
-                assigned_to:
-                  type: string
-                comment:
-                  type: string
-      responses:
-        '503':
-          $ref: '#/components/responses/RegistryUnavailable'
-        '200':
-          description: The updated ticket.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Ticket'
-        '400':
-          description: '`Invalid status: X` or `Invalid priority: X`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: '`Authenticated reviewer is required` — the token carried no identity to record
-            as the reviewer.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: '`Not entitled to decide on this case` — this status write reaches the same ProposedWrite
-            decision as the action route, so it carries the same gate: every decision needs the pack''s
-            `approve_groups`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: '`Ticket not found`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '500':
-          description: '`Internal server error` — stable text, details in logs only.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-  /tickets/{id}/action:
-    parameters:
-    - name: id
-      in: path
-      required: true
-      schema:
-        type: string
-        pattern: ^TKT-[0-9A-F]{8}$
-    post:
-      tags:
-      - tickets
-      operationId: actOnTicket
-      summary: Approve, deny or reply to a ticket, and resume the agent
-      description: 'The only route in this group that answers a wrapped envelope, because the action does
-        two things: it settles the ticket and it re-queues the case. `enqueued` says whether the second
-        happened. Only mounted when the agent resume queue exists.'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              description: '`action`, or `option` in its place.'
-              properties:
-                action:
-                  type: string
-                  enum:
-                  - approved
-                  - denied
-                  - replied
-                  description: On a case that offers `decision_options`, only `replied` is taken.
-                option:
-                  type: string
-                  pattern: ^[a-z][a-z0-9_]{0,39}$
-                  description: 'The id of one of the linked case''s `decision_options`. The ticket takes
-                    `approved` for an option with a write and `denied` for one without, and records
-                    `option`; the case records the option as POST /cases/{case_id}/reply does.'
-                response_text:
-                  type: string
-                  description: Required for `replied`. Truncated to 5000 characters rather than rejected.
-                resolution:
-                  type: string
-                  description: 'The person''s words for the ticket''s resolution, beside `action` or `option`.
-                    Default `<Action> by reviewer`, or `Chose <option label>`. Truncated to 5000 characters.'
-                comment:
-                  type: string
-                  description: The comment added to the ticket. Default the resolution. Truncated to 5000 characters.
-      responses:
-        '200':
-          description: Settled, and the case re-queued if there was one to queue.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  ticket:
-                    $ref: '#/components/schemas/Ticket'
-                  enqueued:
-                    type: boolean
-                  case_id:
-                    type: string
-        '400':
-          description: 'An unrecognised `action`, or `replied` with no `response_text`. With `field:
-            option`: an `option` that is not an option id or comes with `action`, or an approve or deny
-            on a case that offers options.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: '`Authenticated reviewer is required`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: '`Not entitled to decide on this case` — every decision needs the pack''s `approve_groups`.
-            The pack is read from the cases table, never from the
-            ticket, which was written by an agent tool call and so cannot name its own authorization scope.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: '`Ticket not found`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: 'The ticket is not in a state this action can be applied to — already settled, or
-            has no case to resume. Also the case''s option refusals, and `You already approved this
-            change. A different approver must approve it too.` with `awaiting_second_approver: true` for
-            a repeat approval by the same person, which records nothing on the case or the ticket. While an emergency stop stands, `An emergency stop stands: … Nothing starts until an admin clears it.` with `emergency_stop`, before anything is recorded.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '500':
-          description: '`Internal server error` — stable text, details in logs only.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: '`Service temporarily unavailable` when the registry cannot be validated, or `Agent
-            resume queue is unavailable`; the ticket is not settled in either case.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
   /erp-events:
     post:
       tags:
@@ -3504,6 +3491,22 @@ components:
         type: string
       description: Pattern-checked by the handler. `POST /cases/enqueue` documents the shape the gateway
         enforces.
+    ProposalId:
+      name: proposal_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: A queue item's id, a UUID; anything else is a 400.
+    WriteProposalId:
+      name: proposal_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^proposal-[0-9a-f-]{36}$
+      description: A proposal's id, `proposal-<uuid>`; anything else is a 400.
     TestDataPackId:
       name: pack_id
       in: path
@@ -3522,7 +3525,7 @@ components:
       required: [description, process_type, expected]
       properties:
         test_id: { type: string }
-        group: { type: string, enum: [behaviour, boundaries, security], description: Served, never stored. }
+        group: { type: string, enum: [behaviour, boundaries, security], description: 'Served, never stored.' }
         description: { type: string, maxLength: 2000 }
         process_type: { type: string }
         tags: { type: array, maxItems: 10, items: { type: string, maxLength: 200 } }
@@ -3649,7 +3652,7 @@ components:
           description: Documents scanned. Null until Amazon Bedrock reports statistics.
     DeploymentStop:
       type: object
-      required: [stopped_at, stopped_by, reason, stands]
+      required: [stopped_at, stopped_by, reason, stands, queue_held, trigger_mode_set, runs_total, runs, complete]
       properties:
         stands: { type: boolean, description: "From the stop's own parameter, which every gate reads: true until cleared." }
         queue_held: { type: boolean, description: The agent queue's consumer was paused. }
@@ -3674,12 +3677,13 @@ components:
               session_stopped: { type: boolean }
               released: { type: boolean, description: "`live_run` was still this run's and is released." }
               parked: { type: boolean, description: The case read `processing` and now reads `manual_review_required`. }
-        complete: { type: boolean, description: Every session stop was asked within the time budget. }
+        grants_listed: { type: boolean, description: "The run grants could be listed. False means runs may still hold grants, `runs` is empty and `complete` is false." }
+        complete: { type: boolean, description: The run grants were listed and every session stop was asked within the time budget. }
     EmergencyStopRefusal:
       type: object
       required: [error, emergency_stop]
       properties:
-        error: { type: string, description: "`An emergency stop stands: <reason> (<by>, <at>). Nothing starts until an admin clears it.`" }
+        error: { type: string, description: "`An emergency stop stands: <reason> (<by>, <at>). Nothing starts until someone clears it.`" }
         emergency_stop:
           type: object
           required: [stands]
@@ -3688,6 +3692,252 @@ components:
             stopped_at: { type: string, format: date-time }
             stopped_by: { type: string }
             reason: { type: string }
+    RaterRoles:
+      type: object
+      description: The rater's roles in the case's pack when they rated, from their token. A
+        rating counts toward the case's score only with one of them.
+      properties:
+        author:
+          type: boolean
+        approver:
+          type: boolean
+        case_worker:
+          type: boolean
+    RatingEvent:
+      type: object
+      required:
+      - rating_id
+      - case_id
+      - pack_id
+      - value
+      - source
+      - roles
+      - created_at
+      - valid
+      properties:
+        rating_id:
+          type: string
+          description: '`<created_at>#<uuid>`, so a case''s events sort by time.'
+        case_id:
+          type: string
+        pack_id:
+          type: string
+        value:
+          type: string
+          enum:
+          - positive
+          - negative
+        rationale:
+          type: string
+          description: The rater's comment, at most 5000 characters.
+        source:
+          type: object
+          required:
+          - type
+          - id
+          - name
+          properties:
+            type:
+              type: string
+              enum:
+              - HUMAN
+            id:
+              type: string
+              description: The rater's `sub`.
+            name:
+              type: string
+        roles:
+          $ref: '#/components/schemas/RaterRoles'
+        created_at:
+          type: string
+          format: date-time
+        overrides:
+          type: string
+          description: The `rating_id` this event overrode.
+        migrated:
+          type: boolean
+          description: Written by `ratings-migrate` from a rating saved before rating history.
+        proposal_id:
+          type: string
+          description: The lesson this rating proposed (`/lessons`), when it proposed one.
+        valid:
+          type: boolean
+          description: False once a newer rating from the same rater overrode this one.
+        invalidated_at:
+          type: string
+          format: date-time
+    LessonStatus:
+      type: string
+      enum:
+      - proposed
+      - approved
+      - retired
+    LessonReason:
+      type: object
+      required:
+      - reason
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why, for the record (`retired_note`). Required for `reject` and
+            `retire`, where blank is refused; `approve` takes no body.
+    LessonReviewed:
+      type: object
+      required:
+      - lesson
+      properties:
+        lesson:
+          $ref: '#/components/schemas/LessonProposal'
+        written:
+          type: boolean
+          description: '`approve` only: whether the Memory record exists, so runs read the
+            lesson.'
+    LessonOutcome:
+      type: object
+      description: 'On `PUT /cases/{case_id}/rating`, present only when the rating could teach:
+        a negative rating, with a comment, from a rater with `roles.author`, and lessons on.
+        `proposed`: queued for a second author. `refused`: the prompt-attack screen refused
+        the comment; it is stored `retired` by `guardrail` and no one can approve it.
+        `not_proposed`: nothing was queued, because the screen could not be reached (it fails
+        closed) or the case''s process type or supplier cannot be stored as lesson metadata.
+        The rating saves in every case.'
+      required:
+      - status
+      properties:
+        status:
+          type: string
+          enum:
+          - proposed
+          - refused
+          - not_proposed
+        proposal_id:
+          type: string
+          description: Absent for `not_proposed`.
+        reason:
+          type: string
+          description: For `refused` and `not_proposed`, a sentence to show the rater.
+    LessonScreen:
+      type: object
+      description: The prompt-attack screen's verdict on a lesson's `text`.
+      required:
+      - action
+      properties:
+        action:
+          type: string
+          enum:
+          - NONE
+          - GUARDRAIL_INTERVENED
+        filters:
+          type: array
+          items:
+            type: string
+    LessonProposal:
+      type: object
+      description: A queue item, as the lesson routes return it. `excluded_approvers` (the
+        source run's participants) is never returned. The fields after `status` appear
+        as the item moves through its states.
+      required:
+      - proposal_id
+      - pack_id
+      - process_type
+      - scope_vendor
+      - text
+      - screen
+      - proposed_by
+      - proposed_by_name
+      - status
+      - created_at
+      - expires_at
+      properties:
+        proposal_id:
+          type: string
+          format: uuid
+        pack_id:
+          type: string
+          description: Decides who may review it, and the Memory namespace (`/lessons/<pack_id>/`).
+        process_type:
+          type: string
+        scope_vendor:
+          type: string
+          description: The source case's `supplier_number`, or `all` for every supplier.
+        text:
+          type: string
+          maxLength: 5000
+          description: The lesson as runs read it. Blank after `ops.py lessons remove`.
+        screen:
+          $ref: '#/components/schemas/LessonScreen'
+        proposed_by:
+          type: string
+          description: The proposer's `sub`; `ops:<IAM ARN>` for `knowledge-load`;
+            `migrated:<display name>` for `lessons-migrate`.
+        proposed_by_name:
+          type: string
+          description: The proposer's display claim (email first), to show.
+        source_rating_id:
+          type: string
+          description: The rating event it came from. Absent for a loaded or migrated lesson.
+        source_case:
+          type: string
+          description: The case it came from. Absent for a loaded lesson.
+        status:
+          $ref: '#/components/schemas/LessonStatus'
+        created_at:
+          type: integer
+          description: Epoch seconds.
+        expires_at:
+          type: integer
+          description: Epoch seconds. A proposal expires 30 days after it is made, an approved
+            lesson 90 days after approval. Runs never read a lesson past it.
+        expired:
+          type: boolean
+          description: '`expires_at` has passed. An expired item keeps its status until
+            `ops.py lessons reconcile` retires it (`expired`).'
+        mine:
+          type: boolean
+          description: The caller proposed it. The app shows "Needs another author".
+        may_approve:
+          type: boolean
+          description: 'Whether the item itself lets the caller approve it: proposed, not
+            expired, not proposed by the caller, and the caller not excluded. The approval
+            still checks the case''s current participants.'
+        approved_by:
+          type: string
+          description: The approver's `sub`.
+        approved_by_name:
+          type: string
+        approved_at:
+          type: integer
+          description: Epoch seconds.
+        memory_record_id:
+          type: string
+          description: The Memory record. Absent on an approved item until it is written;
+            runs do not read the lesson until then.
+        retired_by:
+          type: string
+          description: A `sub`, `guardrail` (the screen refused it), or `ops:<IAM ARN>`.
+        retired_by_name:
+          type: string
+        retired_at:
+          type: integer
+          description: Epoch seconds.
+        retired_reason:
+          type: string
+          enum:
+          - rejected
+          - expired
+          - source_withdrawn
+          - retired
+          - removed_by_operator
+        retired_note:
+          type: string
+          description: The reason an author or operator gave.
+        source_withdrawn:
+          type: boolean
+          description: The source rating was overridden after approval. Runs keep reading
+            the lesson until an author retires it.
     Error:
       type: object
       required:
@@ -3699,6 +3949,7 @@ components:
             documented per route; do not parse the rest.
     PackVersion:
       type: object
+      required: [version, sha256, made_by, made_at, made_in, via, change_note, door, parts, changes, origin]
       properties:
         version: { type: integer }
         sha256: { type: string }
@@ -3710,7 +3961,7 @@ components:
         door:
           type: object
           nullable: true
-          description: The people Gateway, when the edit came from a remote MCP client; null for the console or an import.
+          description: The people Gateway, when the edit came from a remote MCP client; null for the app or an import.
           properties:
             via: { type: string, enum: [people-gateway] }
             client: { type: string, description: "The remote client: quick or copilot-studio." }
@@ -3719,16 +3970,29 @@ components:
         parts:
           type: array
           items: { type: string, enum: [intake, procedures, controls, agent_configuration, evaluations] }
-        changes: { type: object }
+        changes:
+          type: object
+          description: What changed against the version before, by top-level key and by file. Empty on a bundle that records none.
+          properties:
+            keys: { $ref: "#/components/schemas/ChangeSet" }
+            files: { $ref: "#/components/schemas/ChangeSet" }
         origin:
           type: object
           nullable: true
+          required: [via, by, at, change_ref, door]
           properties:
             via: { type: string }
             by: { type: string, nullable: true }
             at: { type: string, nullable: true }
             change_ref: { type: string, nullable: true }
-            door: { type: object, nullable: true, description: As the version's door, from the audit record. }
+            door: { type: object, nullable: true, description: "As the version's door, from the audit record." }
+    ChangeSet:
+      type: object
+      required: [added, removed, changed]
+      properties:
+        added: { type: array, items: { type: string } }
+        removed: { type: array, items: { type: string } }
+        changed: { type: array, items: { type: string } }
     ClosedSummary:
       type: object
       required:
@@ -3892,36 +4156,6 @@ components:
           additionalProperties: true
           description: The run currently holding this case, if any. A client rendering it should treat
             a claim older than about a minute as stale — a run whose Lambda died leaves the claim behind.
-    Ticket:
-      type: object
-      additionalProperties: true
-      properties:
-        ticket_id:
-          type: string
-          pattern: ^TKT-[0-9A-F]{8}$
-        case_id:
-          type: string
-        title:
-          type: string
-        description:
-          type: string
-        status:
-          type: string
-        priority:
-          type: string
-          enum:
-          - low
-          - medium
-          - high
-          - urgent
-        assigned_to:
-          type: string
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
     ConfigValues:
       type: object
       description: Two allowlisted groups. `contacts` maps a role to an email address; `constants` maps
@@ -3998,6 +4232,7 @@ components:
       - id
       - display_name
       - label
+      - short_id
       - process_types
       - source
       - fields
@@ -4106,7 +4341,7 @@ components:
             system_role:
               type: string
               enum: [sandbox, development, quality, production]
-        marked:
+        incomplete:
           type: boolean
           description: Its `source` still carries a survey marker, so nothing polls it and no case
             routes to it. The registry decides this once; a reader never scans for the marker.
@@ -4121,11 +4356,15 @@ components:
                 `absence`, `aging`, or `event` for a pushed one.'
             service:
               type: string
-              description: The SAP OData service
-              if any.: null
+              description: The SAP OData service, if any.
             entity:
               type: string
               description: The entity set within it.
+            key:
+              type: array
+              items: { type: string }
+              description: The natural key's field names, in the order the source declares them. A case carries
+                them as a map, which keeps no order, so this says which value comes first.
         fields:
           type: array
           description: This pack's own case attributes, in declaration order — which is the column order

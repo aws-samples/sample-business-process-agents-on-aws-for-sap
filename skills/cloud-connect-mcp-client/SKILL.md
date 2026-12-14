@@ -24,7 +24,7 @@ Paths are relative to the repository root. "You" in this skill is the coding age
 - `author`: a procedure's text, the base prompt, display name and description, rule values, and
   a new pack.
 
-Every write is a pack version recorded against the person. The console's Versions tab shows the
+Every write is a pack version recorded against the person. The Business Operations app's Versions tab shows the
 channel each version came through. A person gets no access to limits, the trigger mode, the
 emergency stop, structure, runs, decisions or SAP calls. Say this before you start, so nobody
 expects more.
@@ -138,7 +138,7 @@ themselves, so only the connector's creator handles the secret.
   4. `check_sop` with its text;
   5. in development, `put_sop`, with the `version` that the read returned as `based_on`.
 
-  The console's Versions tab shows the new version from the people Gateway, with the person's
+  The app's Versions tab shows the new version from the people Gateway, with the person's
   name. The people interceptor's log (`/aws/lambda/<project>-<env>-people-interceptor`) shows
   each request's verdict. The target's log shows each call.
 - Revocation: when you remove someone from `business-operations-remote-authors`, the change

@@ -15,12 +15,12 @@ for _path in (_REPO, _REPO / "layers" / "sap" / "lib"):
 
 import importlib.util
 
-# The console's hosting is the platform's sap_kit.console, first in platform v0.2.1. On
-# an older platform the interface version still matches, so say what is missing here
-# instead of failing on an import deep in the synth.
-if importlib.util.find_spec("sap_kit.console") is None:
+# The agent's runtime is built by the platform's sap_kit.agent_stack, first in platform
+# v0.3.0. On an older platform the interface version still matches, so say what is
+# missing here instead of failing on an import deep in the synth.
+if importlib.util.find_spec("sap_kit.agent_stack") is None:
     raise SystemExit(
-        "business-operations needs platform v0.2.1 or later (sap_kit/console.py is "
+        "business-operations needs platform v0.3.0 or later (sap_kit/agent_stack.py is "
         "missing): update the platform, or install a business-operations release "
         "that matches it"
     )

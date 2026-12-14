@@ -4,6 +4,23 @@
 import type { WorkItem, CaseStatus } from "@/types/cases"
 import { getConfig } from "@/lib/config"
 import { apiFetch, readApiError } from "@/lib/apiFetch"
+import type {
+  CaseQueryPage,
+  CaseRatings,
+  CaseReplied,
+  CaseReplyBody,
+  CaseSummary,
+  RatingEvent,
+  RatingSaved,
+  ViewCounts,
+} from "@/types/generated-api"
+
+export type { RatingEvent }
+export type CaseSummaryTotals = CaseSummary["totals"]
+/** `GET /cases/counts`: per pack, per status, how many cases the caller may see. */
+export type CaseCounts = ViewCounts["counts"]
+/** What the operator is recording alongside their words. */
+export type CaseDecision = NonNullable<CaseReplyBody["decision"]>
 
 /** The views `GET /cases?view=` takes (`case_status.VIEWS`). */
 export type ApiView = "needs_you" | "team" | "new" | "running" | "failed" | "done" | "all"
@@ -20,15 +37,6 @@ export interface CaseQuery {
   order?: "asc" | "desc"
   /** 1 to 200; 50 when omitted. */
   limit?: number
-}
-
-/** One page of `GET /cases`. A page can be short, or empty, and still carry a token. */
-export interface CaseQueryPage {
-  items: WorkItem[]
-  next_token: string | null
-  view?: ApiView
-  sort?: string
-  order?: string
 }
 
 /** The query's parameters, in the order the route documents them. */
@@ -86,22 +94,6 @@ export async function queryCasePages(
   return { items, more: !!next }
 }
 
-/** Cases closed in a window, by outcome, with value per currency and agent spend (2.24). */
-export interface CaseSummaryTotals {
-  closed: number
-  by_outcome: Record<string, { cases: number; value: Record<string, number> }>
-  value: Record<string, number>
-  agent_cost_usd: number
-}
-
-export interface CaseSummary {
-  since: string
-  until: string
-  packs: string[]
-  totals: CaseSummaryTotals
-  days: ({ date: string } & CaseSummaryTotals)[]
-}
-
 /** `GET /cases/summary`: what closed since `since` (at most 30 days ago), for the caller's packs. */
 export async function fetchCaseSummary(
   since: Date,
@@ -117,17 +109,6 @@ export async function fetchCaseSummary(
     "Failed to fetch the summary",
     readApiError
   )
-}
-
-/** `GET /cases/counts`: per pack, per status, how many cases the caller may see. */
-export type CaseCounts = Record<string, Partial<Record<string, number>>>
-
-/** `GET /cases/counts` with the query's search and facets: every view's count, and per pack. */
-export interface ViewCounts {
-  views: Partial<Record<ApiView, number>>
-  counts: CaseCounts
-  /** With `by=exception_type`: per view, per exception type, under `q` and the packs only. */
-  exception_types?: Partial<Record<ApiView, Record<string, number>>>
 }
 
 export async function fetchViewCounts(
@@ -209,8 +190,12 @@ export function withCaseRecord(
 
 export async function fetchCase(caseId: string, token: string): Promise<WorkItem> {
   const { apiUrl } = await getConfig()
-  // case_id is the table key and is URL-safe by construction, so no encoding here.
-  return apiFetch(`${apiUrl}/cases/${caseId}`, { token }, "Failed to fetch case")
+  // Encoded: the id can come from the address bar, where "../x" would reach another route.
+  return apiFetch(
+    `${apiUrl}/cases/${encodeURIComponent(caseId)}`,
+    { token },
+    "Failed to fetch case"
+  )
 }
 
 export async function enqueueCases(caseIds: string[], token: string): Promise<void> {
@@ -222,7 +207,18 @@ export async function enqueueCases(caseIds: string[], token: string): Promise<vo
         `${apiUrl}/cases/enqueue`,
         { token, method: "POST", body: { case_id: caseId } },
         `Failed to enqueue ${caseId}`,
-        res => res.text()
+        // The API's `{ error }` in its words (a 409 says why the case may not start), else
+        // the body as it came.
+        async res => {
+          const text = await res.text()
+          try {
+            const error = JSON.parse(text)?.error
+            if (typeof error === "string" && error) return error
+          } catch {
+            // Not JSON: the text is the reason.
+          }
+          return text || undefined
+        }
       )
     )
   )
@@ -233,24 +229,35 @@ export async function submitCaseRating(
   rating: "positive" | "negative",
   comment: string | undefined,
   token: string
-): Promise<void> {
+): Promise<Pick<RatingSaved, "lesson">> {
   const { apiUrl } = await getConfig()
-  await apiFetch(
-    `${apiUrl}/cases/${caseId}/rating`,
+  // `lesson` says what happened to an author's thumbs-down comment, when it could teach.
+  return apiFetch(
+    `${apiUrl}/cases/${encodeURIComponent(caseId)}/rating`,
     { token, method: "PUT", body: { rating, comment } },
-    "Failed to submit rating"
+    "Failed to submit rating",
+    // A participant's 409 says why they may not rate.
+    readApiError
   )
 }
 
-/** What the operator is recording alongside their words. */
-export type CaseDecision = "approved" | "denied" | "replied"
+/** Every rating of a case, overridden ones included, newest first. */
+export async function fetchCaseRatings(caseId: string, token: string): Promise<RatingEvent[]> {
+  const { apiUrl } = await getConfig()
+  const body = await apiFetch<CaseRatings>(
+    `${apiUrl}/cases/${encodeURIComponent(caseId)}/ratings`,
+    { token },
+    "Failed to load the rating history",
+    readApiError
+  )
+  return body.items
+}
 
 /**
  * Send a reply on a case, resuming the agent.
  *
- * The path for a case no ticket backs. Ticket-backed cases go through
- * `submitTicketAction`, which records a resolution as well as resuming — this one only
- * resumes, because with no ticket there is no resolution record to write.
+ * The one path for a person's answer or choice on a case. A write's approval is the
+ * run's proposal, decided on its own route.
  *
  * The sender is never sent: the backend takes it from the caller's token, so a body
  * field here could only ever be ignored or believed, and neither is worth the ambiguity.
@@ -268,11 +275,10 @@ export async function replyToCase(
   token: string,
   /** The chosen option's id, on a case with decision options (2.23); `decision` is then unused. */
   optionId?: string
-): Promise<{ enqueued: boolean; case_id: string; awaiting_second_approver?: boolean }> {
+): Promise<CaseReplied> {
   const { apiUrl } = await getConfig()
-  // case_id is the table key and is URL-safe by construction, so no encoding here.
   return apiFetch(
-    `${apiUrl}/cases/${caseId}/reply`,
+    `${apiUrl}/cases/${encodeURIComponent(caseId)}/reply`,
     {
       token,
       method: "POST",

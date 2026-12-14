@@ -131,4 +131,15 @@ describe("toolTick readOnly", () => {
     expect(toolTick("odata_update", "{}", "error").readOnly).toBe(false)
     expect(toolTick("some_new_tool", "{}", "error").readOnly).toBe(false)
   })
+
+  it("reads a company document search as a read of its query", () => {
+    const args = '{"retrievalQuery":{"text":"payment terms 17300001"}}'
+    expect(toolTick("kb-policies___Retrieve", args, "complete")).toEqual({
+      verb: "searched company documents for",
+      subject: "payment terms 17300001",
+      writes: false,
+      readOnly: true,
+    })
+    expect(toolTick("Retrieve", args, "error").verb).toBe("searching company documents for")
+  })
 })

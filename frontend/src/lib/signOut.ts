@@ -14,7 +14,7 @@ import { clearAllTranscripts } from "@/hooks/transcript"
  *
  * Three stores hold case data, and all three outlive the shell's unmount:
  *   - the transcript store — SAP tool results, so PO numbers, amounts, vendors
- *   - the React Query cache — whole case records, tickets, agent traces, metrics
+ *   - the React Query cache — whole case records, agent traces, metrics
  *   - localStorage — the focused case id and the queue filters around it
  *
  * The first two are memory, which a successful sign-out redirect would discard anyway

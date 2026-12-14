@@ -3,9 +3,10 @@
 
 /**
  * The chat model belongs to the run protocol, not to these components: the reducer that
- * builds a `Message` and the trace replay that seeds one both live in `@business-operations/run-client`,
- * which has no React in it and is what a non-browser client uses. Re-exported from here
+ * builds a `Message` is the app kit's (`@sap-kit/app/run/`), which has no React in
+ * it and is what a non-browser client uses. Re-exported from here
  * so the components that render a message keep importing it from beside themselves.
+ * Replay of a case's stored trace is the app's own, in `@/lib/run/traces`.
  */
 export type {
   Message,
@@ -13,14 +14,4 @@ export type {
   MessageSegment,
   ToolCall,
   ToolCallStatus,
-} from "@business-operations/run-client"
-
-import type { ToolCallStatus } from "@business-operations/run-client"
-
-/** How a tool card is rendered — a view concern, so it stays here. */
-export interface ToolRenderProps {
-  name: string
-  args: string
-  status: ToolCallStatus
-  result?: string
-}
+} from "@sap-kit/app/run/types.ts"

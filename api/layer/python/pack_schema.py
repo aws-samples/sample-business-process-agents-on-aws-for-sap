@@ -7,7 +7,8 @@ Synth runs it over the checkout (`business_operations/validate_packs.py`), and t
 composer over every document it is about to write: a create, a patched pack and every
 bundle imported by an operator or by the deploy. `pack.schema.json` here is a symlink to the packs' own, so
 the two cannot differ. A stdlib subset of JSON Schema, refusing any keyword it does
-not implement.
+not implement. `pack_compose` checks a create's spec (`types/pack-spec.schema.json`)
+with it too.
 """
 
 from __future__ import annotations
@@ -32,15 +33,27 @@ _ASSERTIONS = frozenset(
         "minimum",
         "maximum",
         "minItems",
+        "maxItems",
+        "uniqueItems",
         "required",
         "properties",
         "additionalProperties",
         "propertyNames",
         "items",
+        "$ref",
     }
 )
 _ANNOTATIONS = frozenset(
-    {"$schema", "$id", "$comment", "title", "description", "default", "examples"}
+    {
+        "$schema",
+        "$id",
+        "$comment",
+        "title",
+        "description",
+        "default",
+        "examples",
+        "definitions",
+    }
 )
 _TYPES: dict[str, Any] = {
     "object": dict,
@@ -59,14 +72,18 @@ def _type_matches(value: Any, name: str) -> bool:
     return isinstance(value, _TYPES[name])
 
 
-def schema_errors(instance: Any, schema: dict, where: str = "") -> list[str]:
+def schema_errors(
+    instance: Any, schema: dict, where: str = "", root: dict | None = None
+) -> list[str]:
     """One message per violation. An unknown keyword raises: an ignored keyword is a
-    check that looks enforced and is not."""
+    check that looks enforced and is not. A `$ref` names one of `root`'s `definitions`."""
     unknown = set(schema) - _ASSERTIONS - _ANNOTATIONS
     if unknown:
-        raise ValueError(
-            f"pack.schema.json uses {sorted(unknown)} at {where or '<root>'}"
-        )
+        raise ValueError(f"the schema uses {sorted(unknown)} at {where or '<root>'}")
+    root = schema if root is None else root
+    if "$ref" in schema:
+        name = schema["$ref"].removeprefix("#/definitions/")
+        return schema_errors(instance, root["definitions"][name], where, root)
     at = where or "pack"
     declared = schema.get("type")
     if declared is not None:
@@ -91,8 +108,14 @@ def schema_errors(instance: Any, schema: dict, where: str = "") -> list[str]:
     if isinstance(instance, list):
         if "minItems" in schema and len(instance) < schema["minItems"]:
             errors.append(f"{at}: needs at least {schema['minItems']} item(s)")
+        if "maxItems" in schema and len(instance) > schema["maxItems"]:
+            errors.append(f"{at}: more than {schema['maxItems']} item(s)")
+        if schema.get("uniqueItems") and len(
+            {json.dumps(item, sort_keys=True) for item in instance}
+        ) < len(instance):
+            errors.append(f"{at}: names the same item twice")
         for i, item in enumerate(instance if "items" in schema else []):
-            errors += schema_errors(item, schema["items"], f"{at}[{i}]")
+            errors += schema_errors(item, schema["items"], f"{at}[{i}]", root)
     if isinstance(instance, dict):
         properties = schema.get("properties", {})
         for name in schema.get("required", []):
@@ -103,13 +126,13 @@ def schema_errors(instance: Any, schema: dict, where: str = "") -> list[str]:
         for key, value in instance.items():
             child = f"{where}.{key}" if where else key
             if naming is not None:
-                errors += schema_errors(key, naming, child)
+                errors += schema_errors(key, naming, child, root)
             if key in properties:
-                errors += schema_errors(value, properties[key], child)
+                errors += schema_errors(value, properties[key], child, root)
             elif extra is False:
-                errors.append(f"{child}: not a key pack.schema.json declares")
+                errors.append(f"{child}: not a key the schema declares")
             elif isinstance(extra, dict):
-                errors += schema_errors(value, extra, child)
+                errors += schema_errors(value, extra, child, root)
     return errors
 
 

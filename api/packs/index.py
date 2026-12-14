@@ -14,7 +14,7 @@
     DELETE                                        (same path)
 
 `GET /packs/{pack_id}` serves the document as the registry stores it, with the part each
-top-level key belongs to (`pack_tiers.PARTS`), so the console groups keys from the API.
+top-level key belongs to (`pack_tiers.PARTS`), so the app groups keys from the API.
 `GET /packs/status` reads the registry bucket rather than the composer, whose single slot
 an import or a publish must not lose to a page load.
 
@@ -85,11 +85,6 @@ s3 = boto3.client("s3")
 #: A pack id, the schema's pattern. Checked here because the composer joins it into a
 #: path under its mirror, so `finance_ops/../other` would address another pack.
 _PACK_ID = re.compile(PACK_ID_PATTERN)
-
-
-def _actor(event: dict) -> str:
-    """Identity from the authorizer's claims, never from the body."""
-    return caller_identity(event).display or "unknown"
 
 
 def _door(event: dict) -> dict:
@@ -280,7 +275,7 @@ def _example_case(event: dict, method: str) -> dict:
     payload = {
         "pack_id": pack_id,
         "roles": pack_access.roles(caller, groups, pack_id),
-        "actor": _actor(event),
+        "actor": caller_identity(event).name,
         "example_case": change,
         **({"expected_version": expected} if expected is not None else {}),
         **_door(event),
@@ -413,7 +408,7 @@ def _create(event: dict) -> dict:
         {
             "pack_id": pack_id,
             "roles": [],
-            "actor": _actor(event),
+            "actor": caller_identity(event).name,
             "tier": pack_tiers.CREATE,
             "create": create,
             **_door(event),
@@ -482,7 +477,7 @@ def _patch(event: dict) -> dict:
     payload = {
         "pack_id": pack_id,
         "roles": roles,
-        "actor": _actor(event),
+        "actor": caller_identity(event).name,
         **_door(event),
     }
     if patch is not None:

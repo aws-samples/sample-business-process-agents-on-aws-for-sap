@@ -50,7 +50,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from run_regression import Stack, check_expectations, get_case_record  # noqa: E402
+from run_regression import Stack, check_expectations, get_case_record
 
 FIXTURE_DIR = _HERE / "trace_fixtures"
 

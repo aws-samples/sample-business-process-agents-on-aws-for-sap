@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Test data from the console: a pack's seed recipe, its expected outcomes, and posts.
+"""Test data from the Business Operations app: a pack's seed recipe, its expected outcomes, and posts.
 
     GET  /packs/{pack_id}/test-data              the recipe, each preset's expectation,
                                                  and what was posted, newest first
@@ -210,7 +210,7 @@ def _post(event: dict, pack_id: str, document: dict) -> dict:
         raise HttpError(409, f"Test data posts only to a sandbox: {refusal}")
     if not SEEDER_FUNCTION_NAME:
         raise HttpError(503, "The seeder is not deployed")
-    who = caller_identity(event).display or "unknown"
+    who = caller_identity(event).name
     posts = []
     for _ in range(copies):
         post_id = test_data_records.new_post_id()

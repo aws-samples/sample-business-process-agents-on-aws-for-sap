@@ -3,7 +3,9 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react"
-import { renderRoutes, signInAs, serveMockApi } from "@/test/mockApi"
+import { http, HttpResponse } from "msw"
+import { MOCK_API_URL, renderRoutes, signInAs, serveMockApi } from "@/test/mockApi"
+import { CASES } from "@/mocks/fixtures"
 
 vi.mock("@/lib/config", async () => {
   const { MOCK_API_URL } = await import("@/test/mockApi")
@@ -17,7 +19,6 @@ const profile = { sub: "mock-operator", email: "procurement@example.com" }
 vi.mock("react-oidc-context", () => ({
   useAuth: () => ({ isAuthenticated: true, user: { profile } }),
 }))
-vi.mock("@/hooks/useDemoEnabled", () => ({ useDemoFeatures: () => ({ ticketing: false }) }))
 // The registry as mock mode serves it, plus a second pack when a test asks for one.
 const extra = { packs: [] as Record<string, unknown>[] }
 vi.mock("@/hooks/useRegistry", async importOriginal => {
@@ -43,7 +44,7 @@ import CasesPage from "@/routes/CasesPage"
 import { resetMockCases } from "@/mocks/handlers"
 import { toast } from "sonner"
 
-serveMockApi()
+const server = serveMockApi()
 
 const open = (path = "/cases") =>
   renderRoutes(path, [
@@ -177,9 +178,23 @@ describe("Cases", () => {
   })
 
   it("pages with Load more", async () => {
+    // The mock serves one page; the API's pages are 8 and then the rest.
+    server.use(
+      http.get(`${MOCK_API_URL}/cases`, ({ request }) => {
+        const p = new URL(request.url).searchParams
+        const items = p.has("next_token") ? CASES.slice(8) : CASES.slice(0, 8)
+        return HttpResponse.json({
+          items,
+          next_token: p.has("next_token") ? null : "page-2",
+          view: "all",
+          sort: "updated_at",
+          order: "desc",
+        })
+      })
+    )
     signInAs("operator")
     open("/cases?view=all")
-    await screen.findByText("5100001976")
+    await screen.findByRole("button", { name: "Load more" })
     expect(screen.getAllByRole("row")).toHaveLength(1 + 8)
     fireEvent.click(screen.getByRole("button", { name: "Load more" }))
     await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(1 + 11))

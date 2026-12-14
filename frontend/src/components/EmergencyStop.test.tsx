@@ -3,7 +3,9 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react"
-import { renderRoutes, signInAs, serveMockApi } from "@/test/mockApi"
+import { http, HttpResponse } from "msw"
+import { toast } from "sonner"
+import { MOCK_API_URL, renderRoutes, signInAs, serveMockApi } from "@/test/mockApi"
 
 vi.mock("@/lib/config", async () => {
   const { MOCK_API_URL } = await import("@/test/mockApi")
@@ -26,7 +28,7 @@ import { resetMockCases } from "@/mocks/handlers"
 import { AskBar, AssistantPanel } from "@/components/layout/Assistant"
 import { stopDeployment } from "@/services/deploymentService"
 
-serveMockApi()
+const server = serveMockApi()
 
 const open = () =>
   renderRoutes("/deployment", [
@@ -50,6 +52,7 @@ const STOP = {
   runs: [],
   complete: true,
   stands: true,
+  queue_held: true,
 }
 
 describe("The emergency stop", () => {
@@ -87,6 +90,28 @@ describe("The emergency stop", () => {
     expect(
       await screen.findByText(/The emergency stop stands: sam@example.com/)
     ).toBeInTheDocument()
+  })
+
+  it("says no run was stopped when the run grants could not be listed", async () => {
+    vi.clearAllMocks()
+    server.use(
+      http.post(`${MOCK_API_URL}/deployment/stop`, () =>
+        HttpResponse.json({ stop: { ...STOP, grants_listed: false, complete: false } })
+      )
+    )
+    signInAs("operator")
+    open()
+    fireEvent.click(await screen.findByRole("button", { name: "Emergency stop" }))
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "r" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop every run" }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "The stop stands, but no run was stopped",
+        expect.anything()
+      )
+    )
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it("is disabled with its reason for a caller who is not an administrator", async () => {
@@ -148,6 +173,7 @@ describe("The emergency stop", () => {
       input: "",
       setInput: () => {},
       isLoading: false,
+      ready: true,
       caseId: null,
     }
     renderRoutes("/", [

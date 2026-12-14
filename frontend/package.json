@@ -1,5 +1,5 @@
 {
-  "name": "business-operations-console",
+  "name": "business-operations-app",
   "version": "3.1.0",
   "license": "Apache-2.0",
   "private": true,
@@ -13,9 +13,13 @@
     "test:e2e": "playwright test",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
-    "clean": "rm -rf build/ node_modules/ .vite/"
+    "clean": "rm -rf build/ node_modules/ .vite/",
+    "kit": "node ../../../sap_kit/app-kit/refresh.mjs",
+    "predev": "npm run kit",
+    "prebuild": "npm run kit",
+    "pretest": "npm run kit"
   },
-  "//overrides": "Build-tooling transitives with no direct dependent to bump — every dependent range still resolves to a vulnerable patch. All reach us only through vite/vitest/jsdom/eslint, none ship in the browser bundle. brace-expansion 5.0.9 is a deliberate cross-major force on eslint's 1.x copies — verified against eslint, tsc, 439 tests and the production build. Unlike cdk's, every copy here is reachable by this override, so none needs suppressing. nanoid 3.3.18 is the weakest entry here and is listed to keep `npm audit` readable, not to close an exposure: it arrives through postcss (via vite), and postcss requires `nanoid/non-secure`, a separate file that exports none of the CVE's customRandom/customAlphabet and whose loop exits at size 0 — the vulnerable code is never loaded, and the one call site passes the literal 6. source-map-js 1.2.2 fixes an event-loop DoS in indexed source-map parsing; it is a build-time transitive of postcss and css-tree, and was installed past the 7-day release-age cooldown deliberately as a security patch.",
+  "//overrides": "Build-tooling transitives with no direct dependent to bump — every dependent range still resolves to a vulnerable patch. All reach us only through vite/vitest/jsdom/eslint, none ship in the browser bundle. brace-expansion 5.0.9 is a deliberate cross-major force on eslint's 1.x copies — verified against eslint, tsc, 439 tests and the production build. Unlike cdk's, every copy here is reachable by this override, so none needs suppressing. nanoid 3.3.18 is the weakest entry here and is listed to keep `npm audit` readable, not to close an exposure: it arrives through postcss (via vite), and postcss requires `nanoid/non-secure`, a separate file that exports none of the CVE's customRandom/customAlphabet and whose loop exits at size 0 — the vulnerable code is never loaded, and the one call site passes the literal 6. source-map-js 1.2.2 fixes an event-loop DoS in indexed source-map parsing; it is a build-time transitive of postcss and css-tree, and was installed past the 7-day release-age cooldown deliberately as a security patch. cross-spawn 7.1.2 fixes GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files); it reaches us through eslint and the shadcn CLI on a developer machine only, and was installed once past the 7-day cooldown.",
   "overrides": {
     "form-data": "^4.0.6",
     "picomatch": "^4.0.5",
@@ -24,7 +28,8 @@
     "@babel/core": "^7.29.7",
     "brace-expansion": "^5.0.12",
     "nanoid": "^3.3.18",
-    "source-map-js": "^1.2.2"
+    "source-map-js": "^1.2.2",
+    "cross-spawn": "^7.1.2"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -34,6 +39,7 @@
     "@codemirror/view": "^6.43.15",
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
+    "@sap-kit/app": "file:../../../sap_kit/app-kit",
     "@tanstack/react-query": "^5.101.4",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
@@ -64,7 +70,6 @@
     "eslint": "^9.39.5",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^7.1.1",
-    "fast-check": "^4.9.0",
     "jsdom": "^23.0.1",
     "msw": "^2.15.0",
     "prettier": "^3.9.6",
